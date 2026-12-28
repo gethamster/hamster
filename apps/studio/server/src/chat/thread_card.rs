@@ -141,10 +141,12 @@ impl ThreadCardState {
             Self::Failed
         } else if change == Some("stopped") || state == Some("stopped") {
             Self::Stopped
-        } else if change == Some("completed") || state == Some("completed") {
-            Self::Done
         } else if change == Some("held") {
             Self::Held
+        } else if meta.in_review {
+            Self::InReview
+        } else if change == Some("completed") || state == Some("completed") {
+            Self::Done
         } else if change == Some("submitted") {
             Self::InReview
         } else if change == Some("available") {
@@ -792,7 +794,7 @@ mod tests {
     #[test]
     fn each_close_reason_reads_in_its_own_words_and_only_finished_has_the_done_mark() {
         for (reason, line) in [
-            ("finished", "🟢 Finished"),
+            ("finished", "🟢 Closed"),
             ("replaced", "⚪ Replaced"),
             ("dropped", "⚪ Dropped"),
         ] {

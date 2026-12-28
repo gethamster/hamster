@@ -90,6 +90,10 @@ pub struct Relation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunRef {
     pub run_id: String,
+    /// Only when the snapshot has `moreTerms`: up to 20 names or IDs of those terms, to read them
+    /// in full. Leave it out on the first call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<String>,
 }
 
 /// Changes to an existing term.
@@ -287,4 +291,20 @@ pub async fn check(
             serde_json::json!({"operationId":input.operation_id,"generation":binding.generation,"added":added,"revisions":revisions,"startedAt":now,"finishedAt":now}),
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A first read sends what every Studio takes; only a later read names terms.
+    #[test]
+    fn a_snapshot_read_names_terms_only_when_it_asks_for_some() {
+        let first: RunRef = serde_json::from_value(json!({"runId":"r"})).unwrap();
+        assert_eq!(serde_json::to_value(first).unwrap(), json!({"runId":"r"}));
+        let more = json!({"runId":"r","terms":["Billing window"]});
+        let read: RunRef = serde_json::from_value(more.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), more);
+    }
 }

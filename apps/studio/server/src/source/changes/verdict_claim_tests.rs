@@ -15,7 +15,9 @@ async fn postgres_two_claims_at_once_are_given_one_verdict_check() -> anyhow::Re
     studio_db::test_util::isolated("verdict_two_claims", two_claims).await
 }
 
-async fn two_claims(pool: sqlx::PgPool) -> anyhow::Result<()> {
+/// A completed delivery with two changes whose Verdict checks wait, its serving sandbox's
+/// binding, and the context that sandbox claims with.
+async fn claimable(pool: &sqlx::PgPool) -> anyhow::Result<(Fixture, Uuid, Uuid, ExecutionContext)> {
     // SAFETY: the test runs alone.
     unsafe {
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(64));
@@ -35,16 +37,16 @@ async fn two_claims(pool: sqlx::PgPool) -> anyhow::Result<()> {
     }
     let binding = Uuid::new_v4();
     sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'refresh','http://127.0.0.1:1/')")
-        .bind(binding).bind(thread).bind(thread.to_string()).execute(&pool).await?;
+        .bind(binding).bind(thread).bind(thread.to_string()).execute(pool).await?;
     let (conversation, grant): (Uuid, Uuid) =
         sqlx::query_as("SELECT conversation_id,grant_id FROM team_work WHERE thread_id=$1")
             .bind(thread)
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await?;
     sqlx::query("UPDATE agent_connections SET token_hash=$2 WHERE id=$1")
         .bind(grant)
         .bind(grant.to_string())
-        .execute(&pool)
+        .execute(pool)
         .await?;
     let context = ExecutionContext {
         conversation_id: Some(conversation),
@@ -57,6 +59,11 @@ async fn two_claims(pool: sqlx::PgPool) -> anyhow::Result<()> {
         )
         .await?
     };
+    Ok((fixture, thread, binding, context))
+}
+
+async fn two_claims(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (fixture, _, binding, context) = claimable(&pool).await?;
 
     // The first claim stops with its check chosen and not committed, so the second is sure to
     // arrive in between.
@@ -109,6 +116,60 @@ async fn two_claims(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(running, 1, "the other check waits for the next claim");
+    fixture.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_claim_finds_no_check_while_its_environment_is_held() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_held_claim", held_environment).await
+}
+
+/// The environment is held as a message being sent holds it. The waiting checks stay as they
+/// are and the next claim is given one; a sandbox that no longer serves is still refused.
+async fn held_environment(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (fixture, thread, binding, context) = claimable(&pool).await?;
+    let claim = || {
+        let (state, context) = (fixture.state.clone(), context.clone());
+        let claimed = tokio::spawn(async move {
+            crate::team_work::native(
+                &state,
+                &context,
+                "team.verdict_refresh.claim",
+                json!({"_minionBinding":binding}),
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), claimed)
+    };
+    let mut held = pool.begin().await?;
+    assert!(crate::team_work::minion::admission_ready(&mut held, thread).await?);
+    let first = claim().await;
+    held.commit().await?;
+    let first = first.map_err(|_| anyhow::anyhow!("the claim waited for the environment"))???;
+    assert_eq!(first, json!({"job":null}));
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM verdict_refresh_jobs WHERE running_binding IS NULL AND failure IS NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(waiting, 2, "no check is lost");
+
+    let next = claim().await???;
+    assert!(next["job"]["attemptId"].is_string(), "{next}");
+
+    sqlx::query(
+        "UPDATE team_delivery_environments SET phase='suspend_requested' WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .execute(&pool)
+    .await?;
+    let gone = claim().await??;
+    assert!(
+        matches!(gone, Err(crate::error::AppError::Forbidden)),
+        "{gone:?}"
+    );
     fixture.server.abort();
     Ok(())
 }

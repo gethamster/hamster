@@ -471,6 +471,17 @@ pub(super) fn fields(values: &Value) -> Fields {
     if name.chars().count() > NAME_MAX || name.chars().any(char::is_control) {
         return Err(("name", "Use up to 128 characters on one line."));
     }
+    // Signals skips a service whose name breaks this rule, so it would never open an incident.
+    if !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c))
+    {
+        return Err((
+            "name",
+            "Start with a letter or number. After that, use letters, numbers, dots, dashes, colons and underscores, with no spaces.",
+        ));
+    }
     let environment = selection(values, "environment").unwrap_or_default();
     if !telemetry::application::ENVIRONMENTS.contains(&environment) {
         return Err(("environment", "Choose an environment."));

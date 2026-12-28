@@ -71,16 +71,18 @@ try {
       animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
     if (item.title === 'Signals' && width === 390) {
       const toolbar = page.locator('.list-panel-toolbar');
-      const [status, service, row] = await Promise.all([
-        toolbar.getByRole('combobox', { name: 'Status', exact: true }).boundingBox(),
-        toolbar.getByRole('textbox', { name: 'Service', exact: true }).boundingBox(),
-        toolbar.boundingBox(),
+      const button = toolbar.getByRole('button', { name: 'Filters', exact: true });
+      await button.click();
+      await page.getByRole('group', { name: 'Status', exact: true }).getByRole('button', { name: 'Open', exact: true }).click();
+      await page.keyboard.press('Escape');
+      const [status, filters, row] = await Promise.all([
+        toolbar.getByRole('combobox', { name: 'Status', exact: true }).boundingBox(), button.boundingBox(), toolbar.boundingBox(),
       ]);
-      assert.ok(status && service && row, 'Signals: Status and Service have visible bounds');
-      assert.ok(Math.abs(status.y - service.y) < 1 && service.x >= status.x + status.width,
-        'Signals at 390px: Service follows Any status on the same row');
-      assert.ok(service.x + service.width < row.x + row.width - 1,
-        'Signals at 390px: Service stays with the filters instead of at the right edge');
+      assert.ok(status && filters && row, 'Signals: Status and Filters have visible bounds');
+      assert.ok(Math.abs(status.y + status.height / 2 - filters.y - filters.height / 2) < 1 && status.x >= filters.x + filters.width,
+        'Signals at 390px: a set status follows Filters on the same row');
+      assert.ok(Math.abs(filters.x - row.x) < 1,
+        'Signals at 390px: Filters starts the row on Incidents, which has no time range');
     }
     const geometry = await list.evaluate(list => {
       const header = list.closest('header');

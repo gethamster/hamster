@@ -27,9 +27,11 @@ import { walkthroughs } from "./walkthrough-line.mjs";
 import { MediaCard } from "./MediaCard";
 import { mediaCards, messageMediaCard, referencedMedia, screenshotsOutsideMedia, walkthroughCard } from "./media-card.mjs";
 import { useAgentConversation } from "./useAgentConversation";
-import { apiSession, type ThreadCommand, type Session } from "./api";
+import type { PageAgent } from "./agent-intelligence";
+import { ApiError, apiSession, type ThreadCommand, type Session } from "./api";
 import { pendingBubbles, reservationName } from "./message-outbox.mjs";
 import { threadMessages } from "./thread-message-send";
+import { wakeForThread } from "./chief-wake";
 import { runAction } from "./run-action";
 import { useMountEffect } from "./hooks/useMountEffect";
 import { UncertainLines, useThreadAction } from "./thread-action";
@@ -149,6 +151,7 @@ export function Detail({
   navigationNodes,
   inbox,
   needsYou = false,
+  agent,
 }: {
   firstRun?: FirstRunStatus;
   browserOnly?: boolean;
@@ -156,6 +159,8 @@ export function Detail({
   inbox?: ReactNode;
   /** The inbox has items waiting on the reader. */
   needsYou?: boolean;
+  /** What the page's repeated read says about the open conversation's agent. */
+  agent?: PageAgent;
   navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
@@ -181,7 +186,7 @@ export function Detail({
   togglePin: () => void;
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
-  const {messages:agentMessages,failedTurn,failedReason,refusal:agentRefusal}=useAgentConversation(agentId ?? undefined);
+  const {messages:agentMessages,failedTurn,failedReason,refusal:agentRefusal,expectMessage}=useAgentConversation(agentId ?? undefined,agent);
   const messageArtifacts =
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
@@ -581,7 +586,11 @@ export function Detail({
     if(pending)return;
     setPending(true);
     setRetryUncertain(null);
-    await runAction(() => onRetryMessage(message), {
+    const taken = expectMessage();
+    await runAction(async () => {
+      await onRetryMessage(message);
+      taken();
+    }, {
       toastId: "thread:retry-delivery",
       onUncertain: sentence => setRetryUncertain({ operationId: message.operationId, message: sentence }),
       describe: failure => {
@@ -636,6 +645,12 @@ export function Detail({
   const COMMENT_MEDIA = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
   const [commentSending, setCommentSending] = useState(false);
   const [commentMilestone, setCommentMilestone] = useState<ExplicitCommentMilestone | null>(null);
+  // The field stays open while a comment is posted. This is the text on its way for as long as the field
+  // still starts with it; null once the person changed or cleared it, so what they typed instead is theirs.
+  const postedDraft = useRef<string | null>(null);
+  if (postedDraft.current !== null && !draft.startsWith(postedDraft.current)) postedDraft.current = null;
+  const latestFiles = useRef(files.items);
+  latestFiles.current = files.items;
   function sendComment() {
     const text = draft.trim();
     const uploaded = files.uploaded;
@@ -647,14 +662,31 @@ export function Detail({
     setCommentSending(true);
     const payload: Record<string, unknown> = { text, mediaIds: uploaded.map(file => file.id) };
     if (commentMilestone) payload.milestone = commentMilestone;
+    const postedFiles = files.items;
+    postedDraft.current = draft.trimEnd();
     command("comment", payload)
       .then(() => {
-        flushSync(() => { setDraft(""); files.clear(); setCommentMilestone(null); setComposerError(null); });
+        const posted = postedDraft.current;
+        postedDraft.current = null;
+        // Only what was posted leaves: text typed and files added during the wait are the next comment.
+        flushSync(() => {
+          if (posted !== null) setDraft(current => current.startsWith(posted) ? current.slice(posted.length).trimStart() : current);
+          for (const file of postedFiles) files.remove(file.key);
+          setCommentMilestone(null);
+          setComposerError(null);
+        });
         follow.jumpToLatest("instant");
       })
       .catch(error => {
-        failed(error, text);
-        if (!isSessionExpired(error)) setComposerError({ message: userMessage(error) });
+        const inField = postedDraft.current !== null;
+        postedDraft.current = null;
+        failed(error, inField ? "" : text);
+        if (isSessionExpired(error)) return;
+        // A refused comment comes back before what was typed in its place, and so do its files.
+        if (!inField) setDraft(current => joinDrafts(text, current));
+        const missing = uploaded.filter(file => !latestFiles.current.some(item => item.id === file.id));
+        if (missing.length) files.restore(missing);
+        setComposerError({ message: userMessage(error) });
       })
       .finally(() => setCommentSending(false));
   }
@@ -667,6 +699,7 @@ export function Detail({
       setComposerError({ message: AGENT_TAKES_TEXT_ONLY });
       return;
     }
+    const taken = expectMessage();
     const sent = onMessage(text, files.uploaded);
     if (!sent) return;
     flushSync(() => {
@@ -675,11 +708,14 @@ export function Detail({
       setComposerError(null);
     });
     follow.jumpToLatest("instant");
-    sent.catch(error => failed(error, text.trim()));
+    sent.then(taken, error => failed(error, unsent(error, text.trim())));
   }
+  /** What goes back to the field for after sign-in: nothing once the message is in the thread. */
+  const unsent = (error: unknown, text: string) => error instanceof ApiError && error.stored ? "" : text;
   function resend() {
     const sentText = outbox.reserved?.value.payload.text ?? "";
-    onResend()?.catch(error => failed(error, sentText));
+    const taken = expectMessage();
+    onResend()?.then(taken, error => failed(error, unsent(error, sentText)));
   }
   // A pending message reads as its stored copy will: "You", mentions marked. `ownName` groups it with stored messages.
   const ownName = thread.members.find(member => member.id === currentUserId)?.name ?? apiSession()?.user.name ?? "You";
@@ -1204,8 +1240,9 @@ export function Detail({
                     />
                     </> : undefined}
                   </MessageBubble>
-                  {m.undelivered && (
-                    <RetryRow sentence="Chief has not received this message." uncertain={retryUncertain?.operationId === m.undelivered.operationId ? retryUncertain.message : undefined} disabled={pending} onRetry={() => void retry(m.undelivered!)} />
+                  {m.undelivered && (outbox.sending && outbox.reserved?.operationId === m.undelivered.operationId
+                    ? <p className={WAITING_FOR_CHIEF} role="status">Chief’s workspace is starting. Your message goes out by itself.</p>
+                    : <RetryRow sentence="Chief has not received this message." uncertain={retryUncertain?.operationId === m.undelivered.operationId ? retryUncertain.message : undefined} disabled={pending} onRetry={() => void retry(m.undelivered!)} />
                   )}
                   </>
                   );
@@ -1345,6 +1382,7 @@ export function Detail({
               hint={steering ? "Comments guide the running build. Mention a teammate to speak to them only." : !commenting && toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
               textareaRef={composer}
               onSubmit={send}
+              onWriting={commenting || agentTakes ? undefined : () => wakeForThread(thread.id)}
               disabled={pending}
               textareaProps={{
                 role: "combobox",
@@ -1478,6 +1516,9 @@ function signalsOpeningSummary({ operationId, text }: { operationId?: string; te
 
 /** A message's delivery notice, under its bubble at the bubble's side. */
 const UNDELIVERED = "message-undelivered mb-3 flex flex-wrap items-center justify-end gap-2 text-xs text-destructive";
+
+/** Under a message that the page sends again by itself while Chief's workspace starts. */
+const WAITING_FOR_CHIEF = "mb-3 text-right text-xs text-muted-foreground";
 
 /** Under a message whose delivery is not settled: why, what the last Retry may have done, and Retry. */
 function RetryRow({ sentence, uncertain, disabled, onRetry }: { sentence: string; uncertain?: string; disabled: boolean; onRetry: () => void }) {

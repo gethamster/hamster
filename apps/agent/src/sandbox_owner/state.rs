@@ -154,6 +154,10 @@ pub struct PendingDeletion {
     pub sandbox_id: String,
     pub request_id: String,
     pub acknowledged: bool,
+    /// The whole thread ends with it (`delivery/stopping.rs`), so nothing replaces the sandbox.
+    /// An owner from before this field deletes and replaces it, as for any other deletion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retires: bool,
 }
 
 /// The image one sandbox started from, as sandbox access reported it.

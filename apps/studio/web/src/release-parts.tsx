@@ -3,7 +3,7 @@ import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { cn } from 'cn';
 import { Alert } from './components/ui/alert';
 import { StatusPill } from './components/StatusPill';
-import { changeLabels, changeTones } from './change-labels.mjs';
+import { changeLabel, changeTone } from './change-labels.mjs';
 import type { ReleaseChange } from './release-changes';
 
 /** A notice on the Releases page: a failure (`alert`) or a state the reader should know (`status`), with an optional
@@ -22,8 +22,8 @@ export function ReleaseNotice({ children, action, role = 'alert', tone }: { chil
 }
 
 /** A change's state in words, with the thread page's dot: waiting on a person, stuck, landed or ended. */
-export function ChangeStatus({ state }: { state: ReleaseChange['state'] }) {
-  return <StatusPill tone={changeTones[state]}>{changeLabels[state]}</StatusPill>;
+export function ChangeStatus({ change }: { change: Pick<ReleaseChange, 'state' | 'checksWait'> }) {
+  return <StatusPill tone={changeTone(change) ?? undefined}>{changeLabel(change)}</StatusPill>;
 }
 
 /** One line of facts under a title (repository, branch, author, commit), each kept whole and the line wrapping

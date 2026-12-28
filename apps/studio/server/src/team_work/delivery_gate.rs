@@ -1,10 +1,15 @@
 //! Whether a `team.delegate` call starts delivery at once or opens the thread with build buttons.
 //!
 //! Chief's `startDelivery` flag is not the intent: a Slack "look into it and fix it" once opened a
-//! record-only thread because Chief chose `false`. The team's decision model (Jev) reads the
-//! member's own words and Chief's brief and answers three yes/no questions. A clear ask starts
-//! delivery (shape A). An ask the member builds elsewhere, or a risky area the member did not
-//! explicitly ask to build, opens the thread with no work and offers "Build in the cloud" and
+//! record-only thread because Chief chose `false`. One flag does decide: a `false` for an ask the
+//! member's own agent sent over MCP holds the thread, whatever the model would say
+//! ([`from_agent`], [`declined`]). Holding costs one reply, starting costs the member's credit,
+//! so a no needs no proof of who said it; a yes still does.
+//!
+//! For every other ask the team's decision model (Jev) reads the member's own words and Chief's
+//! brief and answers three yes/no questions. A clear ask starts delivery (shape A). An ask the
+//! member builds elsewhere, or a risky area the member did not explicitly ask to build, opens
+//! the thread with no work and offers "Build in the cloud" and
 //! "Build with my local agent" (shape B). When the decision model cannot answer, Hamster asks
 //! the person whether the work touches a risky area instead of refusing. Then only a whole
 //! reply that is an answer counts: "no" starts work, "yes" waits for a clear go-ahead, and
@@ -14,7 +19,7 @@ use crate::chat::ambient::{
     decide::{Answer, Answers, Question},
     provider, settings,
 };
-use crate::{AppState, intelligence::ExecutionContext};
+use crate::{AppState, error::AppResult, intelligence::ExecutionContext};
 use serde_json::{Value, json};
 
 /// Probability at or above which a yes counts, as for the Slack addressee check.
@@ -50,7 +55,8 @@ pub(crate) enum Hold {
     AskRisk,
     /// A blocked hold was fixed; the build is offered again and waits for a go-ahead.
     Unconfirmed,
-    /// No decision model is set up and Chief asked for a record only.
+    /// Chief asked for a record only, for an ask the member's agent sent over MCP or with no
+    /// decision model set up.
     Requested,
     /// Delivery cannot run for this member now, and why.
     Blocked(Block),
@@ -185,6 +191,16 @@ pub(crate) fn combine(answers: Option<&Answers>, held: Option<Hold>) -> Intent {
     }
 }
 
+/// The hold for a no from the member's own agent ([`from_agent`]), without asking the model. A
+/// thread already held keeps its reason, except an open question about risk: with no build
+/// wanted, there is nothing to ask.
+pub(crate) fn declined(held: Option<Hold>) -> Intent {
+    Intent::Hold(
+        held.filter(|held| *held != Hold::AskRisk)
+            .unwrap_or(Hold::Requested),
+    )
+}
+
 /// The question Hamster asks when the decision model cannot answer.
 pub(crate) const ASK_RISK: &str = "Does this work touch sign-in, billing, the database schema or infrastructure? Reply yes or no.";
 
@@ -269,9 +285,8 @@ pub(crate) fn offer(delivery: &Value) -> Option<String> {
             "Hamster was not sure which project holds the code and opened it in its best guess"
         }
         Hold::AskRisk => return None,
-        Hold::Unconfirmed | Hold::Requested => {
-            "Hamster could not confirm the member wanted it built"
-        }
+        Hold::Requested => "the ask was read as one for a record only, with no build",
+        Hold::Unconfirmed => "Hamster could not confirm the member wanted it built",
         Hold::Blocked(_) | Hold::AwaitingApproval => return None,
     };
     Some(format!(
@@ -311,6 +326,24 @@ pub(crate) async fn member_words(
         .inspect_err(|error| tracing::warn!(%error, %conversation, "delivery gate: member words unreadable"))
         .ok()
         .flatten()
+}
+
+/// Whether the member's newest message in this chat came from their own agent over MCP, not typed
+/// by them. Slack and Teams asks are `external_agent` messages in the same kind of conversation;
+/// theirs name the place they were typed in (`chat`). An agent's follow-up in a conversation
+/// from a Slack thread is marked `hamster` and stays the agent's. A message whose send got no
+/// answer counts: it may be the one Chief is answering.
+pub(crate) async fn from_agent(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
+    let Some(conversation) = context.conversation_id else {
+        return Ok(false);
+    };
+    let agent: Option<bool> = sqlx::query_scalar("SELECT COALESCE(b.request->>'sourceKind'='external_agent',false) AND COALESCE(b.request->'chat'->>'place','hamster')='hamster' FROM backend_operations b WHERE b.org_id=$1 AND b.resource_id=$2 AND b.actor_id=$3 AND b.action='agent_message' AND (b.state<>'rejected' OR b.result->>'reason'='unconfirmed') ORDER BY b.created_at DESC,b.updated_at DESC,b.operation_id DESC LIMIT 1")
+        .bind(context.organization_id)
+        .bind(conversation)
+        .bind(context.actor_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(agent.unwrap_or(false))
 }
 
 /// Answers as the gate reads them. Without the member's own words, nothing says to build it:
@@ -431,6 +464,21 @@ mod tests {
             combine(Some(&answers(YES, 0.0, 0.0)), None),
             Intent::Hold(Hold::BuildsElsewhere)
         );
+    }
+
+    #[test]
+    fn a_no_from_the_members_agent_holds_and_keeps_an_earlier_reason() {
+        assert_eq!(declined(None), Intent::Hold(Hold::Requested));
+        assert_eq!(declined(Some(Hold::AskRisk)), Intent::Hold(Hold::Requested));
+        for held in [
+            Hold::Requested,
+            Hold::Risky,
+            Hold::BuildsElsewhere,
+            Hold::AwaitingApproval,
+            Hold::Blocked(Block::Model),
+        ] {
+            assert_eq!(declined(Some(held)), Intent::Hold(held));
+        }
     }
 
     #[test]

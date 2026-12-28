@@ -135,7 +135,7 @@ async fn postgres_closing_from_slack_asks_why() -> anyhow::Result<()> {
             }
         };
 
-        for (reason, label) in [("finished", "Finished"), ("replaced", "Replaced"), ("dropped", "Dropped")] {
+        for (reason, label) in [("finished", "Closed"), ("replaced", "Replaced"), ("dropped", "Dropped")] {
             for place in ["home", "panel", "card"] {
                 let target = thread(&state, &ana, &format!("{reason} from {place}")).await?;
                 let ts = format!("{}.000100", target.as_u128() % 1_000_000_000);

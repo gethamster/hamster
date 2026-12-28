@@ -297,7 +297,12 @@ async fn serve() -> anyhow::Result<()> {
         Err(_) => MigrateMode::default(),
     };
     let connect = crate::db_watch::connect_options_with(&config.database_url, &db_pool)?;
-    let pool = crate::db_watch::pool_options_with(db_pool.max_connections, &db_pool)
+    let restart = crate::db_watch::Restart::default();
+    let pool = restart
+        .count(crate::db_watch::pool_options_with(
+            db_pool.max_connections,
+            &db_pool,
+        ))
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);
@@ -323,7 +328,7 @@ async fn serve() -> anyhow::Result<()> {
         max_lifetime_secs = db_pool.max_lifetime.as_secs(),
         "Configured Studio database pools"
     );
-    crate::db_watch::start(connect.clone(), pool.clone());
+    crate::db_watch::start_with_restart(connect.clone(), pool.clone(), restart.clone());
     let startup = crate::db_watch::startup_pool_options()
         .connect_with(connect)
         .await?;
@@ -595,11 +600,12 @@ async fn serve() -> anyhow::Result<()> {
     );
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
-    let shutdown = Shutdown::on_signal()?;
+    let shutdown = restart.or(Shutdown::on_signal()?);
     // A replacement Studio binds the same port before this one stops, so requests stay
     // answered during an update.
     let listener = listener::bind_shared(config.bind)?;
     crate::source::listening_on(config.bind);
+    restart.serving();
     tracing::info!(target: LOG_TARGET, address = %config.bind, installation = %config.installation, "Studio listening");
     let mut app = crate::router(state);
     // Studio's own proxy replaces `X-Real-IP` and sends its secret, so the request limits
@@ -630,7 +636,13 @@ async fn serve() -> anyhow::Result<()> {
         }
     }
     if let Some(exporter) = platform_telemetry {
-        if let Err(error) = crate::platform_telemetry::flush(&pool).await {
+        // A pool that stands still has no connection for it, and the report would be lost.
+        let flushed = if restart.is_asked() {
+            crate::platform_telemetry::flush_beside(&pool).await
+        } else {
+            crate::platform_telemetry::flush(&pool).await
+        };
+        if let Err(error) = flushed {
             tracing::warn!(target: LOG_TARGET, %error, "Final telemetry flush unavailable");
         }
         exporter.abort();
@@ -690,5 +702,9 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(poller) = update_poller {
         poller.abort();
     }
+    anyhow::ensure!(
+        !restart.is_asked(),
+        "Studio stopped because its database pool handed out no connection"
+    );
     Ok(())
 }

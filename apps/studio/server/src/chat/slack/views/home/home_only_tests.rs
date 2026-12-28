@@ -8,6 +8,10 @@ use crate::{
     system_mcp::events::{chat as chat_events, roleplay_eval::teammate, sweep, tests as events},
     thread_conversation::{Entry, Subject, record},
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(in crate::chat::slack::views) fn environment() {
     // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
@@ -309,10 +313,15 @@ async fn postgres_form_receipts_are_quiet_on_home_only() -> anyhow::Result<()> {
         )
     };
     let (posted, mut posts) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let refuses = Arc::new(AtomicBool::new(false));
+    let refusing = refuses.clone();
     let stub = axum::Router::new()
         .route(
             "/chat.postMessage",
             axum::routing::post(move |body: String| async move {
+                if refusing.load(Ordering::SeqCst) {
+                    return Json(json!({"ok":false,"error":"internal_error"}));
+                }
                 posted.send(body).expect("test waits");
                 Json(json!({"ok":true,"channel":"D1","ts":"1.0"}))
             }),
@@ -362,8 +371,10 @@ async fn postgres_form_receipts_are_quiet_on_home_only() -> anyhow::Result<()> {
             }
             let envelope = form(view).await?;
             let event_id = format!("view:{view}");
+            refresh::remember(install.id, "U1", "T1", "{}", None);
             assert!(submit(&state, &install, &event_id, &envelope).await?);
             assert_eq!(sent(), expected, "{view}");
+            assert!(refresh::redraw_pending(install.id, "U1"), "{view}: Home redraws");
             let stored: Value =
                 sqlx::query_scalar("SELECT envelope FROM chat_events WHERE event_id=$1")
                     .bind(&event_id)
@@ -375,19 +386,36 @@ async fn postgres_form_receipts_are_quiet_on_home_only() -> anyhow::Result<()> {
             assert!(submit(&state, &install, &event_id, &stored).await?);
             assert_eq!(sent(), expected, "{view} again");
         }
+        // The comment is posted and Slack refuses its confirmation: Home redraws all the same,
+        // and the retry only sends the confirmation.
+        let envelope = form("UNCONFIRMED").await?;
+        refresh::remember(install.id, "U1", "T1", "{}", None);
+        refuses.store(true, Ordering::SeqCst);
+        assert!(submit(&state, &install, "view:UNCONFIRMED", &envelope).await.is_err());
+        refuses.store(false, Ordering::SeqCst);
+        assert!(refresh::redraw_pending(install.id, "U1"), "Home redraws without it");
+        let stored: Value = sqlx::query_scalar(
+            "SELECT envelope FROM chat_events WHERE event_id='view:UNCONFIRMED'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(submit(&state, &install, "view:UNCONFIRMED", &stored).await?);
+        assert_eq!(sent(), [posted]);
         let comments: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM thread_activity WHERE kind='comment' AND actor_id=$1",
         )
         .bind(bob.actor_id)
         .fetch_one(&pool)
         .await?;
-        assert_eq!(comments, 4, "every form posted once");
+        assert_eq!(comments, 5, "every form posted once");
 
         // The thread is gone when the form is submitted: the failure is told, also on Home only.
         save(&pool, &bob, "none").await?;
         let mut envelope = form("GONE").await?;
         envelope["form"]["request"]["ThreadComment"]["thread"] = json!(Uuid::new_v4());
+        refresh::remember(install.id, "U1", "T1", "{}", None);
         submit(&state, &install, "view:GONE", &envelope).await?;
+        assert!(!refresh::redraw_pending(install.id, "U1"), "nothing was posted");
         let told = sent();
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].starts_with("Hamster couldn't post your comment"), "{told:?}");
@@ -466,6 +494,72 @@ async fn postgres_needs_you_messages_preview_hide_old_and_clear() -> anyhow::Res
     .await
 }
 
+/// A background redraw that can't load leaves the Home on screen alone. A press still says so, and
+/// a member who lost their link still sees it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_failed_background_redraw_keeps_the_home_on_screen() -> anyhow::Result<()> {
+    environment();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    // SAFETY: isolated database tests run in a separate process.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_SLACK_API_URL",
+            format!("http://{}", listener.local_addr()?),
+        )
+    };
+    let (published, mut views) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let stub = axum::Router::new()
+        .route(
+            "/views.publish",
+            axum::routing::post(move |body: String| async move {
+                published.send(body).expect("test waits");
+                Json(json!({"ok":true,"view":{"hash":"H1"}}))
+            }),
+        )
+        .fallback(|| async { Json(json!({"ok":false})) });
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, stub).await;
+    });
+    studio_db::test_util::isolated("home_failed_redraw", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let install = install(&pool, &ana).await?;
+        link(&pool, &install, "U1", &ana).await?;
+        let mut shown = || {
+            views.try_recv().ok().map(|body| {
+                url::form_urlencoded::parse(body.as_bytes())
+                    .find(|(key, _)| key == "view")
+                    .expect("view")
+                    .1
+                    .into_owned()
+            })
+        };
+        let redraw = json!({"team":"T1","user":"U1","action":REFRESH});
+        publish(&state, &install, "U1", &redraw).await?;
+        assert!(shown().expect("Home").contains(TABS_BLOCK));
+
+        sqlx::query("ALTER TABLE thread_activity RENAME TO thread_activity_gone")
+            .execute(&pool)
+            .await?;
+        publish(&state, &install, "U1", &redraw).await?;
+        assert_eq!(shown(), None, "nothing was pressed: Home stays");
+        let pressed = json!({"team":"T1","user":"U1","action":OVERVIEW});
+        publish(&state, &install, "U1", &pressed).await?;
+        assert!(shown().expect("error").contains(RETRY));
+
+        sqlx::query("UPDATE chat_links SET revoked_at=now()")
+            .execute(&pool)
+            .await?;
+        publish(&state, &install, "U1", &redraw).await?;
+        assert!(shown().expect("link notice").contains(LINK));
+        Ok(())
+    })
+    .await?;
+    server.abort();
+    Ok(())
+}
+
 /// A reply answers only the replier's own copy: another recipient's message still waits.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
@@ -492,6 +586,28 @@ async fn postgres_a_reply_answers_only_the_repliers_copy() -> anyhow::Result<()>
         };
         assert_eq!(state_of(bob.actor_id).await?, "replied");
         assert_eq!(state_of(cara.actor_id).await?, "pending", "Cara still owes her own answer");
+        Ok(())
+    })
+    .await
+}
+
+/// A thread someone closed says why it closed, and carries no badge that says it still waits.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_closed_thread_says_why_and_waits_on_nobody() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_closed_thread", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        for (reason, label) in [("finished", "Closed"), ("dropped", "Dropped")] {
+            let closed = thread(&state, &ana, label).await?;
+            sqlx::query("INSERT INTO thread_closures(thread_id,state,reason,set_by) VALUES($1,'closed',$2,$3)")
+                .bind(closed).bind(reason).bind(ana.actor_id).execute(&pool).await?;
+            let mine = data::read(&state, &ana).await?.snapshot.mine;
+            let row = mine.iter().find(|r| r.thread == Some(closed)).expect("listed");
+            assert_eq!(row.facts[0], label);
+            assert_eq!((row.stage, row.stalled), (None, false), "{label}");
+        }
         Ok(())
     })
     .await
@@ -556,7 +672,7 @@ async fn postgres_an_our_git_change_offers_request_changes() -> anyhow::Result<(
         let menu = super::needs::menu(row);
         let labels: Vec<&str> = menu["options"].as_array().unwrap().iter()
             .filter_map(|o| o["text"]["text"].as_str()).collect();
-        assert_eq!(labels[3..], ["Approve & merge", "Request changes"]);
+        assert_eq!(labels[3..], ["Approve & merge", "Reject"]);
         Ok(())
     })
     .await

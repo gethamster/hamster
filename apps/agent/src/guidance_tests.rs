@@ -250,6 +250,15 @@ fn chief_comments_on_record_threads_and_messages_only_running_deliveries() {
     }
     let tools = source("src/capabilities.rs");
     assert!(tools.contains("\"comment_thread\",\n            \"threads.comment\","));
+    // Foundry, 27 December 2026: the tool promised "any thread", and four comments on threads
+    // of another project were not found.
+    assert!(!tools.contains("people on any thread"));
+    for needle in [
+        "or this conversation opened it in another project; any other thread is not found",
+        "Media on a thread in another project is not found here",
+    ] {
+        assert!(tools.contains(needle), "{needle}");
+    }
 }
 
 #[test]

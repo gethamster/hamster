@@ -39,6 +39,12 @@ async fn postgres_a_check_ends_when_its_wake_finds_the_sandbox_gone() -> anyhow:
     studio_db::test_util::isolated("verdict_wake_gone", wake_finds_it_gone).await
 }
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_trying_again_never_waits_long_for_a_held_environment() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_held_retry", held_environment).await
+}
+
 impl Fixture {
     /// A completed thread with a pending review and a trusted contract. Its environment is in
     /// `phase`, and names a sandbox only when `sandbox` says so.
@@ -115,6 +121,36 @@ impl Fixture {
             .await
             .map_err(|error| anyhow::anyhow!("read the merge rule: {error}"))
     }
+}
+
+/// The environment is held as a message being sent holds it. Trying again lets the
+/// organization go within the bound, changes nothing, and works once the holder is done.
+async fn held_environment(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, id, head) = fixture.review("held.md", "active", true).await?;
+    let mut held = pool.begin().await?;
+    anyhow::ensure!(crate::team_work::minion::admission_ready(&mut held, thread).await?);
+    let refused = tokio::time::timeout(Duration::from_secs(15), fixture.try_again(id, &head)).await;
+    held.commit().await?;
+    let refused = refused
+        .map_err(|_| anyhow::anyhow!("trying again waited for the held environment"))?
+        .expect_err("the environment is held");
+    assert!(
+        matches!(&refused, AppError::Unavailable(why) if why == crate::team_work::THREAD_BUSY),
+        "{refused:?}"
+    );
+    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM verdict_refresh_jobs")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(jobs, 0, "a refused try changes nothing");
+
+    let queued = fixture
+        .try_again(id, &head)
+        .await
+        .map_err(|error| anyhow::anyhow!("try again: {error}"))?;
+    assert_eq!(queued["queued"], true);
+    fixture.server.abort();
+    Ok(())
 }
 
 async fn deleted_sandbox(pool: sqlx::PgPool) -> anyhow::Result<()> {

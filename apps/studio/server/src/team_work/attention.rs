@@ -202,6 +202,25 @@ async fn signals(
     Ok(signals)
 }
 
+/// Whether the thread's delivery completed and left a change nobody merged or closed yet. The
+/// open changes are the ones `SIGNALS` counts, on either Git host.
+pub(crate) async fn completed_with_open_change(
+    pool: &sqlx::PgPool,
+    thread: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state='completed') AND (\
+           EXISTS(SELECT 1 FROM (SELECT DISTINCT ON (repository_id,source_branch) state FROM source_submissions \
+             WHERE thread_id=$1 ORDER BY repository_id,source_branch,created_at DESC,id DESC) l \
+             WHERE l.state IN ('pending','held','approved')) \
+           OR EXISTS(SELECT 1 FROM thread_external_changes \
+             WHERE thread_id=$1 AND merged_at IS NULL AND closed_at IS NULL))",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Attention and activity share a stored snapshot, but neither is derived from the other.
 pub(crate) async fn projections_in_tx(
     conn: &mut sqlx::PgConnection,
@@ -639,6 +658,7 @@ mod outside_attention;
 pub(crate) use asked::owner_and_participants;
 /// The timeline entries that show work on a thread.
 pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS, open_work};
+pub(crate) use outside_attention::{asks_for_review, checks_wait, raisers};
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]

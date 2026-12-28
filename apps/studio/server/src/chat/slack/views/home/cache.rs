@@ -719,19 +719,24 @@ mod tests {
             )
         );
 
-        // Losing or gaining Request changes changes fingerprint.
-        let mut r_reject = base.read.clone();
-        r_reject.snapshot.building[0].can_reject = true;
-        assert_ne!(
-            fp_base,
+        // A change to review that gains or loses Request changes changes fingerprint.
+        let mut review = base.read.clone();
+        let row = &mut review.snapshot.needs[0];
+        row.key = "c:submission:1".to_owned();
+        row.kind = Kind::Change;
+        row.primary = Some(Primary::Review);
+        row.head = Some("abc123".to_owned());
+        let [without, with] = [false, true].map(|can_reject| {
+            review.snapshot.needs[0].can_reject = can_reject;
             fingerprint(
-                &r_reject,
+                &review,
                 &base.projects,
                 base.default_project,
                 &base.profile,
-                base.show_update_notice
+                base.show_update_notice,
             )
-        );
+        });
+        assert_ne!(without, with);
 
         // Changing `at` timestamp changes fingerprint.
         let mut r_at = base.read.clone();

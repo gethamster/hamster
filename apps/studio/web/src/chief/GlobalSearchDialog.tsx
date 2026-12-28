@@ -21,6 +21,7 @@ import { searchSettings, type SettingsSearchEntry } from "../settings-search.mjs
 import { useChiefConversations, type ChiefConversation } from "./chief-conversations";
 import type { IntelligencePresentation } from "../agent-intelligence";
 import { IntelligenceInbox } from "../IntelligenceInbox";
+import { wakeForProject } from "../chief-wake";
 import { PRODUCT_NAME } from "../product-name.mjs";
 import { intelligencePresentationKey, knowledgeSearchKey, releasesChangesKey } from "../workspace-query-keys.mjs";
 
@@ -137,7 +138,7 @@ function WaitingQuestion({ orgId, projectId, conversation, onAnswered }: { orgId
     },
   });
   if (!query.data) return <p className="m-0 text-sm font-medium">{markdownLinkLabels(conversation.question?.question)}</p>;
-  return <IntelligenceInbox conversationId={conversation.id} inputs={query.data.inputs.filter(input => input.kind === "question")} onReplied={() => {
+  return <IntelligenceInbox conversationId={conversation.id} inputs={query.data.inputs.filter(input => input.kind === "question")} onWriting={projectId ? () => wakeForProject(projectId) : undefined} onReplied={() => {
     void queryClient.invalidateQueries({ queryKey });
     onAnswered();
   }} />;

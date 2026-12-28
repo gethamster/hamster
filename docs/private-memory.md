@@ -10,7 +10,7 @@ holds heads, receipts, deletion controls, evidence and dreaming jobs.
 | Operation | Studio browser API | System MCP tool | Native agent tool |
 |---|---|---|---|
 | Remember or correct | `memory.remember` | `create memory?key=<key>`; `update memory/<factId>?key=<key>&version=<n>` | `memory_remember` |
-| Forget exact fact | `memory.forget` | `delete memory/<factId>?key=<key>&version=<n>` | `memory_forget` |
+| Forget exact fact | `memory.forget` | `update memory/<factId>/removal?key=<key>&version=<n>` | `memory_forget` |
 | Search / page | `memory.search` | `search memory?q=<words>` | `memory_search` |
 | Recall within budget | `memory.recall` | `read memory` | automatic each turn and after compaction |
 | Dreaming status, turn off/on | `memory.dreaming` (`status`, `disable`, `enable`) | — | — |

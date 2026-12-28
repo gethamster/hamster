@@ -385,6 +385,12 @@ pub async fn flush(pool: &PgPool) -> Result<()> {
     persistence::flush(&mut connection).await
 }
 
+/// As [`flush`], over a connection of its own, for a pool that has none to give.
+pub async fn flush_beside(pool: &PgPool) -> Result<()> {
+    let mut connection = crate::db_lock::dedicated(pool, "studio-telemetry").await?;
+    persistence::flush(&mut connection).await
+}
+
 async fn run(
     pool: &PgPool,
     settings: &Settings,

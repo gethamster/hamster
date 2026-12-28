@@ -84,7 +84,7 @@ pub async fn rename_in_tx(
         .check_in_tx(conn, actor, org, org, "manage_org")
         .await?;
     let row =
-        sqlx::query("SELECT kind,version,COALESCE((SELECT name FROM projects WHERE id=r.id),(SELECT name FROM business_units WHERE id=r.id)) AS name FROM resources r WHERE org_id=$1 AND id=$2 FOR UPDATE OF r")
+        sqlx::query("SELECT kind,version,COALESCE((SELECT name FROM projects WHERE id=r.id),(SELECT name FROM business_units WHERE id=r.id)) AS name,EXISTS(SELECT 1 FROM projects WHERE id=r.id AND archived_at IS NOT NULL) AS archived FROM resources r WHERE org_id=$1 AND id=$2 FOR UPDATE OF r")
             .bind(org)
             .bind(resource)
             .fetch_optional(&mut *conn)
@@ -124,7 +124,8 @@ pub async fn rename_in_tx(
         json!({"name":label,"previousName":previous,"kind":kind,"version":version}),
     )
     .await?;
-    Ok(json!({"id":resource,"version":version,"name":label,"previousName":previous,"kind":kind}))
+    let archived: bool = row.get("archived");
+    Ok(json!({"id":resource,"version":version,"name":label,"previousName":previous,"kind":kind,"archived":archived}))
 }
 
 async fn rename(

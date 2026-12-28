@@ -2,6 +2,7 @@
 // only with `type: "json"`; the bundler accepts it as well.
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
+import { settingsParts } from "./markdown.mjs";
 
 /** Studio's sentence for each model refusal a person can act on, by its code. Studio's tests
  * check that it matches Studio's own refusals and the agent's allow-list. */
@@ -174,10 +175,11 @@ export function askAdministrator(sentence) {
 export const PERSONAL_MODELS = "#settings/personal-inference?tab=models";
 
 /** A failure sentence in parts, each a plain `text` or a link with its `href`: its Settings step
- * links to `href`, the person's model choice. */
+ * links to `href`, the person's model choice, and a Settings page another failure names links to
+ * that page. */
 export function failureParts(sentence, href = PERSONAL_MODELS) {
   const link = settingsStep(sentence)?.link;
-  if (!link) return [{ text: sentence }];
+  if (!link) return settingsParts(sentence);
   const at = sentence.indexOf(link);
   return [
     { text: sentence.slice(0, at) },

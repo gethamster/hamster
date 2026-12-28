@@ -182,6 +182,8 @@ Attach screenshots already on the thread to the raised change without uploading 
 
 `create media/<mediaId>/attachments?key=evidence-<mediaId>&target=change:<changeId>`
 
+For a before and after pair, add `&side=before` or `&side=after` and the same `&pair=<pair>` to each.
+
 `<changeId>` is the change's id as the raise result or `read changes` gives it, for
 example `submission:<id>`. The attachment records the change's head. With no uploads this
 session (`media: no`, or nothing was shared yet), create the items directly with

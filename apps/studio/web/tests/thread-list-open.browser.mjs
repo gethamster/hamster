@@ -213,7 +213,7 @@ try{
   await page.getByRole('button',{name:'Reset filters',exact:true}).click();
   await row(page,0).waitFor();
   assert.equal(await row(page,1).count(),0,'finished threads stay hidden after Reset filters');
-  assert.equal((await status(page).innerText()).trim(),'Open','the status filter reads Open again');
+  assert.equal((await status(page).innerText()).trim(),'Status: Open','the status filter reads Open again');
   console.log('Reset filters returned to Open: the open threads listed and the Done ones stayed hidden.');
   assert.deepEqual(errors,[]);await close();
  }

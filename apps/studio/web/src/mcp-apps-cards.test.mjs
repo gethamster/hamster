@@ -6,7 +6,7 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeRows, changeStep, proseParts, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
+  changeAct, changeRows, changeStep, hostLink, proseParts, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
   captureStudioUrl, settleChangeOutcome, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
   connectCall, connectContext, connectOutcome,
   messageReplyPath, questionCard, questionAnswerPath, questionAnswerOutcome, incidentCard,
@@ -649,6 +649,19 @@ test("a GitHub pull request starts awaiting approval: Approve and merge for an a
   assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request needs merge access to Git on this project and write access to the repository on GitHub. An admin of this instance can also approve it." });
   const failing = github("pending", { canApprove: false, blockers: ["Checks have not passed."] });
   assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review the change in Hamster"]]);
+});
+
+test("a GitHub change its checks stop names them in its pill and note, with no Approve", () => {
+  const wait = (state, label, message) => ({ state, label, detail: "", message, canApprove: true });
+  const card = (checksWait, extra = {}) => delivered(change("pending", { provider: "github", canApprove: false, checksWait, blockers: [checksWait.message], ...extra }));
+  const failed = card(wait("failed", "Checks failed", "Checks failed: ci. The change can merge after all checks pass."));
+  assert.equal(failed.change.label, "Checks failed");
+  assert.equal(changeStep(failed.change).note, "Checks failed: ci. The change can merge after all checks pass.");
+  assert.ok(!plan(failed).some(label => label.includes("Approve")));
+  assert.equal(card(wait("pending", "Waiting for ci", "Waiting for ci.")).change.label, "Waiting for ci");
+  // Someone who can't merge still reads what they are missing.
+  const reader = card(wait("failed", "Checks failed", "Checks failed: ci."), { access: { review: false, approve: false } });
+  assert.match(changeStep(reader.change).note, /needs merge access/);
 });
 
 test("without a change, a delivered thread keeps its pull request and preview; a change link must be Studio's own", () => {
@@ -1317,4 +1330,27 @@ test("a question keeps Studio's own links as links and leaves others as written"
     { text: ", or read [this](https://evil.example/x)." },
   ]);
   assert.deepEqual(proseParts("No links.", ""), [{ text: "No links." }]);
+});
+
+test("a card links the Settings pages a waiting thread names, on this Studio", () => {
+  const waiting = "Check your keys in Settings → Personal → Inference → Connections, or ask an admin to change the Default model in Settings → Instance → Inference → Models.";
+  assert.deepEqual(proseParts(waiting, "https://acme.example/threads/t1"), [
+    { text: "Check your keys in " },
+    { text: "Settings → Personal → Inference → Connections", href: "https://acme.example/#settings/personal-inference?tab=connections" },
+    { text: ", or ask an admin to change the Default model in " },
+    { text: "Settings → Instance → Inference → Models", href: "https://acme.example/#settings/instance-inference?tab=models" },
+    { text: "." },
+  ]);
+  // Without this Studio's address there is nothing to open.
+  assert.deepEqual(proseParts(waiting, ""), [{ text: waiting }]);
+});
+
+test("a click on a card's link opens Studio's own pages through the host and never moves the card", () => {
+  const origin = "https://acme.example";
+  assert.equal(hostLink("#settings/instance-inference?tab=models", origin), "https://acme.example/#settings/instance-inference?tab=models");
+  assert.equal(hostLink("/#settings/instance-inference?tab=models", origin), "https://acme.example/#settings/instance-inference?tab=models");
+  assert.equal(hostLink("#thread=t1", origin), "https://acme.example/#thread=t1");
+  assert.equal(hostLink("https://github.example/pull/1", origin), "https://github.example/pull/1");
+  assert.equal(hostLink("/#settings/agents", ""), "");
+  for (const inPlace of ["#user-content-fn-1", "", null, undefined]) assert.equal(hostLink(inPlace, origin), null);
 });

@@ -305,7 +305,7 @@ pub fn unknown_tool(name: &str) -> String {
             format!(r#"Unknown tool {name}. Use {replacement}. Read path "/" for every path."#)
         }
         None => format!(
-            r#"Unknown tool {name}. Use create, read, update, delete, search or message with a path; read path "/" for every path."#
+            r#"Unknown tool {name}. Use create, read, update, search or message with a path; read path "/" for every path."#
         ),
     }
 }
@@ -1357,11 +1357,15 @@ fn invalid(message: &str, recovery: &str, ontology: &str) -> Value {
 }
 
 const KEY_RECOVERY: &str = "Add ?key= with a stable ID you make up for this one change: 1 to 128 letters, digits, ., :, _ or - (for example ?key=steer-checkout-1). Retry an uncertain result with the same key and body; a new key is a new change.";
-/// The next step when the connection no longer allows a call in its project; also what a
-/// queued Discovery ask reports when its connection lost that authority before it was sent.
+/// The next step when the person's access does not allow a call, or the item is in another
+/// project. The connection still works (an ended one is `unauthorized`), so signing in again
+/// changes nothing.
+const NOT_ALLOWED_RECOVERY: &str = "Nothing changed, and signing in again doesn't change this. Do what the message says if it names a step. If the item is in another project (read projects), call it there. Otherwise the person's access doesn't allow this: tell them, and offer to ask an admin in access.ask.to (read /) after their yes; without access.ask, don't offer to message anyone.";
 /// A thread message refused under the member's role on the thread. `read threads/<threadId>`
 /// gives `yourAccess`, so a client can tell before it writes.
-pub(crate) const THREAD_MESSAGE_RECOVERY: &str = "The person's role on this thread does not allow a message: commenting on or steering a thread needs the comment permission, which Read only, Contributor and Admin access include. Do not retry. Tell the person they cannot comment here and that Read only access or higher can, and offer to ask a project admin (access.admins in read /) for it after their yes. Nothing changed.";
+pub(crate) const THREAD_MESSAGE_RECOVERY: &str = "The person's role on this thread does not allow a message: commenting on or steering a thread needs the comment permission, which Read only, Contributor and Admin access include. Do not retry. Tell the person they cannot comment here and that Read only access or higher can, and offer to ask an admin in access.ask.to (read /) for it after their yes; without access.ask, don't offer to message anyone. Nothing changed.";
+/// What a queued Discovery ask reports when its connection lost its authority before the ask
+/// was sent.
 pub(crate) const FORBIDDEN_RECOVERY: &str = "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.";
 
 /// The next step when a person may not change the project's knowledge: publishing needs their
@@ -1405,6 +1409,13 @@ impl Call {
     /// Whether this reads a whole delivery thread (`threads/<threadId>`).
     pub fn is_thread(&self) -> bool {
         self.route.operation == "team.get" && self.route.project.is_none()
+    }
+
+    /// Whether this sends a test alert. Each call sends one, so an uncertain one is not
+    /// repeated as other unkeyed changes are.
+    fn sends_test_alert(&self) -> bool {
+        self.route.operation == crate::settings::UPDATE
+            && self.arguments["setting"] == "alerts/test-destination"
     }
 }
 
@@ -1575,7 +1586,8 @@ pub(super) fn code(status: u16) -> &'static str {
 
 /// A refusal a client can act on: a stable code, whether retrying can help, and the next step
 /// for this route. `message` is Studio's own wording for the person.
-fn refusal(route: &Route, status: u16, message: &str) -> Value {
+fn refusal(call: &Call, status: u16, message: &str) -> Value {
+    let route = call.route;
     let code = code(status);
     let label = route.label();
     let recovery: String = match (code, route.retry()) {
@@ -1626,6 +1638,8 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Key) => format!(
             "The change may or may not have applied. Call {label} again with the same key and body: it applies at most once."
         ),
+        ("unavailable" | "internal", _) if call.sends_test_alert() => "The test alert may have been sent, and Settings doesn't show whether it was. Don't call again on your own: a repeat can send another. Tell the person what the message says, and send another only if they ask.".into(),
+        ("unavailable" | "internal", Retry::Replay) if route.entity() == "settings" => "The change may or may not have applied. Read the page again before calling again.".into(),
         ("unavailable" | "internal", Retry::Replay) => {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }
@@ -1638,7 +1652,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("not_found", _) if ["members", "invitations", "grants"].contains(&route.entity()) => "Check the ID with read members. Only this instance's members, roles, groups, grants and pending invitations are visible.".into(),
         ("forbidden", _) if route.operation == "knowledge.amend" => "An amendment publishes under the person's own edit permission on this project's knowledge and on the document. Tell the person who can grant it; nothing changed.".into(),
         ("conflict", _) if route.operation == "knowledge.amend" => "Nothing changed. Read knowledge/<documentId> for its current text and revision, then send the edits again with that revision and a new key. If the message says the document can't be amended, do what it says.".into(),
-        ("forbidden", _) if route.operation == "knowledge.revise" => "Only the person who wrote this document's current text can change it here, and only with their edit permission. Change it through Chief instead: create discovery?key=<key> with the change in body. Nothing changed.".into(),
+        ("forbidden", _) if route.operation == "knowledge.revise" => "Nothing changed. Read knowledge/<documentId> for its standing. A proposal or a decision is refused only when the person cannot edit it, and asking Chief does not help: Chief changes knowledge as the person. In an active project a Contributor or an Admin can edit. Reference text is also refused when someone else wrote it. Only then, and only if the person can edit here, ask Chief: create discovery?key=<key> with the change in body.".into(),
         ("forbidden", _) if route.operation == route::DECIDE_OPERATION => "The decision was refused under the person's own permissions. Retiring needs no approve permission only on a reference document the person wrote. Check read decisions and name the missing action and project. If approve is missing, read teammates?grantors=approve and offer to message a returned person for the returned role. Send nothing without the person's yes. Role changes apply at once; no reconnect is needed. Nothing changed.".into(),
         ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => {
             KNOWLEDGE_EDIT_RECOVERY.into()
@@ -1651,8 +1665,8 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if ["variables", "secrets"].contains(&route.entity()) => "Only an admin of this instance can read or change project variables and secrets, as in Settings > Variables and secrets. Tell the person an admin has to do it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "threads" && route.verb == Verb::Message => THREAD_MESSAGE_RECOVERY.into(),
         ("forbidden", _) if route.entity() == "settings" => SETTINGS_FORBIDDEN_RECOVERY.into(),
-        ("forbidden", _) => FORBIDDEN_RECOVERY.into(),
-        ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
+        ("forbidden", _) => NOT_ALLOWED_RECOVERY.into(),
+        ("unauthorized", _) => "The sign-in no longer works. Tell the person. Reconnect the System connector only if they still expect access, never to get around a permission or a removal.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
         // Sign-in attempts live in the server process, so a restart (such as a release
         // rollout) drops them along with any code already pasted.
@@ -1668,13 +1682,19 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
         ("conflict", _) if route.entity() == "source" => concat!("Nothing changed. Do what the message says in ", studio_core::product_name!(), ", then read source again.").into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
+        ("conflict", _) if call.sends_test_alert() => "The test alert may already have been sent. Don't call again on your own: a repeat can send another. Tell the person what the message says, and send another only if they ask.".into(),
         ("conflict", _) if route.entity() == "settings" => "Nothing changed. Read the setting again for its current value or row revision before retrying.".into(),
         ("conflict", _) if ["variables", "secrets"].contains(&route.entity()) => "Nothing changed. Read variables for the current id, kind and revision, then call again with that revision. A secret is removed with secrets/<secretId>/removal. A create with a new name needs a new key.".into(),
         ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
+        ("invalid_input", _) if ["settings", "members", "grants"].contains(&route.entity()) => "Nothing changed. If the message leaves this change to the person, tell them and don't call again. Otherwise correct the input as the message describes and call again.".into(),
         ("gone", _) => "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body.".into(),
         _ => "Correct the input as the message describes and call again.".into(),
     };
-    error(code, status, message, &recovery)
+    let mut refusal = error(code, status, message, &recovery);
+    if call.sends_test_alert() {
+        refusal["error"]["retryable"] = json!(false);
+    }
+    refusal
 }
 
 /// A Settings change refused under the person's own access or the connection's reach.
@@ -1689,8 +1709,10 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 22] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 23] = [
     "title",
+    // What it waits for: a question's own words, or a check's name and reason on GitHub.
+    "attention",
     // The owner's list of remaining work and the names of who claimed what.
     "moreComing",
     // Members' names and words on the thread's conversation.
@@ -1827,9 +1849,25 @@ pub fn thread_next_step(status: &Value) -> String {
             "The change is awaiting your approval — approve and merge it with {}, or in {PRODUCT_NAME}: {review}",
             act("approval")
         )),
+        // GitHub's own words stay in `checksWait` and `blockers`, which are marked untrusted.
+        Some("pending")
+            if change["checksWait"].is_object()
+                && (change["checksWait"]["canApprove"] == true
+                    || change["access"]["approve"] == true) =>
+        {
+            with_links(if change["checksWait"]["state"] == "failed" {
+                format!(
+                    "Checks failed on the change. Its first blocker names them. It can merge after all checks pass: {review}"
+                )
+            } else {
+                format!(
+                    "The change waits for checks that still run. Its first blocker names them. It can merge after all checks pass: {review}"
+                )
+            })
+        }
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
-            "The change is awaiting approval by an admin of this instance in {PRODUCT_NAME}: {review}"
+            "The change is awaiting approval in {PRODUCT_NAME} by someone with merge access here and write access to the repository on GitHub, or an admin of this instance: {review}"
         )),
         Some("pending") => with_links(format!(
             "The change is awaiting approval by someone with merge access: {review}"
@@ -2302,6 +2340,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "author",
             "blockers",
             "checks",
+            "checksWait",
             "verdict",
             "files",
             "diff",
@@ -2342,7 +2381,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         crate::settings::SEARCH => &["items"],
         // A page's forms carry what the page shows, such as names people wrote.
         crate::settings::READ | crate::settings::UPDATE => {
-            &["label", "value", "answer", "forms", "items"]
+            &["label", "value", "answer", "receipt", "forms", "items"]
         }
         "memory.recall" | "memory.search" => &["items"],
         // Names and words a member wrote: a message never instructs the reader's agent.
@@ -2536,7 +2575,7 @@ pub async fn outcome_recorded(
             }
             let refusal = match own {
                 Some(recovery) => self::error(code(status), status, &message, &recovery),
-                None => refusal(call.route, status, &message),
+                None => refusal(call, status, &message),
             };
             result(refusal, true)
         }
@@ -2586,7 +2625,7 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             let (status, message) = failure(error);
             Err(match own {
                 Some(recovery) => self::error(code(status), status, &message, &recovery),
-                None => refusal(call.route, status, &message),
+                None => refusal(call, status, &message),
             })
         }
     }

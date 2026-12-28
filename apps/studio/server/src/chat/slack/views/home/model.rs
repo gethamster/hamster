@@ -98,7 +98,7 @@ pub(super) struct Row {
     pub(super) evidence: usize,
     /// The thread the row is on: its title and its Hamster page.
     pub(super) on: Option<(String, String)>,
-    /// A short word for what the row is, such as "mention" or "FYI".
+    /// A short word for what the row is, such as "looped you in" or "FYI".
     pub(super) tag: Option<&'static str>,
     /// A message older than 14 days: folded into one line on Needs you, its state unchanged.
     pub(super) older: bool,
@@ -206,6 +206,17 @@ pub(super) fn stage_of(stage: &str, state: &str) -> (usize, bool) {
     (index.min(STAGES.len() - 1), stalled)
 }
 
+/// The step a listed thread is at, and whether it stalled there. A change its checks stop is
+/// still in review.
+pub(super) fn thread_step(thread: &serde_json::Value) -> (usize, bool) {
+    let (stage, stalled) = stage_of(
+        thread["stage"].as_str().unwrap_or("Open"),
+        thread["state"].as_str().unwrap_or(""),
+    );
+    let checks = thread["teamWork"]["attention"]["waitingFor"]["kind"] == "change_checks";
+    (if checks { 2 } else { stage }, stalled)
+}
+
 /// "4 min", "3 h", "2 d": how long ago `at` was.
 pub(super) fn age(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
     let minutes = (now - at).num_minutes().max(0);
@@ -217,15 +228,20 @@ pub(super) fn age(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chron
     }
 }
 
+/// "4 min ago" (or "just now").
+pub(super) fn ago(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+    match age(at, now).as_str() {
+        "just now" => "just now".to_owned(),
+        other => format!("{other} ago"),
+    }
+}
+
 /// "updated 4 min ago" (or "updated just now").
 pub(super) fn freshness(
     at: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> String {
-    match age(at, now).as_str() {
-        "just now" => "updated just now".to_owned(),
-        other => format!("updated {other} ago"),
-    }
+    format!("updated {}", ago(at, now))
 }
 
 /// Coarse relative age for chart PNGs: buckets `< 1 h` so the PNG SHA-256 stays stable across
@@ -253,6 +269,9 @@ mod tests {
         assert_eq!(stage_of("Execution failed", "Needs you"), (1, true));
         assert_eq!(stage_of("Review the change", "Needs you"), (2, false));
         assert_eq!(stage_of("Merging the change", "Working"), (2, false));
+        let stopped = serde_json::json!({"stage":"Checks failed","state":"Needs you",
+            "teamWork":{"attention":{"waitingFor":{"kind":"change_checks"}}}});
+        assert_eq!(thread_step(&stopped), (2, true));
         assert_eq!(stage_of("Merged", "Done"), (3, false));
     }
 
@@ -281,6 +300,9 @@ mod tests {
         assert_eq!(age(now - chrono::Duration::minutes(4), now), "4 min");
         assert_eq!(age(now - chrono::Duration::hours(5), now), "5 h");
         assert_eq!(age(now - chrono::Duration::days(3), now), "3 d");
+        assert_eq!(ago(now, now), "just now");
+        assert_eq!(ago(now - chrono::Duration::hours(5), now), "5 h ago");
+        assert_eq!(freshness(now, now), "updated just now");
         assert_eq!(
             freshness(now - chrono::Duration::minutes(4), now),
             "updated 4 min ago"

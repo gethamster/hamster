@@ -867,6 +867,71 @@ pub(crate) async fn add_source_changes(
     {
         refresh_attention(state, actor, org, thread, status).await;
     }
+    name_checks(state, actor, org, thread, status).await;
+}
+
+/// Says which checks the thread's change waits for, in place of an ask to review it. The stored
+/// attention can't know: only GitHub has the checks, and they were just read with the changes.
+async fn name_checks(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid, status: &mut Value) {
+    if status[CHANGE_UNAVAILABLE] == true || !attention::asks_for_review(&status["attention"]) {
+        return;
+    }
+    let changes = status["sourceChanges"].as_array().cloned();
+    let changes = changes.unwrap_or_default();
+    if changes
+        .iter()
+        .all(|change| !change["checksWait"].is_object())
+    {
+        return;
+    }
+    let raisers = attention::raisers(&state.pool, &[thread]).await;
+    if let Some(mut attention) = attention::checks_wait(&changes, &raisers, actor) {
+        attention["key"] = json!(crate::workspace::state_key(
+            attention["stage"].as_str().unwrap_or_default(),
+            attention["state"].as_str().unwrap_or_default(),
+        ));
+        status::add_one(state, actor, org, thread, &mut attention).await;
+        status["attention"] = attention;
+    }
+}
+
+/// Says which checks a listed thread's changes wait for (`read_listed_checks`), where the stored
+/// attention asks for a review.
+pub(crate) async fn name_listed_checks<'a>(
+    state: &AppState,
+    actor: Uuid,
+    changes: &Value,
+    threads: impl Iterator<Item = &'a mut Value>,
+) {
+    let mut by_thread: std::collections::HashMap<Uuid, Vec<Value>> = Default::default();
+    for change in changes["changes"].as_array().into_iter().flatten() {
+        if let Some(thread) = change["threadId"].as_str().and_then(|id| id.parse().ok()) {
+            by_thread.entry(thread).or_default().push(change.clone());
+        }
+    }
+    by_thread.retain(|_, changes| changes.iter().any(|c| c["checksWait"].is_object()));
+    if by_thread.is_empty() {
+        return;
+    }
+    let ids: Vec<Uuid> = by_thread.keys().copied().collect();
+    let raisers = attention::raisers(&state.pool, &ids).await;
+    for thread in threads {
+        let id = thread["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
+        let Some(changes) = id.and_then(|id| by_thread.get(&id)) else {
+            continue;
+        };
+        let stored = &thread["teamWork"]["attention"];
+        if stored["status"]["key"] == "closed" || !attention::asks_for_review(stored) {
+            continue;
+        }
+        if let Some(named) = attention::checks_wait(changes, &raisers, actor) {
+            for field in ["stage", "state"] {
+                thread[field] = named[field].clone();
+                thread["teamWork"]["attention"][field] = named[field].clone();
+            }
+            thread["teamWork"]["attention"]["waitingFor"] = named["waitingFor"].clone();
+        }
+    }
 }
 
 async fn refresh_attention(
@@ -2242,10 +2307,21 @@ pub(crate) async fn native(
                 "execute",
             )
             .await?;
-        let active: Option<Uuid> = sqlx::query_scalar("SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase='active' FOR SHARE OF b,e")
-            .bind(binding.id).fetch_optional(&mut *tx).await?;
+        // A message being sent holds the environment row until its agent answers, and its
+        // send needs the organization row this transaction holds. So never wait for the
+        // environment here: while it is held there is no job, and the sandbox asks again.
+        let serving = "SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase='active'";
+        let active: Option<Uuid> =
+            sqlx::query_scalar(&format!("{serving} FOR SHARE OF b,e SKIP LOCKED"))
+                .bind(binding.id)
+                .fetch_optional(&mut *tx)
+                .await?;
         if active.is_none() {
-            return Err(AppError::Forbidden);
+            let held: Option<Uuid> = sqlx::query_scalar(serving)
+                .bind(binding.id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            return held.map(|_| json!({"job":null})).ok_or(AppError::Forbidden);
         }
         // A previous generation cannot safely replay an interrupted check. Keep its
         // failure visible; if the head moved, only the newer target remains eligible.
@@ -3176,19 +3252,32 @@ pub(crate) async fn delegate(
             .is_some_and(|project| !project.is_null());
     let offered = before.recorded.as_ref().and_then(delivery_gate::offer);
     // Whether delivery starts is the decision model's call on the member's own words, not
-    // Chief's flag (delivery_gate). Every thread, a record included, goes to the project that
+    // Chief's flag (delivery_gate). Only a no for an ask from the member's own agent stands as it
+    // is, so the model is not asked. Every thread, a record included, goes to the project that
     // holds its code: answering in a channel's default project does not choose that. Both
     // model calls run at once, before overlap, scope publication or thread creation.
+    let declined = fresh && !chief_delivers && delivery_gate::from_agent(state, context).await?;
     let (intent, routed) = if fresh {
+        let held = held.filter(|_| !renamed);
         tokio::join!(
-            Box::pin(delivery_gate::ask(
-                state,
-                context,
-                args,
-                member.as_ref().map(|(_, text)| text.as_str()),
-                held.filter(|_| !renamed),
-                offered.as_deref(),
-            )),
+            Box::pin(async {
+                if declined {
+                    tracing::info!(
+                        conversation = ?context.conversation_id,
+                        "delivery gate: the member's agent asked for no delivery; the thread holds"
+                    );
+                    return delivery_gate::declined(held);
+                }
+                delivery_gate::ask(
+                    state,
+                    context,
+                    args,
+                    member.as_ref().map(|(_, text)| text.as_str()),
+                    held,
+                    offered.as_deref(),
+                )
+                .await
+            }),
             Box::pin(project_routing::resolve_with(state, context, args, renamed)),
         )
     } else {
@@ -4677,9 +4766,9 @@ pub(crate) async fn record_delivery(pool: &sqlx::PgPool, thread: Uuid) -> AppRes
 }
 
 /// What Chief tells the person about a record thread. It must never say work is underway.
-const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.fix is present, give it in your reply unchanged, keeping its link. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent.";
+const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.fix is present, give it in your reply unchanged, keeping its link. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent. When they later ask to build it in the cloud, call this tool again with startDelivery true.";
 /// What Chief tells the person when the decision model could not answer.
-const ASK_RISK_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link. Ask exactly: Does this work touch sign-in, billing, the database schema or infrastructure? Reply yes or no. Do not offer to build it in the cloud or hand it to a local agent until they answer.";
+const ASK_RISK_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link. Ask exactly: Does this work touch sign-in, billing, the database schema or infrastructure? Reply yes or no. Do not offer to build it in the cloud or hand it to a local agent until they answer. When they answer, call this tool again with startDelivery true, whichever answer it is.";
 /// What Chief tells a member who may not approve: the plan waits for an approver. The words
 /// follow it, so the reply cannot imply a build started or drop the link.
 const APPROVAL_NOTE: &str = "No build started on this thread, and none starts until someone with approve accepts the plan. Reply to the person with the words below, unchanged, keeping the link. Do not offer to build it in the cloud or hand it to a local agent.";
@@ -4827,18 +4916,41 @@ fn required_action(row: &sqlx::postgres::PgRow) -> &'static str {
     }
 }
 
+/// The longest one dispatch holds its delivery and its thread's environment while it sends.
+/// Longer than one agent request (`Clients`, 75 seconds) after a full wait for a starting
+/// agent, so a slow agent still gets its message on the first try.
+const SEND_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// `work`, or an unavailable agent once `deadline` passes.
+async fn within<T>(
+    deadline: tokio::time::Instant,
+    work: impl Future<Output = AppResult<T>>,
+) -> AppResult<T> {
+    tokio::time::timeout_at(deadline, work)
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppError::Unavailable(
+                "The message was not sent in time. System sends it again.".into(),
+            ))
+        })
+}
+
 /// Replay-safe dispatch uses the owning conversation's persisted delivery IDs.
 /// A worker holds a database lock across admission; a crash releases it for exact replay.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     let started = std::time::Instant::now();
-    let result = dispatch_one_observed(state).await;
+    let result = dispatch_one_within(state, SEND_LIMIT).await;
     if !matches!(&result, Ok(false)) {
         crate::platform_telemetry::result("delivery", "dispatch_one", started.elapsed(), &result);
     }
     result
 }
 
-async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
+/// One dispatch whose send takes at most `limit`. The row locks stay held through the send:
+/// they keep a stop or a wake from passing between admission and delivery. Past the limit
+/// the send is dropped like one whose answer was lost: the delivery is queued again under
+/// the same ID, which the agent accepts once.
+async fn dispatch_one_within(state: &AppState, limit: std::time::Duration) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
     // Recover continuations withdrawn before their transport receipt settled.
     // Keep the original message and operation ID: the normal send path reconciles
@@ -4880,6 +4992,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         crate::chat::comment_receipt::acknowledge(state, accepted).await;
         return Ok(false);
     }
+    let deadline = tokio::time::Instant::now() + limit;
     // A member's Studio message has no client grant: the authority they wrote it under is
     // checked again here, as `required_action` reads it from the row. One revoked since it
     // was queued is withdrawn, never delivered, and the messages after it and the thread
@@ -4887,10 +5000,13 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     if row.get::<Option<Uuid>, _>("origin_grant_id").is_none()
         && let Some(origin) = row.get::<Option<Uuid>, _>("origin_actor_id")
     {
-        match state
-            .authz
-            .check(origin, row.get("org_id"), thread, required_action(&row))
-            .await
+        match within(
+            deadline,
+            state
+                .authz
+                .check(origin, row.get("org_id"), thread, required_action(&row)),
+        )
+        .await
         {
             Ok(_) => {}
             Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => {
@@ -4922,7 +5038,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             .to_std()
             .unwrap_or_default(),
     );
-    let result = async {
+    let send = async {
         let grant_id = row.get("grant_id");
         let guard = agent_access::operation_guard(state, grant_id).await?;
         let grant = agent_access::active_grant(state, grant_id, row.get("project_id")).await?;
@@ -4968,8 +5084,8 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         }
         guard.commit().await?;
         result
-    }
-    .await;
+    };
+    let result = within(deadline, Box::pin(send)).await;
     if result.is_ok() {
         sqlx::query("UPDATE team_deliveries SET state='delivered',attempts=attempts+1,failure_code=NULL WHERE id=$1")
             .bind(delivery)
@@ -6328,7 +6444,11 @@ mod tests {
 }
 
 #[cfg(test)]
+mod agent_ask_tests;
+#[cfg(test)]
 mod browser_message_tests;
+#[cfg(test)]
+mod comment_across_projects_tests;
 #[cfg(test)]
 mod continuation_link_tests;
 #[cfg(test)]
@@ -6351,6 +6471,8 @@ pub mod oauth_vault;
 mod owner_lapse_tests;
 #[cfg(test)]
 mod record_thread_tests;
+#[cfg(test)]
+mod send_lock_tests;
 pub mod workspace;
 
 /// The project's own names for what this work touches, for the delegation message:

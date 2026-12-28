@@ -85,6 +85,15 @@ test('deriveThreadContext follows executionBrief -> human message (stripped) -> 
   assert.equal(duplicateBrief.summary, null);
 });
 
+test('deriveWhereWereAt names the checks that stop a change instead of asking for a review', () => {
+  const message = 'Checks failed: ci. The change can merge after all checks pass.';
+  const failed = { id: 'github:9:7', state: 'pending', checksWait: { state: 'failed', label: 'Checks failed', detail: 'ci', message, canApprove: true } };
+  const thread = { teamWork: { attention: { state: 'Working', stage: 'Checks failed', waitingFor: { kind: 'change_checks', message } }, sourceChanges: [failed] } };
+  assert.deepEqual(deriveWhereWereAt(thread, []), { tone: 'wait', sentence: message });
+  const mixed = { teamWork: { attention: { state: 'Needs you', waitingFor: { kind: 'change_review' } }, sourceChanges: [failed, { id: 'submission:1', state: 'pending' }] } };
+  assert.equal(deriveWhereWereAt(mixed, []).sentence, '1 change awaiting review and 1 change waiting for checks to pass.');
+});
+
 test('deriveWhereWereAt synthesizes crisp 1-sentence state across active, settled, working, and closed threads', () => {
   const activeThread = {
     teamWork: {

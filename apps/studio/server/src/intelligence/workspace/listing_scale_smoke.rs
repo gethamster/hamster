@@ -12,7 +12,12 @@ const THREADS: i32 = 738;
 #[ignore = "isolated TEST_DATABASE_URL; Foundry-sized fixture"]
 async fn postgres_thread_lists_answer_quickly_at_foundry_size() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("thread_list_scale", 10).await?;
-    let result = exercise(scratch.pool()).await;
+    // Studio's own pool settings, so the times are those of its connections.
+    let pool = crate::db_watch::pool_options(10)
+        .connect_with(scratch.options())
+        .await?;
+    let result = exercise(pool.clone()).await;
+    pool.close().await;
     scratch.drop().await?;
     result
 }

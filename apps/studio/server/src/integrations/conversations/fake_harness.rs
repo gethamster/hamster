@@ -64,6 +64,11 @@ pub(crate) struct Harness {
     pub stream_status: Arc<Mutex<Option<StatusCode>>>,
     /// Live (unbounded) reads opened, to observe reconnects across lease ends.
     pub live_reads: Arc<AtomicUsize>,
+    /// Live reads bring nothing more after their first line, not even a heartbeat or an end, as
+    /// those of a workspace that stopped.
+    pub silent: Arc<AtomicBool>,
+    /// Live reads bring events only: no heartbeat, and no end of the lease.
+    pub events_only: Arc<AtomicBool>,
     /// Bounded (catch-up) reads served.
     pub bounded_reads: Arc<AtomicUsize>,
     /// Hold the next message request open, like an agent still starting, until `release`.
@@ -72,6 +77,13 @@ pub(crate) struct Harness {
     pub held: Arc<tokio::sync::Notify>,
     /// Lets a held message request continue.
     pub release: Arc<tokio::sync::Notify>,
+    /// Hold the answer to the next stream read back, as it was when the read arrived, until
+    /// `release_read`.
+    pub hold_next_read: Arc<AtomicBool>,
+    /// Signalled when the answer to a read is held.
+    pub read_held: Arc<tokio::sync::Notify>,
+    /// Lets a held answer go.
+    pub release_read: Arc<tokio::sync::Notify>,
 }
 
 impl Harness {
@@ -97,6 +109,13 @@ impl Harness {
     pub(crate) fn emit(&self, session: &str, event: Value) {
         if let Some(events) = self.sessions.lock().unwrap().get_mut(session) {
             events.push(event);
+        }
+    }
+
+    /// The agent emits events that reach a live read in one piece.
+    pub(crate) fn emit_together(&self, session: &str, together: impl IntoIterator<Item = Value>) {
+        if let Some(events) = self.sessions.lock().unwrap().get_mut(session) {
+            events.extend(together);
         }
     }
 
@@ -338,7 +357,21 @@ async fn stream(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    if !revision_matches(&harness, &headers) || !opened_by(&harness, &session, &headers) {
+    let given = stream_answer(&harness, session, &query, &headers);
+    if harness.hold_next_read.swap(false, Ordering::SeqCst) {
+        harness.read_held.notify_one();
+        harness.release_read.notified().await;
+    }
+    given
+}
+
+fn stream_answer(
+    harness: &Harness,
+    session: String,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+) -> Response {
+    if !revision_matches(harness, headers) || !opened_by(harness, &session, headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(status) = *harness.stream_status.lock().unwrap() {
@@ -377,8 +410,8 @@ async fn stream(
     ([("x-eve-stream-tail-index", tail.to_string())], body).into_response()
 }
 
-/// Adam's leased live read: events from `start` as they are emitted, a blank heartbeat while
-/// quiet, and the lease-ended control line when the lease runs out.
+/// Adam's leased live read: events from `start` as they are emitted, those ready together in one
+/// piece, a blank heartbeat while quiet, and the lease-ended control line when the lease runs out.
 fn live_body(harness: Harness, session: String, start: usize) -> Body {
     let opened = tokio::time::Instant::now();
     let events = futures::stream::unfold(
@@ -390,16 +423,19 @@ fn live_body(harness: Harness, session: String, start: usize) -> Body {
                     return None;
                 }
                 loop {
-                    let next = harness
-                        .sessions
-                        .lock()
-                        .unwrap()
-                        .get(&session)
-                        .and_then(|events| events.get(cursor).cloned());
-                    if let Some(event) = next {
-                        cursor += 1;
-                        let line = format!("{event}\n");
-                        return Some((Ok::<_, std::io::Error>(line), (cursor, beat, false)));
+                    if harness.silent.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        continue;
+                    }
+                    let ready = harness.events(&session);
+                    if let Some(next) = ready.get(cursor..).filter(|next| !next.is_empty()) {
+                        cursor = ready.len();
+                        let lines = next.iter().map(|event| format!("{event}\n")).collect();
+                        return Some((Ok::<String, std::io::Error>(lines), (cursor, beat, false)));
+                    }
+                    if harness.events_only.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        continue;
                     }
                     if opened.elapsed() >= LEASE {
                         let control = "{\"$eve\":\"stream.lease-ended\",\"version\":1}\n";

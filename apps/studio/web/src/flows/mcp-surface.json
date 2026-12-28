@@ -474,7 +474,7 @@
     {
       "server": "account",
       "name": "change_settings",
-      "description": "Saves one form on an organization settings page through the page's own save, as the person; fields left out keep their value. The only form is the billing contact, who receives invoices.",
+      "description": "Saves one form on an organization settings page through the page's own save, as the person; fields left out keep their value. The only form is the billing contact.",
       "kind": "write",
       "caller": "Organization owners and admins with billing permission and permission to manage billing may change it.",
       "journeySteps": [],

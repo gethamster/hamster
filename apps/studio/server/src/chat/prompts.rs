@@ -767,6 +767,51 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                 }),
             }]
         }
+        // A nudge from the Threads list: one card with the thread's title, the note and a link,
+        // for the person nudged only.
+        ("thread.activity", "nudge")
+            if addressed_to(data, viewer) && data["by"]["memberId"].as_str() != viewer =>
+        {
+            let Some(thread) = uuid(&data["threadId"]) else {
+                return Vec::new();
+            };
+            let entry_id = data["entryId"].as_str().unwrap_or_default();
+            if entry_id.is_empty() {
+                return Vec::new();
+            }
+            let by = data["by"]["name"]
+                .as_str()
+                .map(flat)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "A teammate".to_owned());
+            let note = data["body"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty());
+            let text = match note {
+                Some(note) => format!("{by} nudged you about a thread:\n{note}"),
+                None => format!("{by} nudged you about a thread."),
+            };
+            vec![Item {
+                kind: "notice",
+                target: thread,
+                request: entry_id.chars().take(512).collect(),
+                detail: json!({
+                    "text": text,
+                    "link": link,
+                    "options": [],
+                    "freeform": false,
+                    "notice": true,
+                    "card": {
+                        "kind": "nudge",
+                        "context": format!("{by} nudged you"),
+                        "at": at(&data["at"]).or_else(|| at(&event["timestamp"])),
+                        "quote": note,
+                        "open": format!("Open in {PRODUCT_NAME}"),
+                    },
+                }),
+            }]
+        }
         _ => Vec::new(),
     }
 }
@@ -1011,6 +1056,10 @@ pub(crate) fn settles(event: &Value) -> Vec<(&'static str, Uuid, Option<Vec<Stri
                         .collect();
                     closed.push(("thread_question", thread, Some(open)));
                 }
+                // Nobody can answer a stopped delivery's question.
+                if change == "stopped" {
+                    closed.push(("thread_question", thread, None));
+                }
                 if matches!(change, "approved" | "merged" | "rejected") {
                     closed.push(("approval", thread, None));
                 }
@@ -1064,6 +1113,7 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
             Some("approved") => outcome["answer"] = json!("Approved"),
             Some("merged") => outcome["answer"] = json!("Approved · merged"),
             Some("rejected") => outcome["answer"] = json!("Rejected"),
+            Some("stopped") => outcome["note"] = json!("No longer open."),
             _ => {}
         }
     }
@@ -1114,13 +1164,24 @@ const REVIEW_RECIPIENT: &str = "(CASE WHEN p.kind='review' THEN CASE WHEN p.deta
       AND history.actor_id=$3 AND history.created_at<=p.created_at \
       AND (history.revoked_at IS NULL OR p.created_at<history.revoked_at)) END)";
 
-/// The member a chat connection belongs to, while prompts reach them: (install, chat user,
-/// whether their Slack profile is all).
-async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String, bool)>> {
+/// Slack Home's rule for a mention that no longer waits (`views::home::data::mentions`): the member
+/// (`$3`) wrote on the thread by hand after it, replied to it, or their agent picked it up.
+const MENTION_ANSWERED: &str = "EXISTS(SELECT 1 FROM thread_activity e JOIN thread_activity a ON a.thread_id=e.thread_id \
+    WHERE e.thread_id=p.target_id AND e.id::text=p.request_id AND a.actor_id=$3 \
+      AND ((a.kind='picked_up' AND a.subject_kind='entry' AND a.subject_id=e.id::text) \
+        OR (a.kind='comment' AND a.created_at>e.created_at \
+          AND (a.data->>'via' IN ('studio','slack') OR a.data->'replyTo'->>'entryId'=e.id::text))))";
+
+/// The linked member a chat connection belongs to: (install, chat user, whether their Slack
+/// profile is all, whether direct messages reach them).
+async fn reached(
+    pool: &sqlx::PgPool,
+    connection: Uuid,
+) -> AppResult<Option<(Uuid, String, bool, bool)>> {
     Ok(sqlx::query_as(&format!(
-        "SELECT l.install_id,l.external_user_id,{SLACK_ALL} \
+        "SELECT l.install_id,l.external_user_id,{SLACK_ALL},({REACHES} AND {SLACK_OPTED_IN}) \
          FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES} AND {SLACK_OPTED_IN}"
+         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND i.revoked_at IS NULL"
     ))
     .bind(connection)
     .fetch_optional(pool)
@@ -1226,17 +1287,22 @@ pub(crate) async fn send_test(
 
 /// Called by the sweep for each event of a chat subscription: closes what the event settles,
 /// then records a prompt for each item the member can act on. Nothing is posted here. Returns
-/// whether direct messages reach the member: `false` on Home only, where nothing is recorded.
+/// whether direct messages reach the member: `false` on Home only, where nothing is recorded and
+/// only a stop closes anything, so its question is gone when they turn messages on again.
 pub(crate) async fn record(
     state: &AppState,
     subscription: &Subscription,
     body: &str,
 ) -> AppResult<bool> {
-    let Some((install, user, all_updates)) = reached(&state.pool, subscription.grant_id).await?
+    let Some((install, user, all_updates, on)) =
+        reached(&state.pool, subscription.grant_id).await?
     else {
         return Ok(false);
     };
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if !on && (event["name"] != "thread.updated" || event["data"]["change"] != "stopped") {
+        return Ok(false);
+    }
     // The messages that waited before this link arrive as one event. They are not replayed one
     // by one: the member's summary shows them, read again as the member when it is posted.
     if event["name"] == "message.updated" && event["data"]["change"] == "waiting" {
@@ -1306,22 +1372,26 @@ pub(crate) async fn record(
     let mut items = items_for(&event, viewer.as_deref());
     if items.is_empty()
         && all_updates
+        && on
         && let Some(notice) = notice(&event)
         // The incident's own DM already told them; the hand-off thread starting is the same news.
         && !super::incident_notice::already_told(&state.pool, install, &user, &event).await?
     {
         items.push(notice);
     }
-    // Enrich comment-mention, loop-in, and discovery_input cards with accessible project/thread
+    // Enrich comment-mention, loop-in, nudge, and discovery_input cards with accessible project/thread
     // metadata when absent from the event payload.
     let event_thread_id = uuid(&event["data"]["threadId"]);
     for item in &mut items {
         let needs_mention_title =
             item.kind == "comment_mention" && item.detail["card"].get("thread").is_none();
-        let needs_loop_in_title = item.kind == "notice"
-            && item.detail["card"]["kind"] == "loop_in"
+        let needs_title = item.kind == "notice"
+            && matches!(
+                item.detail["card"]["kind"].as_str(),
+                Some("loop_in" | "nudge")
+            )
             && item.detail["card"].get("title").is_none();
-        if (needs_mention_title || needs_loop_in_title)
+        if (needs_mention_title || needs_title)
             && let Ok(Some(title)) =
                 sqlx::query_scalar::<_, String>("SELECT title FROM workspace_threads WHERE id=$1")
                     .bind(item.target)
@@ -1338,7 +1408,7 @@ pub(crate) async fn record(
                         json!({"title": title, "url": link})
                     };
                 }
-                if needs_loop_in_title {
+                if needs_title {
                     item.detail["card"]["title"] = json!(title);
                 }
             }
@@ -1494,7 +1564,7 @@ pub(crate) async fn record(
     // A live summary follows what this event opened or settled.
     touch_summary(&state.pool, install, &user, false).await?;
     worker::wake_prompts();
-    Ok(true)
+    Ok(on)
 }
 
 /// The request id of a member's one summary row (kind `overflow`).
@@ -1677,7 +1747,7 @@ pub(crate) async fn refresh_unnamed(
     grant: &Grant,
     document: Uuid,
 ) -> AppResult<()> {
-    let Some((install, user, _)) = reached(&state.pool, grant.id).await? else {
+    let Some((install, user, _, true)) = reached(&state.pool, grant.id).await? else {
         return Ok(());
     };
     if let Some(row) = sqlx::query(&format!(
@@ -4013,6 +4083,23 @@ struct PreparedWaiting {
     previews: Vec<String>,
     unlisted_senders: usize,
     staged: ReviewCandidates,
+    /// On Home only: whether the app has a Home tab.
+    home_only: Option<bool>,
+}
+
+/// On Home only no prompt is recorded or settled, so [`prepare_waiting`] can't count them.
+/// `Some` for a linked member no direct message reaches: whether their app has a Home tab.
+async fn home_only(pool: &sqlx::PgPool, install: Uuid, user: &str) -> AppResult<Option<bool>> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT COALESCE(i.app_version,0)>=$3 FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND i.revoked_at IS NULL \
+           AND NOT ({REACHES} AND {SLACK_OPTED_IN})"
+    ))
+    .bind(install)
+    .bind(user)
+    .bind(super::slack::MANIFEST_VERSION_HOME)
+    .fetch_optional(pool)
+    .await?)
 }
 
 pub(super) async fn pending_teammate_messages(state: &AppState, grant: &Grant) -> AppResult<Value> {
@@ -4035,12 +4122,19 @@ async fn prepare_waiting(
     let read = pending_teammate_messages(state, grant).await?;
     let messages = read["messages"].as_array().cloned().unwrap_or_default();
     let more = !read["nextOffset"].is_null();
+    let home_only = home_only(&state.pool, install, user).await?;
     let rows: Vec<(String, Uuid, Value)> = sqlx::query_as(&format!(
         "SELECT p.kind,p.target_id,p.detail FROM chat_prompts p WHERE p.install_id=$1 AND p.external_user_id=$2 \
          AND p.state='open' AND p.kind IN ('thread_question','discovery_input','proposal','review','approval','comment_mention') \
+         AND (p.kind<>'comment_mention' OR NOT {MENTION_ANSWERED}) \
          AND (p.kind<>'review' OR ($4 AND {REVIEW_RECIPIENT})) ORDER BY created_at DESC"
     ))
     .bind(install).bind(user).bind(grant.actor_id).bind(reviews).fetch_all(&state.pool).await?;
+    let rows = if home_only.is_some() {
+        Vec::new()
+    } else {
+        rows
+    };
     // Incidents the hourly limit held back come first: this is all the member hears of them.
     let unsent = super::incident_notice::unsent(&state.pool, install, user).await?;
     let rows: Vec<_> = unsent
@@ -4111,6 +4205,7 @@ async fn prepare_waiting(
         previews,
         unlisted_senders,
         staged,
+        home_only,
     })
 }
 
@@ -4122,9 +4217,11 @@ impl PreparedWaiting {
             more,
             mut previews,
             unlisted_senders,
+            home_only,
             ..
         } = self;
         let origin = state.config.origin().trim_end_matches('/');
+        let see = home_only.map(|home| if home { " on my Home tab or" } else { "" });
         let open = summary_open(origin, &messages);
         let sender_slots = previews.len();
         let rows: Vec<_> = rows
@@ -4149,12 +4246,11 @@ impl PreparedWaiting {
         if total == 0 {
             return (
                 Waiting {
-                    text: if visible.incomplete {
-                        REVIEWS_UNAVAILABLE
-                    } else {
-                        CAUGHT_UP
-                    }
-                    .into(),
+                    text: match see {
+                        Some(home) => in_supabuild(&format!("See what needs you{home}"), origin),
+                        None if visible.incomplete => REVIEWS_UNAVAILABLE.into(),
+                        None => CAUGHT_UP.into(),
+                    },
                     total: 0,
                     messages,
                 },
@@ -4232,9 +4328,12 @@ impl PreparedWaiting {
         } else {
             format!("[{PRODUCT_NAME}]({origin})")
         };
-        lines.push(format!(
-            "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
-        ));
+        lines.push(match see {
+            Some(home) => in_supabuild(&format!("See what else needs you{home}"), origin),
+            None => format!(
+                "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
+            ),
+        });
         (
             Waiting {
                 text: lines.join("\n"),

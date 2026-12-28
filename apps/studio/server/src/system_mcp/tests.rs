@@ -7065,6 +7065,23 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM our_git_repositories WHERE project_id=$1 AND selected ORDER BY full_name")
                 .bind(project).fetch_all(&pool).await?)
         };
+        // While the project uses GitHub repositories, selecting one here would switch it off them.
+        sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,71,9002,'fixture-owner/in-use','main',$3)")
+            .bind(project).bind(org).bind(owner.actor_id).execute(&pool).await?;
+        let on_github = connection.call("read", "settings/project/source", None).await?;
+        assert_eq!(on_github["value"]["provider"], "github", "{on_github}");
+        assert!(on_github.get("changes").is_none(), "the switch stays with the person: {on_github}");
+        for form in [json!({"repositoryId": ours[0]}), json!({"repositoryIds": [ours[0]]})] {
+            let refused = connection.call("update", "settings/project/source/our-git", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        }
+        assert_eq!(selected().await?, Vec::<uuid::Uuid>::new());
+        // A project already on Built-in Git keeps the change, even with GitHub repositories left from before.
+        sqlx::query("UPDATE our_git_repositories SET selected=true WHERE id=$1").bind(ours[0]).execute(&pool).await?;
+        let switched = connection.call("read", "settings/project/source", None).await?;
+        assert_eq!((&switched["value"]["provider"], &switched["changes"]), (&json!("our_git"), &json!(["source/our-git"])), "{switched}");
+        sqlx::query("UPDATE our_git_repositories SET selected=false WHERE id=$1").bind(ours[0]).execute(&pool).await?;
+        sqlx::query("DELETE FROM project_repositories WHERE project_id=$1").bind(project).execute(&pool).await?;
         let added = connection.call("update", "settings/project/source/our-git", Some(&json!({"repositoryId": ours[0]}).to_string())).await?;
         assert_eq!(added["changed"], true, "{added}");
         assert_eq!(selected().await?, vec![ours[0]]);
@@ -7544,9 +7561,158 @@ async fn postgres_a_project_rename_keeps_its_slug_and_refuses_taken_names() -> a
         assert_eq!((&recorded["previousName"], &recorded["name"]), (&json!("OLD"), &json!("Agent name")));
         assert_eq!(stored().await?, ("Agent name".to_owned(), before.1, version + 3));
 
+        // An archived project has no Settings page of its own, so its link is the Projects page.
+        let archived = page["value"]["projects"].as_array().into_iter().flatten().find(|item| item["name"] == "Old").cloned().unwrap_or_default();
+        let sent = json!({"resource": archived["id"], "name": "Older", "expectedVersion": archived["version"]}).to_string();
+        let renamed = agent.call("update", RENAME, Some(&sent)).await?;
+        assert_eq!(renamed["receipt"], json!({"previousName": "Old", "name": "Older"}), "{renamed}");
+        assert!(renamed["url"].as_str().is_some_and(|url| url.ends_with(&format!("/#settings/projects?organization={}", owner.org_id))), "{renamed}");
+
         // Creating by a name in other letters returns the project that has it, as it is named.
         let existing = agent.call("create", "source/project", Some("AGENT NAME")).await?;
         assert_eq!((&existing["created"], &existing["name"], &existing["id"]), (&json!(false), &json!("Agent name"), &json!(project)), "{existing}");
+
+        // The link holds when the page can't be read again after the rename: first a project the
+        // connection doesn't cover is restored meanwhile, then the person loses access.
+        sqlx::raw_sql(&format!("CREATE FUNCTION close_projects() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            IF NEW.name='Closed' THEN UPDATE projects SET archived_at=NULL WHERE name='Taken';
+            ELSE DELETE FROM authz_grants WHERE subject_id='{}'; END IF; RETURN NULL; END $$;
+            CREATE TRIGGER close_projects AFTER UPDATE OF name ON projects FOR EACH ROW EXECUTE FUNCTION close_projects()", owner.actor_id)).execute(&pool).await?;
+        for name in ["Closed", "Unreadable"] {
+            sqlx::query("UPDATE projects SET archived_at=now() WHERE name='Taken'").execute(&pool).await?;
+            let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1::uuid").bind(archived["id"].as_str()).fetch_one(&pool).await?;
+            let renamed = agent.call("update", RENAME, Some(&json!({"resource": archived["id"], "name": name, "expectedVersion": version}).to_string())).await?;
+            assert_eq!((&renamed["changed"], &renamed["answer"]), (&json!(true), &json!(null)), "{renamed}");
+            assert_eq!(renamed["receipt"]["name"], name, "{renamed}");
+            assert!(renamed["url"].as_str().is_some_and(|url| url.ends_with(&format!("/#settings/projects?organization={}", owner.org_id))), "{renamed}");
+        }
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_archiving_a_project_keeps_its_work_and_one_project_live() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_archive", |pool| async move {
+        use crate::settings::tests::{browser_get, browser_send, smoke_browser_session};
+        use events::tests::{member, state_for, work};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("archive-fixture".into());
+        let owner = member(&state, "Archive owner").await?;
+        let reader = viewer(&state, &owner, "Archive viewer").await?;
+        let (app, home) = (crate::router(state.clone()), owner.project_id);
+        let admin = format!("/api/v1/admin/organizations/{}/projects", owner.org_id);
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let reader_cookie = smoke_browser_session(&state, reader.actor_id).await?;
+        let archive = |project: uuid::Uuid, cookie: &str, archived: bool| {
+            let (app, state, cookie) = (app.clone(), state.clone(), cookie.to_owned());
+            let path = format!("{admin}/{project}/archived");
+            async move { browser_send(&app, &state, "PUT", &path, &cookie, json!({"archived": archived})).await }
+        };
+        let live = || { let pool = pool.clone(); async move {
+            anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE archived_at IS NULL ORDER BY name").fetch_all(&pool).await?)
+        } };
+
+        // The only live project stays live.
+        let (status, refused) = archive(home, &cookie, true).await?;
+        assert_eq!(status.as_u16(), 400, "{refused}");
+        assert!(refused.to_string().contains("only live project"), "{refused}");
+        assert_eq!(live().await?, ["Events"]);
+
+        let (status, made) = browser_send(&app, &state, "POST", &admin, &cookie, json!({"name": "Spare"})).await?;
+        assert_eq!(status.as_u16(), 200, "{made}");
+        let spare: uuid::Uuid = made["id"].as_str().unwrap().parse()?;
+        let (thread, _) = work(&pool, &Grant { project_id: spare, ..owner.clone() }).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'document',$4)")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).bind(spare).bind(owner.actor_id).execute(&pool).await?;
+        // The project's slug, threads, documents and grants, which an archive leaves as they are.
+        let kept = || { let pool = pool.clone(); async move {
+            anyhow::Ok(sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('slug',(SELECT slug FROM projects WHERE id=$1),'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM resources r WHERE r.project_id=$1),'threads',(SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM workspace_threads t),'grants',(SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM authz_grants g))").bind(spare).fetch_one(&pool).await?)
+        } };
+        let before = kept().await?;
+
+        for archived in [true, false] {
+            let (status, refused) = archive(spare, &reader_cookie, archived).await?;
+            assert_eq!(status.as_u16(), 403, "{refused}");
+        }
+        assert_eq!(archive(uuid::Uuid::new_v4(), &cookie, true).await?.0.as_u16(), 404);
+        assert_eq!(live().await?, ["Events", "Spare"]);
+
+        // Archiving again changes nothing and is recorded once.
+        for _ in 0..2 {
+            let (status, archived) = archive(spare, &cookie, true).await?;
+            assert_eq!((status.as_u16(), &archived["archived"]), (200, &json!(true)), "{archived}");
+        }
+        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='project.archive'").bind(spare).fetch_one(&pool).await?;
+        assert_eq!(recorded, 1);
+        assert_eq!(live().await?, ["Events"]);
+        assert_eq!(kept().await?, before);
+        let (status, opened) = browser_get(&app, &format!("/api/v1/threads/{thread}"), &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "the thread's link still opens: {opened}");
+        assert_eq!(archive(home, &cookie, true).await?.0.as_u16(), 400, "an archived project doesn't count as live");
+
+        // A name taken meanwhile keeps the project archived until one of the two is renamed.
+        let (status, taken) = browser_send(&app, &state, "POST", &admin, &cookie, json!({"name": "spare"})).await?;
+        assert_eq!(status.as_u16(), 200, "{taken}");
+        assert_eq!(archive(spare, &cookie, false).await?.0.as_u16(), 400);
+        let taken: uuid::Uuid = taken["id"].as_str().unwrap().parse()?;
+        assert_eq!(archive(taken, &cookie, true).await?.0.as_u16(), 200);
+        assert_eq!(archive(spare, &cookie, false).await?.0.as_u16(), 200);
+        assert_eq!(live().await?, ["Events", "Spare"]);
+        assert_eq!(kept().await?, before);
+
+        // An agent makes the same changes from the Projects page's read.
+        const PAGE: &str = "settings/organization/projects";
+        let agent = WebSearchAgent::new(&state, &owner);
+        let change = |name: &'static str, project: uuid::Uuid| {
+            let agent = &agent;
+            async move { agent.call("update", &format!("{PAGE}/{name}"), Some(&json!({"resource": project}).to_string())).await }
+        };
+        let missing = change("archive", spare).await?;
+        assert!(missing.get("error").is_some(), "a connection that misses a project leaves it to the person: {missing}");
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(owner.id).bind(owner.org_id).bind(spare).execute(&pool).await?;
+        let own = change("archive", home).await?;
+        assert_eq!(own["error"]["code"], "invalid_input", "{own}");
+        assert!(own.to_string().contains("end the connection"), "{own}");
+        // Naming another covered project in the path doesn't hide which project the connection signs in through.
+        let through = format!("projects/{spare}/{PAGE}/archive");
+        let own = agent.call("update", &through, Some(&json!({"resource": home}).to_string())).await?;
+        assert!(own.to_string().contains("end the connection"), "{own}");
+        let archived = agent.call("update", &through, Some(&json!({"resource": spare}).to_string())).await?;
+        assert_eq!(archived["receipt"]["archived"], true, "{archived}");
+        assert_eq!(change("restore", spare).await?["changed"], true);
+        let refused = WebSearchAgent::new(&state, &reader).call("update", &format!("{PAGE}/archive"), Some(&json!({"resource": spare}).to_string())).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
+        assert_eq!(live().await?, ["Events", "Spare"]);
+        let archived = change("archive", spare).await?;
+        assert_eq!((&archived["changed"], &archived["receipt"]), (&json!(true), &json!({"name": "Spare", "archived": true})), "{archived}");
+        assert_eq!(live().await?, ["Events"]);
+        let page = agent.call("read", PAGE, None).await?;
+        assert_eq!(page["changes"], json!(["projects/rename", "projects/restore"]), "the only live project offers no archive: {page}");
+        assert!(change("archive", home).await?.get("error").is_some());
+        let restored = change("restore", spare).await?;
+        assert_eq!((&restored["changed"], &restored["receipt"]), (&json!(true), &json!({"name": "Spare", "archived": false})), "{restored}");
+        assert_eq!(live().await?, ["Events", "Spare"]);
+        assert_eq!(kept().await?, before);
+
+        // A connection whose home project is archived keeps its webhook for the restore, and loses it once revoked.
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES('sub_00000000000000000000000000000001',$1,$2,'{}','http://127.0.0.1:1/hook',$3,'studio')")
+            .bind(owner.id).bind(events::MESSAGE_UPDATED).bind(format!("whsec_{}", "A".repeat(44))).execute(&pool).await?;
+        studio_core::column_seal::backfill(&pool, None).await?;
+        let reach = || { let (pool, owner) = (pool.clone(), owner.clone()); async move { crate::team_messages::message_delivery(&pool, &owner).await } };
+        assert_eq!(reach().await?["member"], "receiving");
+        let swept = || { let (state, pool) = (state.clone(), pool.clone()); async move {
+            events::tests::sweep_and_settle(&state).await?;
+            anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_event_subscriptions WHERE id='sub_00000000000000000000000000000001'").fetch_one(&pool).await?)
+        } };
+        assert_eq!(archive(home, &cookie, true).await?.0.as_u16(), 200);
+        assert_eq!(swept().await?, 1);
+        assert_eq!(reach().await?["member"], "none", "a waiting webhook is nobody's way to be reached");
+        assert_eq!(archive(home, &cookie, false).await?.0.as_u16(), 200);
+        assert_eq!(reach().await?["member"], "receiving");
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(owner.id).execute(&pool).await?;
+        assert_eq!(swept().await?, 0);
         Ok(())
     }).await
 }
@@ -8596,6 +8762,18 @@ async fn web_search_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "off"
     );
     assert_eq!(admin.read("web-search/provider").await?["value"], "off");
+    // Saving the value it already has succeeds and records nothing, least of all a failure.
+    let recorded = || async {
+        anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT (data->>'succeeded')::boolean FROM audit_events WHERE action='agent.operation' AND data->>'operation'='settings.update'")
+            .fetch_all(&pool).await?)
+    };
+    assert_eq!(recorded().await?, [true]);
+    let same = json!({"value": "off", "expectedValue": "off"});
+    assert_eq!(
+        admin.update("web-search/provider", &same).await?["value"],
+        "off"
+    );
+    assert_eq!(recorded().await?, [true]);
     let stale = json!({"value": "auto", "expectedValue": "auto"});
     assert_eq!(
         refusal(

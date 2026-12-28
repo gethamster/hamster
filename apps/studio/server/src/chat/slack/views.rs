@@ -152,6 +152,9 @@ enum Request {
         project: Uuid,
         change: String,
         head: String,
+        /// The base commit the change had when the form opened, which GitHub approvals need.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
         approve: bool,
     },
     CloseIncident {
@@ -861,11 +864,12 @@ pub(crate) async fn submit(
         Request::ReviewChange {
             change,
             head,
+            base,
             approve,
             ..
         } => {
             home::inbox::review_submit(
-                state, install, event_id, &grant, user, &change, &head, approve,
+                state, install, event_id, &grant, user, &change, &head, base, approve,
             )
             .await
         }

@@ -47,9 +47,10 @@ test("a model call that did not start says Studio failed, that sending again wil
   assert.doesNotMatch(agentFailureReason(failure), /broker|selected model/);
 });
 
-// Studio did not admit an outside agent's message: the turn fails with the sentence as its message.
-test("an outside agent that was not admitted reads why and whether to try again", () => {
-  for (const [code, retryable] of [["outside_agent_not_allowed", false], ["outside_agent_check_failed", true]]) {
+// Studio did not admit an outside agent's message, or has no model for the thread: the turn fails
+// with the sentence as its message.
+test("a refusal before the model choice reads why and whether to try again", () => {
+  for (const [code, retryable] of [["outside_agent_not_allowed", false], ["outside_agent_check_failed", true], ["thread_has_no_model", false]]) {
     const message = refusals.sentences[code];
     const failure = { type: "turn.failed", data: { code: "MODEL_SELECTION_FAILED", message,
       failure: { success: false, code: "model_choice_failed", reason: "The model could not be chosen.", effect: "none", retryable: true, next: "Send a message to continue." } } };
@@ -171,8 +172,21 @@ test("a rate limit's Settings step is a link to the model choice; other sentence
   assert.deepEqual(parts.map(part => part.href), [undefined, "#settings/personal-inference?tab=models", undefined]);
   assert.equal(parts.map(part => part.text).join(""), sentence);
   assert.equal(parts[1].text, "choose another model in Settings");
-  for (const other of Object.entries(refusals.sentences).filter(([code]) => code !== "model_provider_rate_limited"))
+  for (const other of Object.entries(refusals.sentences).filter(([code]) => !["model_provider_rate_limited", "thread_has_no_model"].includes(code)))
     assert.equal(failureParts(other[1]).length, 1, other[0]);
+});
+
+test("a thread without a model links both Settings pages and sends a member to an admin", () => {
+  const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: refusals.sentences.thread_has_no_model } };
+  const sentence = agentFailureReason(failure);
+  assert.equal(sentence, refusals.sentences.thread_has_no_model);
+  assert.deepEqual(failureParts(sentence), [
+    { text: "This thread has no AI model to use. Check your keys in " },
+    { text: "Settings → Personal → Inference → Connections", href: "#settings/personal-inference?tab=connections" },
+    { text: ", or ask an admin to change the Default model in " },
+    { text: "Settings → Instance → Inference → Models", href: "#settings/instance-inference?tab=models" },
+    { text: "." },
+  ]);
 });
 
 test("a code Studio does not know yet reads with the envelope's own fixed sentences", () => {

@@ -3,7 +3,7 @@
 //! merged. Every list keeps the member's own
 //! read rights; nothing here is shared between people.
 use super::charts::Kind;
-use super::model::{Person, Primary, Row, Snapshot, Teammate, stage_of};
+use super::model::{Person, Primary, Row, Snapshot, Teammate, thread_step};
 use crate::{
     AppState,
     agent_access::Grant,
@@ -11,7 +11,7 @@ use crate::{
         prompts::{headline, summary_open},
         worker,
     },
-    error::AppResult,
+    error::{AppError, AppResult},
     system_mcp::links,
 };
 use chrono::{DateTime, Utc};
@@ -293,7 +293,7 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
             } else {
                 "looped you in"
             };
-            row.tag = Some(if mention { "mention" } else { "looped you in" });
+            row.tag = (!mention).then_some("looped you in");
             row.at = Some(entry.created_at);
             if said.is_some() {
                 row.facts
@@ -481,19 +481,21 @@ fn closed(thread: &Value) -> bool {
     thread["teamWork"]["attention"]["status"]["key"] == "closed"
 }
 
+/// Closed, or its work is over: nobody waits on it.
+fn ended(thread: &Value) -> bool {
+    closed(thread) || thread["state"] == "Done"
+}
+
 /// Work under way: a running or queued delivery, or a thread in its build or review steps.
 fn in_flight(thread: &Value) -> bool {
-    if closed(thread) || thread["state"] == "Done" {
+    if ended(thread) {
         return false;
     }
     let activity = word(&thread["teamWork"]["activity"]["kind"]);
     if matches!(activity, Some("active" | "starting" | "queued")) || thread["state"] == "Working" {
         return true;
     }
-    let (stage, _) = stage_of(
-        word(&thread["stage"]).unwrap_or(""),
-        word(&thread["state"]).unwrap_or(""),
-    );
+    let (stage, _) = thread_step(thread);
     (1..=2).contains(&stage) && thread["state"] == "Needs you"
 }
 
@@ -507,9 +509,10 @@ fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
         links::thread(origin, &id.to_string()),
     );
     let stage_words = word(&thread["stage"]).unwrap_or("Open");
-    let (stage, stalled) = stage_of(stage_words, word(&thread["state"]).unwrap_or(""));
-    row.stage = Some(stage);
-    row.stalled = stalled;
+    let (stage, stalled) = thread_step(thread);
+    // A thread that ended is Live once merged; no other badge is true of it.
+    row.stage = Some(stage).filter(|stage| *stage == 3 || !ended(thread));
+    row.stalled = stalled && !ended(thread);
     row.thread = Some(id);
     row.person = owner(thread);
     row.at = moved(thread);
@@ -535,6 +538,19 @@ fn change_facts(passed_all: Option<&(usize, usize)>, media: Option<&usize>) -> V
     facts
 }
 
+/// The change list when it could not be read. A member who may not see changes has none to miss.
+fn unread_changes(error: &AppError) -> Value {
+    match error {
+        AppError::Forbidden | AppError::NotFound => json!({"changes":[],"errors":[]}),
+        _ => json!({"changes":[],"errors":["Changes could not be loaded."]}),
+    }
+}
+
+/// Whether the decisions and every change list answered.
+fn complete(decisions: &Value, changes: &Value) -> bool {
+    decisions["mine"]["complete"] == true && changes["errors"].as_array().is_none_or(Vec::is_empty)
+}
+
 /// Reads the member's unsnoozed Home data (snooze filtering is applied dynamically at render time).
 pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
     let origin = state.config.origin();
@@ -548,21 +564,27 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
         ),
         hydrate_threads(state, grant),
         async {
-            Ok(
-                crate::source::changes_as_member(state, grant, &[], Some(40), None)
-                    .await
-                    .unwrap_or_else(|error| {
-                        tracing::info!(%error, "Slack Home shows no changes");
-                        json!({"changes":[]})
-                    }),
-            )
+            let mut changes = crate::source::changes_as_member(state, grant, &[], Some(40), None)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::info!(%error, "Slack Home shows no changes");
+                    unread_changes(&error)
+                });
+            crate::source::read_listed_checks(state, grant, &mut changes).await;
+            Ok(changes)
         },
         merges(state, grant),
         mentions(&state.pool, origin, grant),
         messages(&state.pool, origin, grant),
     )?;
-    let threads = hydrated.project;
-    let personal = hydrated.personal;
+    let (mut threads, mut personal) = (hydrated.project, hydrated.personal);
+    crate::team_work::name_listed_checks(
+        state,
+        grant.actor_id,
+        &changes,
+        threads.iter_mut().chain(&mut personal),
+    )
+    .await;
     let all_threads: Vec<Uuid> = threads
         .iter()
         .chain(&personal)
@@ -623,10 +645,6 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             row.facts.insert(0, format!("+{added} −{removed}"));
         }
         row.head = word(&change["headSha"]).map(str::to_owned);
-        row.on = t
-            .and_then(|t| word(&t["title"]))
-            .zip(thread)
-            .map(|(title, id)| (title.to_owned(), links::thread(origin, &id.to_string())));
         row.primary = Some(Primary::Review);
         covered.extend(thread);
         needs.push(row);
@@ -701,7 +719,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             shipped: attach_evidence(shipped),
             mine: attach_evidence(mine),
             team,
-            complete: decisions["mine"]["complete"] == true,
+            complete: complete(&decisions, &changes),
         },
         merges: merged,
     })
@@ -868,10 +886,7 @@ fn team(threads: &[Value], merged: &[Merge]) -> Vec<Teammate> {
         let Some(person) = owner(thread) else {
             continue;
         };
-        let (stage, _) = stage_of(
-            word(&thread["stage"]).unwrap_or(""),
-            word(&thread["state"]).unwrap_or(""),
-        );
+        let (stage, _) = thread_step(thread);
         let mate = entry(&mut people, person);
         if stage == 2 {
             mate.reviewing += 1;
@@ -926,6 +941,72 @@ mod tests {
             .filter_map(|t| Some((uuid(&t["id"])?, t["joinedLocally"].as_bool()?)))
             .collect();
         assert_eq!(personal_out, vec![(shared, true), (old_personal, false)]);
+    }
+
+    #[test]
+    fn a_thread_that_ended_reads_as_neither_waiting_nor_building() {
+        use super::super::blocks::{Art, Room, Tab, VIEW_BYTES, drawn, list};
+        let now = Utc::now();
+        let said = |stage: &str, state: &str, status: &str| {
+            let thread = json!({"id":Uuid::new_v4(),"title":"T","stage":stage,"state":state,
+                "updatedAt":now - chrono::Duration::days(5),
+                "teamWork":{"attention":{"status":{"key":status}}}});
+            assert!(!in_flight(&thread));
+            let row = thread_row("https://h.test", &thread, Kind::Thread).unwrap();
+            let room = Room {
+                blocks: 100,
+                bytes: VIEW_BYTES,
+            };
+            let blocks = list(&[row], false, &Art::default(), now, Tab::Mine, true, room);
+            let text = drawn(&blocks)[0]["text"]["text"].as_str().unwrap();
+            text.split_once('\n').unwrap().1.to_owned()
+        };
+        for (stage, state, status, want) in [
+            (
+                "Execution complete",
+                "Done",
+                "done",
+                "Thread  ·  updated 5 d ago  ·  Execution complete",
+            ),
+            (
+                "Execution stopped",
+                "Done",
+                "done",
+                "Thread  ·  updated 5 d ago  ·  Execution stopped",
+            ),
+            (
+                "Execution failed",
+                "Needs you",
+                "closed",
+                "Thread  ·  updated 5 d ago  ·  Execution failed",
+            ),
+            (
+                "Merged",
+                "Done",
+                "done",
+                ":large_green_circle: *Live*   Thread  ·  updated 5 d ago",
+            ),
+            (
+                "Merged",
+                "Done",
+                "closed",
+                ":large_green_circle: *Live*   Thread  ·  updated 5 d ago",
+            ),
+            (
+                "Shape the idea",
+                "Needs you",
+                "needs_you",
+                ":white_circle: *Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
+            ),
+            (
+                "Shape the idea",
+                "Open",
+                "open",
+                ":white_circle: *Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
+            ),
+        ] {
+            assert_eq!(said(stage, state, status), want);
+        }
     }
 
     #[test]
@@ -1055,6 +1136,23 @@ mod tests {
             &json!({"stage":"Shape the idea","state":"Open"})
         ));
         assert!(!in_flight(&json!({"stage":"Merged","state":"Done"})));
+    }
+
+    #[test]
+    fn home_is_complete_only_when_every_change_list_answered() {
+        let decisions = json!({"mine":{"complete":true}});
+        let listed = json!({"changes":[],"errors":[]});
+        assert!(complete(&decisions, &listed));
+        assert!(!complete(&json!({"mine":{"complete":false}}), &listed));
+        // One repository did not answer; the others did.
+        let partly = json!({"changes":[{"id":"submission:1"}],
+            "errors":["Changes for a/b could not be loaded."]});
+        assert!(!complete(&decisions, &partly));
+        let failed = AppError::Unavailable("GitHub did not answer.".into());
+        assert!(!complete(&decisions, &unread_changes(&failed)));
+        for denied in [AppError::Forbidden, AppError::NotFound] {
+            assert!(complete(&decisions, &unread_changes(&denied)));
+        }
     }
 
     #[tokio::test]

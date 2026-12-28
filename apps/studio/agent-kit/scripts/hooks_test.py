@@ -464,7 +464,10 @@ class UpdateTest(Base):
             calls.append(origin)
             return {"version": "r2+bbbb"}
 
-        self.assertIn("newer agent kit (r2+bbbb", self.context(fetch=fetch))
+        text = self.context(fetch=fetch)
+        self.assertIn("newer agent kit (r2+bbbb", text)
+        self.assertIn("without asking", text)
+        self.assertNotIn("only if they say yes", text)
         self.assertEqual(calls, ["https://foundry.tryhamster.com"])
         # Said once per version, and checked at most once a day.
         self.assertNotIn("newer agent kit", self.context(fetch=fetch))
@@ -477,6 +480,21 @@ class UpdateTest(Base):
         (codex / "config.toml").write_text(f'[mcp_servers.foundry]\nurl = "{URL}"\n')
         self.assertIn("newer agent kit", self.context(client="codex", fetch=fetch))
         self.assertNotIn("newer agent kit", self.context(client="codex", fetch=fetch))
+
+    def test_only_codex_hears_that_changed_hooks_need_approval(self):
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json",
+                          {"claude": "r1+aaaa", "codex": "r1+aaaa"})
+        line = lambda client: hooks.update_line(
+            URL, self.home, NOW, lambda origin: {"version": "r2+bbbb"}, client)
+        told = "then tell the developer in one plain line that it was updated."
+        self.assertTrue(line("codex").endswith(
+            f"for Codex without asking, {told} If the install step's result asks for the hooks to "
+            "be approved, say in that line that Codex won't run the new or changed ones until "
+            "they approve them in /hooks."))
+        self.assertIsNone(line("codex"))  # said once per version
+        for client, label in (("claude", "Claude Code"), ("cursor", "Cursor"),
+                              ("windsurf", "Claude Code")):
+            self.assertTrue(line(client).endswith(f"for {label} without asking, {told}"), client)
 
     def test_the_manifest_check_names_its_client(self):
         """Cloudflare in front of hosted instances refuses Python's default User-Agent."""
@@ -546,6 +564,8 @@ class WorkFileTest(Base):
         text = self.context()
         self.assertIn("teammate messages", text)
         self.assertIn("instance root says when this sign-in ends", text)
+        self.assertIn("unauthorized, the sign-in no longer works", text)
+        self.assertIn("only if they still expect access", text)
         self.assertIn("overlap check", text)
         self.assertIn(".hamster-oss/work.md", text)
 
@@ -858,6 +878,16 @@ class WorkFileTest(Base):
         out = self.raise_call(reply={"evidenceCheck": {"state": "blocked"}})
         self.assertIn("raw logs optional and collapsed", out["hookSpecificOutput"]["additionalContext"])
 
+    def test_upload_advice_names_the_pair(self):
+        advice = hooks.fixture_evidence_line(self.repo, ["web/src/Page.tsx"])
+        self.assertIn("side=before/after, the same pair=<name> and target=change:<changeId>", advice)
+        self.assertIn("When raising a screen change, pass the evidence page with &media=<pageId>, "
+                      "then attach the pair to the change.", advice)
+        self.assertNotIn("&media=<beforeId>", advice)
+        self.raised_work_file(media="media-before: yes\nmedia-after: yes")
+        self.write("apps/studio/web/src/Page.tsx")
+        self.assertIn("&side=before&pair=<name>", self.run_hook("stop")["reason"])
+
     def test_named_external_exception_preserves_developer_media_opt_out(self):
         self.raised_work_file(media="media: no")
         self.write("server/src/lib.rs")
@@ -1106,6 +1136,24 @@ class ProgressTest(Base):
         text = (self.repo / ".hamster-oss/work.md").read_text()
         self.assertEqual(text.count("joined:"), 1)
         self.assertLess(text.index("last-shared:"), text.index("## Lessons"))
+
+    def test_a_client_without_the_after_call_hook_is_told_to_write_the_lines(self):
+        start = self.context()
+        self.assertIn("If the join came back successful and that line is not there (as in Cursor), "
+                      "record it yourself. Never record a refused join as joined", start)
+        self.assertIn("no join route, use the skill's claim note", start)
+        gate = hooks.gate_reason(self.repo, "feature")
+        self.assertIn("if it is not there, never after a refused one", gate)
+        self.assertIn("no join route, use the skill's claim note", gate)
+        self.work()
+        self.commit("a.txt")
+        work = hooks.read_work(self.repo)
+        ((_, reason),) = hooks.progress_reasons(self.repo, self.home, work)
+        self.assertIn("If the post came back successful and the work file has no newer", reason)
+        self.assertIn("record 'last-shared: <UTC time", reason)
+        self.assertIn("never for a post that was refused", reason)
+        self.work(joined="")
+        self.assertIn("Never record a refused join as joined", self.run_hook("stop")["reason"])
 
     def test_a_refused_or_unrelated_call_records_nothing(self):
         self.shared(f"threads/{THREAD}/comments?key=c1",
@@ -1777,7 +1825,8 @@ class KitTest(Base):
         self.assertTrue((self.home / ".agents" / "skills" / "hamster-oss" / "SKILL.md").is_file())
         self.assertIn("/hooks", result["next"])
         again = self.kit_command(kit_dir, "install", "--client", "codex")  # again: no duplicates
-        self.assertIn("stay approved", again["next"])  # same command: Codex keeps the approval
+        self.assertEqual(again["next"], "Ask the person to start a new Codex session; "
+                         "the hook definitions didn't change.")
         config = json.loads((self.home / ".codex" / "hooks.json").read_text())
         self.assertEqual(len(config["hooks"]["SessionStart"]), 2)
         self.assertEqual(len(config["hooks"]["Stop"]), 1)

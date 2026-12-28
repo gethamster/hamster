@@ -932,7 +932,14 @@ pub fn thread_card_blocks(card: &Value) -> Option<Vec<Value>> {
         .or_else(|| non_empty_str(&card["summary"]))
     {
         body.push('\n');
-        body.push_str(&mrkdwn_inline(progress, 280));
+        // A failure can name the Settings pages that repair it, on the instance the card opens.
+        let origin = url::Url::parse(&link.url)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default();
+        body.push_str(&crate::system_mcp::links::linkify_settings(
+            &mrkdwn_inline(progress, 280),
+            &origin,
+        ));
     }
 
     let mut elements = vec![safe_open_button(&link, "open_link")];
@@ -2529,6 +2536,37 @@ mod tests {
         assert_eq!(m_els[0]["text"]["text"], "Got it");
         assert_eq!(m_els[0]["value"], msg_id.to_string());
         assert_eq!(m_els[1]["action_id"], "open_link");
+    }
+
+    #[test]
+    fn a_thread_without_a_model_links_both_settings_pages_on_its_slack_card() {
+        let card = crate::cards::chief::descriptor_for_capability(
+            "workspace.context",
+            &json!({
+                "id": Uuid::new_v4(),
+                "title": "Checkout",
+                "phase": "delivery",
+                "teamWork": {
+                    "state": "failed",
+                    "progress": format!(
+                        "Delivery execution failed: {}",
+                        studio_core::error::ModelRefusal::ThreadHasNoModel.sentence()
+                    ),
+                },
+            }),
+            "https://studio.example",
+            None,
+        )
+        .expect("a thread has a card");
+        let blocks = thread_card_blocks(&json!(card)).expect("the card renders");
+        let text = blocks[0]["text"]["text"].as_str().unwrap();
+        for link in [
+            "<https://studio.example/#settings/personal-inference?tab=connections|Settings → Personal → Inference → Connections>",
+            "<https://studio.example/#settings/instance-inference?tab=models|Settings → Instance → Inference → Models>",
+        ] {
+            assert!(text.contains(link), "{text}");
+        }
+        assert!(text.contains("ask an admin"), "{text}");
     }
 
     #[test]

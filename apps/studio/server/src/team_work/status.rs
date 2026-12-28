@@ -36,7 +36,7 @@ fn candidate(attention: &Value) -> bool {
 }
 
 /// Why a person closed a thread, with the words the web app, Slack and agent reads show for it.
-/// Only `Finished` carries the done mark.
+/// A finished thread reads Closed; its detail line gives the reason. Only it carries the done mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum CloseReason {
     Finished,
@@ -55,7 +55,7 @@ impl CloseReason {
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Finished => "Finished",
+            Self::Finished => "Closed",
             Self::Replaced => "Replaced",
             Self::Dropped => "Dropped",
         }
@@ -105,8 +105,6 @@ pub(crate) struct Facts<'a> {
     pub titles: &'a HashMap<Uuid, String>,
     /// The newest nudge of someone about this thread: who sent it and when.
     pub nudged: Option<(Uuid, DateTime<Utc>)>,
-    /// The creator was told this thread went idle, after its last activity.
-    pub idle_notified: bool,
 }
 
 /// The short reason line a wait reads as.
@@ -124,6 +122,7 @@ fn detail(wf: &Value) -> Option<String> {
         )),
         "knowledge_acceptance" => text("Proposed knowledge waits for a decision"),
         "change_review" => text("A change waits for review"),
+        "change_checks" => wf["message"].as_str().map(str::to_owned),
         "change_held" => text("A change conflicts with its base branch"),
         "change_merging" => text("A change is merging"),
         "coding_subscription" => text("A coding subscription must be connected"),
@@ -305,9 +304,6 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
     let idle = || {
         let action = facts.starter.map_or(Value::Null, |s| nudge(s, facts));
         let mut line = String::from("Quiet for over 24 hours");
-        if facts.idle_notified {
-            line.push_str("; its creator was told");
-        }
         if let Some((by, at)) = facts.nudged.filter(|(_, at)| *at > facts.last_activity) {
             line.push_str(&format!(
                 "; {} nudged on {}",
@@ -340,7 +336,6 @@ struct Stored {
     stopped: Option<(DateTime<Utc>, Option<Uuid>)>,
     rejoined: bool,
     nudged: Option<(Uuid, DateTime<Utc>)>,
-    idle_notified: bool,
 }
 
 async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
@@ -356,9 +351,8 @@ async fn load_from_pool(pool: &sqlx::PgPool, ids: &[Uuid]) -> HashMap<Uuid, Stor
          CASE WHEN w.state='stopped' THEN w.updated_at END AS stopped_at,\
          CASE WHEN w.state='stopped' THEN (SELECT e.actor_id FROM thread_activity e WHERE e.thread_id=r.id AND e.kind='outcome' AND e.data->>'state'='stopped' ORDER BY e.created_at DESC LIMIT 1) END AS stopped_by,\
          (EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=r.id AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state'='reopened')) AND j.created_at>GREATEST(w.updated_at,CASE WHEN c.kind='done' THEN c.set_at END,(SELECT max(GREATEST(s.created_at,s.updated_at,s.approved_at,s.rejected_at)) FROM source_submissions s WHERE s.thread_id=r.id AND s.source_branch IS NOT NULL AND s.state IN ('merged','rejected')),(SELECT max(x.merged_at) FROM thread_external_changes x WHERE x.thread_id=r.id))) OR {open_work}) AS rejoined,\
-         (SELECT n.sender_id FROM thread_nudges n WHERE n.thread_id=r.id ORDER BY n.created_at DESC LIMIT 1) AS nudge_by,(SELECT max(n.created_at) FROM thread_nudges n WHERE n.thread_id=r.id) AS nudge_at,\
-         i.notified_at AS idle_notified_at \
-         FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_closeouts c ON c.thread_id=r.id LEFT JOIN thread_closures k ON k.thread_id=r.id LEFT JOIN thread_idle_notices i ON i.thread_id=r.id WHERE r.id=ANY($1)",
+         (SELECT n.sender_id FROM thread_nudges n WHERE n.thread_id=r.id ORDER BY n.created_at DESC LIMIT 1) AS nudge_by,(SELECT max(n.created_at) FROM thread_nudges n WHERE n.thread_id=r.id) AS nudge_at \
+         FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_closeouts c ON c.thread_id=r.id LEFT JOIN thread_closures k ON k.thread_id=r.id WHERE r.id=ANY($1)",
         super::attention::WORK_KINDS,
         live = super::attention::LIVE_JOIN,
         open_work = super::attention::open_work("r.id"),
@@ -404,9 +398,6 @@ async fn load_from_pool(pool: &sqlx::PgPool, ids: &[Uuid]) -> HashMap<Uuid, Stor
                         (Some(by), Some(at)) => Some((by, at)),
                         _ => None,
                     },
-                    idle_notified: row
-                        .get::<Option<DateTime<Utc>>, _>("idle_notified_at")
-                        .is_some_and(|at| at > last_activity),
                 },
             )
         })
@@ -521,7 +512,6 @@ pub(crate) async fn is_thread_done(
         unraised: None,
         more_coming: stored.more_coming.as_deref(),
         nudged: stored.nudged,
-        idle_notified: stored.idle_notified,
         closure: stored.closure.as_ref(),
         stopped: stored.stopped,
         rejoined: stored.rejoined,
@@ -581,7 +571,6 @@ pub(crate) async fn add_one(
         unraised: unraised.get(&thread),
         more_coming: stored.more_coming.as_deref(),
         nudged: stored.nudged,
-        idle_notified: stored.idle_notified,
         closure: stored.closure.as_ref(),
         stopped: stored.stopped,
         rejoined: stored.rejoined,
@@ -643,7 +632,6 @@ pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &
             unraised: unraised.get(&thread),
             more_coming: s.more_coming.as_deref(),
             nudged: s.nudged,
-            idle_notified: s.idle_notified,
             closure: s.closure.as_ref(),
             stopped: s.stopped,
             rejoined: s.rejoined,
@@ -669,7 +657,6 @@ mod tests {
         /// The delivery stopped this many minutes after the last activity.
         stopped: Option<i64>,
         rejoined: bool,
-        notified: bool,
     }
     const BASE: Case = Case {
         unraised: None,
@@ -680,7 +667,6 @@ mod tests {
         closure: None,
         stopped: None,
         rejoined: false,
-        notified: false,
     };
 
     fn read_with(attention: Value, case: Case) -> Value {
@@ -717,7 +703,6 @@ mod tests {
                 unraised: case.unraised,
                 more_coming: case.more_coming,
                 nudged: None,
-                idle_notified: case.notified,
                 closure: closure.as_ref(),
                 stopped: case
                     .stopped
@@ -816,7 +801,9 @@ mod tests {
             read(open.clone(), None, false, false, false)["key"],
             "not_started"
         );
-        assert_eq!(read(open.clone(), None, false, true, true)["key"], "idle");
+        let idle = read(open.clone(), None, false, true, true);
+        assert_eq!(idle["key"], "idle");
+        assert_eq!(idle["detail"], "Quiet for over 24 hours");
         // Nothing to nudge on your own idle thread.
         assert_eq!(read(open, None, true, true, true)["action"], Value::Null);
     }
@@ -884,7 +871,7 @@ mod tests {
             },
         );
         assert_eq!(closed["key"], "closed");
-        assert_eq!(closed["label"], "Finished");
+        assert_eq!(closed["label"], "Closed");
         assert_eq!(closed["detail"], "Finished");
         assert_eq!(closed["closed"]["byName"], "Bo");
         let replaced = read_with(

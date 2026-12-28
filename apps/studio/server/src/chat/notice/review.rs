@@ -20,6 +20,10 @@ use uuid::Uuid;
 pub(in crate::chat) const KIND: &str = "delivery_review";
 pub(super) const APPROVE: &str = "delivery_approve";
 pub(super) const REQUEST: &str = "delivery_request_changes";
+/// Said before a change's link when nothing tells whether its merge went through. Slack Home
+/// says the same.
+pub(in crate::chat) const MERGE_UNCONFIRMED: &str =
+    "Hamster couldn't confirm the merge. Check the change";
 const STOP: &str = "delivery_stop";
 const RETRY: &str = "delivery_retry";
 const SUBMIT: &str = "delivery_submit";
@@ -803,6 +807,19 @@ fn notice(text: &str) -> Value {
         "blocks":[{"type":"section","text":plain(text)}]})
 }
 
+fn full_change(url: &str) -> Value {
+    json!({"type":"context","elements":[{"type":"mrkdwn","text":format!("<{url}|Full change>")}]})
+}
+
+/// Shown instead of the approval form while checks stop the change.
+fn waiting(checks: &str, url: &str) -> Value {
+    let mut view = notice(checks);
+    if let Some(blocks) = view["blocks"].as_array_mut() {
+        blocks.push(full_change(url));
+    }
+    view
+}
+
 fn modal(request: &Interaction, detail: &Value, origin: &str, url: &str) -> AppResult<Value> {
     let mut blocks = vec![
         json!({"type":"section","text":plain(&cut(words(&detail["title"]).unwrap_or("Review change"),200))}),
@@ -834,7 +851,7 @@ fn modal(request: &Interaction, detail: &Value, origin: &str, url: &str) -> AppR
         let text = format!("Affected files\n{}{}", cut(&paths.join("\n"), 1200), suffix);
         blocks.push(json!({"type":"section","text":plain(&text)}));
     }
-    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":format!("<{url}|Full change>")}]}));
+    blocks.push(full_change(url));
     if !request.approve {
         blocks.push(json!({"type":"input","block_id":"feedback","label":plain("What should change?"),
             "element":{"type":"plain_text_input","action_id":"note","multiline":true,"min_length":1,"max_length":1500}}));
@@ -850,11 +867,22 @@ fn modal(request: &Interaction, detail: &Value, origin: &str, url: &str) -> AppR
     )
 }
 
+/// The checks that alone stop an approval; a member who may not merge hears that instead.
+fn stopped_by_checks(detail: &Value) -> AppResult<Option<String>> {
+    let wait = &detail["checksWait"];
+    if wait.is_object() && wait["canApprove"] != true {
+        return Err(AppError::Forbidden);
+    }
+    Ok(words(&wait["message"]).map(str::to_owned))
+}
+
 struct Checked {
     grant: Grant,
     thread: Uuid,
     version: Version,
     detail: Value,
+    /// The checks that stop an approval, in the change's own words.
+    checks: Option<String>,
 }
 
 // The signed Slack payload identifies the person and the exact message. Neither a
@@ -894,7 +922,12 @@ async fn check(
     if !version.matches(&detail, thread) {
         return Err(AppError::NotFound);
     }
-    if request.approve {
+    let checks = if request.approve {
+        stopped_by_checks(&detail)?
+    } else {
+        None
+    };
+    if request.approve && checks.is_none() {
         if !ready(&detail) {
             return Err(AppError::Conflict("Review the current change.".into()));
         }
@@ -912,23 +945,53 @@ async fn check(
         thread,
         version,
         detail,
+        checks,
     })
 }
 
+/// What the person reads after an approval that returned a change in `state`, and whether the
+/// review is decided. Only a state that says nothing about the merge reads as unconfirmed.
+fn approval(state: Option<&str>, url: &str) -> (String, bool) {
+    match state {
+        Some("merged") => ("The change merged.".into(), true),
+        Some("approved") => ("The change is approved.".into(), true),
+        Some("held" | "rejected" | "closed") => (
+            format!("The change did not merge. Check the full change for the latest status: {url}"),
+            false,
+        ),
+        Some("pending") => (
+            format!("The change did not merge. It's waiting for approval again: {url}"),
+            false,
+        ),
+        _ => (format!("{MERGE_UNCONFIRMED}: {url}"), false),
+    }
+}
+
+/// Returns what the person reads, and whether the review is decided: a merge that did not
+/// happen or a missing note is not a decision.
 async fn submit(
     state: &AppState,
     install: &Install,
     request: &Interaction,
     checked: Checked,
     note: Option<&str>,
-) -> AppResult<&'static str> {
+    url: &str,
+) -> AppResult<(String, bool)> {
     let Checked {
         grant,
         thread,
         version,
+        checks,
         ..
     } = checked;
     if request.approve {
+        if let Some(checks) = checks {
+            let checks = crate::chat::media::escape(&checks);
+            return Ok((
+                format!("The change did not merge. {checks} See the full change: {url}"),
+                false,
+            ));
+        }
         let receipt = source::approve_as_member(
             state,
             &grant,
@@ -939,14 +1002,10 @@ async fn submit(
             request.operation,
         )
         .await?;
-        return Ok(match receipt["state"].as_str() {
-            Some("merged") => "The change merged.",
-            Some("approved") => "The change is approved.",
-            _ => "The change did not merge. Check the full change for the latest status.",
-        });
+        return Ok(approval(receipt["state"].as_str(), url));
     }
     let Some(note) = note.filter(|s| !s.trim().is_empty() && s.chars().count() <= 1500) else {
-        return Ok("Enter a short note about what should change.");
+        return Ok(("Enter a short note about what should change.".into(), false));
     };
     let event = format!("review-{}", request.operation);
     if !worker::attach_slack_media_to_thread(state, install, &grant, thread, &event, note, &[])
@@ -964,25 +1023,39 @@ async fn submit(
     .bind(operation)
     .fetch_one(&state.pool)
     .await?;
-    Ok(if queued {
+    let said = if queued {
         "Your note is on the thread and queued for the running delivery."
     } else {
         "Your note went to the thread only. No delivery was started."
-    })
+    };
+    Ok((said.into(), true))
 }
 
-fn refusal(error: &AppError) -> &'static str {
-    match error {
-        AppError::Forbidden | AppError::Unauthorized => {
-            "You need a linked account with permission to take this action."
+/// `url` is the change's link, once the person was shown to be allowed to read it.
+fn refusal(error: &AppError, approve: bool, url: Option<&str>) -> String {
+    let said = match error {
+        AppError::Forbidden
+        | AppError::ForbiddenBecause(_)
+        | AppError::ThreadMessagePermission {
+            message_committed: false,
+            ..
+        }
+        | AppError::Unauthorized => {
+            return "You need a linked account with permission to take this action.".into();
         }
         AppError::Conflict(_) | AppError::NotFound => {
-            "This review is no longer available. Check the latest card before continuing."
+            return "This review is no longer available. Check the latest card before continuing."
+                .into();
         }
-        AppError::ConflictWithRecovery { .. } => {
-            "This change was not approved. Open the full change to see why."
+        AppError::ConflictWithRecovery { .. } if approve => {
+            "I couldn't approve this change. Open the full change to see why"
         }
-        _ => "I couldn't confirm the result. Check the full change before trying again.",
+        _ if approve && url.is_some() => MERGE_UNCONFIRMED,
+        _ => "I couldn't confirm the result. Check the full change before trying again",
+    };
+    match url {
+        Some(url) => format!("{said}: {url}"),
+        None => format!("{said}."),
     }
 }
 
@@ -1075,6 +1148,7 @@ async fn execute_lifecycle(
         external,
         starter: row.get("starter"),
         respondents: Vec::new(),
+        muted: false,
         review: None,
         controls: None,
         sync_link,
@@ -1376,39 +1450,47 @@ pub(in crate::chat) async fn handle(
                     checked.grant.project_id,
                     &checked.version.change,
                 );
-                let bound = Interaction {
-                    actor: Some(checked.grant.actor_id),
-                    ..request
-                };
-                modal(&bound, &checked.detail, state.config.origin(), &url)?
+                if let Some(checks) = &checked.checks {
+                    waiting(checks, &url)
+                } else {
+                    let bound = Interaction {
+                        actor: Some(checked.grant.actor_id),
+                        ..request
+                    };
+                    modal(&bound, &checked.detail, state.config.origin(), &url)?
+                }
             }
-            Err(error) => notice(refusal(&error)),
+            Err(error) => notice(&refusal(&error, request.approve, None)),
         };
         slack::api::views_update(&install.token, &view_id, view).await?;
     } else if request.actor.is_some() {
+        let mut url = None;
         let outcome = match check(state, install, &request, team).await {
             Ok(checked) => {
-                submit(state, install, &request, checked, words(&envelope["note"])).await
+                let url = url.insert(links::change(
+                    state.config.origin(),
+                    checked.grant.project_id,
+                    &checked.version.change,
+                ));
+                let note = words(&envelope["note"]);
+                submit(state, install, &request, checked, note, url).await
             }
             Err(error) => Err(error),
         };
-        // A merge that did not happen or a missing note is not a decision.
-        let decided = matches!(&outcome, Ok(text)
-            if !text.starts_with("The change did not merge") && !text.starts_with("Enter a short note"));
+        let (text, decided) = outcome.unwrap_or_else(|error| {
+            tracing::warn!(%error,"delivery review was not confirmed");
+            (refusal(&error, request.approve, url.as_deref()), false)
+        });
         if decided && let Err(error) = shrink(&state.pool, install, &request).await {
             tracing::warn!(%error, "decided review message kept its actions");
         }
-        let text = outcome.unwrap_or_else(|error| {
-            tracing::warn!(%error,"delivery review was not confirmed");
-            refusal(&error)
-        });
         // A failed private receipt must not replay a completed review.
         if let Err(error) = slack::api::post_private(
             &install.token,
             &request.channel,
             &request.user,
             request.thread_ts.as_deref(),
-            text,
+            &text,
         )
         .await
         {
@@ -1664,5 +1746,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_approval_says_what_its_returned_state_says() {
+        let held =
+            "The change did not merge. Check the full change for the latest status: https://h/c/1";
+        let unclear = "Hamster couldn't confirm the merge. Check the change: https://h/c/1";
+        for (state, said, decided) in [
+            (Some("merged"), "The change merged.", true),
+            (Some("approved"), "The change is approved.", true),
+            (Some("held"), held, false),
+            (Some("rejected"), held, false),
+            (Some("closed"), held, false),
+            (
+                Some("pending"),
+                "The change did not merge. It's waiting for approval again: https://h/c/1",
+                false,
+            ),
+            (Some("draft"), unclear, false),
+            (None, unclear, false),
+        ] {
+            assert_eq!(
+                approval(state, "https://h/c/1"),
+                (said.to_owned(), decided),
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_links_the_change_only_once_the_person_was_shown_to_read_it() {
+        const DENIED: &str = "You need a linked account with permission to take this action.";
+        const GONE: &str =
+            "This review is no longer available. Check the latest card before continuing.";
+        const RESULT: &str =
+            "I couldn't confirm the result. Check the full change before trying again";
+        let conflict = || AppError::Conflict("Source changed.".into());
+        let contract = || AppError::ConflictWithRecovery {
+            message: "The contract must pass.".into(),
+            recovery: "Run it again.".into(),
+        };
+        let broken = || AppError::from(anyhow::anyhow!("db"));
+        let because = || AppError::ForbiddenBecause("Ask an admin.".into());
+        let note = || AppError::ThreadMessagePermission {
+            permission: None,
+            message_committed: false,
+        };
+        let linked = |said: &str| format!("{said}: https://h/c/1");
+        let plain = |said: &str| format!("{said}.");
+        for (error, approve, checked, said) in [
+            (AppError::Forbidden, true, true, DENIED.to_owned()),
+            (AppError::Forbidden, true, false, DENIED.to_owned()),
+            (because(), true, true, DENIED.to_owned()),
+            (note(), false, true, DENIED.to_owned()),
+            (AppError::NotFound, true, true, GONE.to_owned()),
+            (AppError::NotFound, true, false, GONE.to_owned()),
+            (conflict(), true, false, GONE.to_owned()),
+            (conflict(), false, true, GONE.to_owned()),
+            (
+                contract(),
+                true,
+                true,
+                linked("I couldn't approve this change. Open the full change to see why"),
+            ),
+            (broken(), true, true, linked(MERGE_UNCONFIRMED)),
+            (broken(), true, false, plain(RESULT)),
+            (broken(), false, true, linked(RESULT)),
+            (broken(), false, false, plain(RESULT)),
+        ] {
+            let url = checked.then_some("https://h/c/1");
+            assert_eq!(refusal(&error, approve, url), said, "{error:?} {approve}");
+        }
+    }
+
+    #[test]
+    fn a_change_its_checks_stop_opens_with_its_link() {
+        let view = waiting("Waiting for build.", "https://h/c/1");
+        assert_eq!(view["blocks"][0]["text"]["text"], "Waiting for build.");
+        assert_eq!(
+            view["blocks"][1]["elements"][0]["text"],
+            "<https://h/c/1|Full change>"
+        );
+        assert!(view["submit"].is_null(), "nothing to approve yet");
+    }
+
+    #[test]
+    fn checks_stop_an_approval_only_for_a_member_who_may_merge() {
+        let detail =
+            |can| json!({"checksWait":{"message":"Checks failed: build.","canApprove":can}});
+        assert_eq!(
+            stopped_by_checks(&detail(true)).unwrap().as_deref(),
+            Some("Checks failed: build.")
+        );
+        assert!(matches!(
+            stopped_by_checks(&detail(false)),
+            Err(AppError::Forbidden)
+        ));
+        assert!(stopped_by_checks(&json!({})).unwrap().is_none());
     }
 }

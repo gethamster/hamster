@@ -166,9 +166,10 @@ pub(crate) async fn cancel(
         .bind(by)
         .bind(key)
         .bind(stop)
-        .execute(&state.pool)
+        .execute(&mut *guard)
         .await?;
-    end_questions(&state.pool, id).await?;
+    // Together, so no ask reads cancelled while a question of it is still open.
+    end_questions(&mut guard, id).await?;
     guard.commit().await?;
     tracing::info!(target: "studio::chief", conversation_id=%id, ask=%ask.operation, stop, by_asker=(by == asker.actor_id), "Discovery ask cancelled");
     invocation_with(state, asker, id, None, ReadMode::Cancel).await
@@ -200,13 +201,13 @@ async fn withdraw(
 }
 
 /// Ends the conversation's open questions: the ask they belong to was cancelled.
-async fn end_questions(pool: &sqlx::PgPool, id: Uuid) -> AppResult<()> {
+async fn end_questions(db: &mut sqlx::PgConnection, id: Uuid) -> AppResult<()> {
     let open: Vec<String> = sqlx::query_scalar(&format!("SELECT DISTINCT i.input_request_id FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=(SELECT harness_session_id FROM agent_conversations WHERE id=$1) AND i.state='pending' AND i.reply_operation_id IS NULL AND {}", questions::open()))
         .bind(id)
-        .fetch_all(pool)
+        .fetch_all(&mut *db)
         .await?;
     for request in open {
-        questions::end(pool, id, &request, questions::Ending::AskCancelled).await?;
+        questions::end(&mut *db, id, &request, questions::Ending::AskCancelled).await?;
     }
     Ok(())
 }

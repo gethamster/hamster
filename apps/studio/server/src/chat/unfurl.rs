@@ -3055,6 +3055,26 @@ struct ThreadFlexpaneContext {
     evidence: ThreadEvidenceCounts,
 }
 
+impl ThreadFlexpaneContext {
+    /// The thread's Flexpane description. A failed delivery's progress can name the Settings
+    /// pages that repair it, which are links to `public_origin`.
+    fn description(&self, title: &str, public_origin: &str, is_terminal: bool) -> Option<String> {
+        let progress = self
+            .progress
+            .as_deref()
+            .map(|text| crate::system_mcp::links::linkify_settings(text, public_origin));
+        pick_thread_flexpane_description(
+            title,
+            self.brief.as_deref(),
+            &self.messages,
+            progress.as_deref(),
+            &self.changes,
+            self.open_question.as_deref(),
+            is_terminal,
+        )
+    }
+}
+
 /// Normalizes text for duplicate detection between a thread's title, brief, updates, and questions:
 /// trims, collapses internal whitespace, lowercases, and strips trailing punctuation or ellipsis.
 fn normalize_for_dedup(s: &str) -> String {
@@ -3504,15 +3524,7 @@ async fn flexpane_thread(
         ThreadCardState::Done | ThreadCardState::Closed(_) | ThreadCardState::Stopped
     );
 
-    let description = pick_thread_flexpane_description(
-        &snapshot.title,
-        ctx.brief.as_deref(),
-        &ctx.messages,
-        ctx.progress.as_deref(),
-        &ctx.changes,
-        ctx.open_question.as_deref(),
-        is_terminal,
-    );
+    let description = ctx.description(&snapshot.title, public_origin, is_terminal);
 
     let mut custom_fields = Vec::new();
     if !is_terminal
@@ -5021,6 +5033,26 @@ mod tests {
         .expect("truncated");
         assert!(truncated.chars().count() <= FLEXPANE_DESC_MAX_CHARS);
         assert!(truncated.ends_with('…'));
+    }
+
+    #[test]
+    fn a_thread_without_a_model_links_both_settings_pages_in_its_slack_preview() {
+        let ctx = ThreadFlexpaneContext {
+            progress: Some(format!(
+                "Delivery execution failed: {}",
+                studio_core::error::ModelRefusal::ThreadHasNoModel.sentence()
+            )),
+            ..Default::default()
+        };
+        assert_eq!(
+            ctx.description("Checkout", "https://studio.example", false)
+                .as_deref(),
+            Some(
+                "**Latest update**:\nDelivery execution failed: This thread has no AI model to use. \
+                 Check your keys in [Settings → Personal → Inference → Connections](https://studio.example/#settings/personal-inference?tab=connections), \
+                 or ask an admin to change the Default model in [Settings → Instance → Inference → Models](https://studio.example/#settings/instance-inference?tab=models)."
+            )
+        );
     }
 
     #[test]
@@ -8161,7 +8193,7 @@ mod tests {
                         ["display_type"]
                         .as_str()
                         .unwrap_or_default()
-                        .contains("Finished")
+                        .contains("Closed")
                 );
 
                 calls.lock().unwrap().clear();
@@ -8910,7 +8942,7 @@ mod tests {
                         "custom_partial_view"
                     );
 
-                    // The close form saved -> Flexpane refreshes in-place to Finished + Reopen thread.
+                    // The close form saved -> Flexpane refreshes in-place to Closed + Reopen thread.
                     calls.lock().unwrap().clear();
                     crate::workspace::execute_command(
                         &state,
@@ -8942,7 +8974,7 @@ mod tests {
                             .expect("presentDetails called");
                         assert_eq!(
                             det.1["metadata"]["entity_payload"]["fields"]["status"]["value"],
-                            "Finished"
+                            "Closed"
                         );
                         assert_eq!(
                             det.1["metadata"]["entity_payload"]["actions"]["primary_actions"][1]

@@ -856,8 +856,21 @@ impl Tenant {
     /// Runs `binding`: new clients and credential sources, with the limits and outboxes
     /// the broker holds for its id and directories.
     pub(crate) fn start(binding: Binding, runtime: &Runtime) -> anyhow::Result<Self> {
+        // On an install's own OpenRouter key the operator pays OpenRouter, so its calls need
+        // no billing authority. A tenant with billing of its own never runs on that key.
+        let unbilled = binding
+            .connections
+            .iter()
+            .any(|connection| matches!(connection.source, SourceBinding::OpenRouter))
+            && !crate::decisions::model_key()?.1;
+        ensure!(
+            !unbilled || binding.billing.is_none(),
+            "a billed tenant cannot use the install's own OpenRouter key"
+        );
         Ok(Self {
-            billing: if let Some(dir) = &binding.shared_billing_dir {
+            billing: if unbilled {
+                None
+            } else if let Some(dir) = &binding.shared_billing_dir {
                 Some(crate::billing::Billing::shared(
                     dir,
                     &binding.id,
@@ -956,7 +969,7 @@ impl Tenant {
 impl SourceBinding {
     fn start(&self, tenant_id: &str) -> anyhow::Result<CredentialSource> {
         Ok(match self {
-            Self::OpenRouter => CredentialSource::OpenRouter(crate::decisions::platform_key()?),
+            Self::OpenRouter => CredentialSource::OpenRouter(crate::decisions::model_key()?.0),
             Self::Endpoint {
                 key,
                 allow_loopback,

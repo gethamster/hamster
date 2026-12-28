@@ -95,8 +95,8 @@ lowercase commit hash from `service.version`.
 Signals has Traces, Metrics, Errors, Incidents, and Alerts tabs. Traces searches retained spans
 and opens the waterfall, including inference timing attributes. Metrics charts
 OpenTelemetry series and distributions from the project's registered sources.
-Errors shows grouped platform diagnostics. For app failures, use Traces with
-Status set to Error, or Incidents for detected problems.
+Errors groups the platform's own error reports. For app failures, set Status to
+Error in Traces, or check Incidents.
 
 An open trace shows the type, message and stack of the errors the application
 recorded in it: exception events on spans, and error logs with the trace ID and an
@@ -153,7 +153,7 @@ An application's incident is handed off only while its environment is production
 same rule incident alerts use. Studio reads the environment from Signals right before it
 sends the analysis, and again before a thread or work starts, so a changed environment
 also counts for incidents that already wait. Staging, preview and development incidents
-still open and show in Settings > Telemetry, and **Investigate** works on them.
+still open and show in Signals > Incidents, and **Investigate** works on them.
 Installation incidents are handed off in any environment. If Signals cannot show an
 incident, Studio tries again for two hours, then ends the job without an analysis.
 

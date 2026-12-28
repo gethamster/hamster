@@ -454,3 +454,18 @@ test('standalone media bursts group consistently when byId is undefined (real Fo
   assert.equal(asBuiltRows[1].meta.startsWith('Jordan Lee'), true);
   assert.equal(asBuiltRows[2].title, 'As-built follow-up');
 });
+
+test('a change that a check stops names that in its row, and asks nobody to review it', () => {
+  const row = checksWait => threadMilestones({
+    id: 't', projectId: 'p', title: 'T', members: [], records: { artifacts: [] }, conversation: [],
+    teamWork: { questions: [], sourceChanges: [{ id: 'github:acme/app#1', title: 'Build', state: 'pending', raisedAt: '2026-12-25T10:00:00Z', checksWait }] },
+  }).find(item => item.kind === 'change');
+  const failed = row({ state: 'failed', label: 'Checks failed' });
+  assert.match(failed.meta, /^Checks failed/);
+  assert.equal(failed.waitsForChecks, true);
+  assert.equal(failed.status, 'wait');
+  assert.match(row({ state: 'pending', label: 'Waiting for build' }).meta, /^Waiting for build/);
+  const ready = row(undefined);
+  assert.match(ready.meta, /^Awaiting review/);
+  assert.equal(ready.waitsForChecks, undefined);
+});

@@ -1600,6 +1600,8 @@ pub(crate) async fn tier_role(
 #[cfg(test)]
 mod listing_smoke;
 #[cfg(test)]
+mod managed_smoke;
+#[cfg(test)]
 mod members_smoke;
 #[cfg(test)]
 mod smoke;

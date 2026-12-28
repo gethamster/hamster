@@ -265,6 +265,17 @@ try {
   assert.equal(await track.isVisible(), true, 'A failed poll keeps the last good report');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed poll with a report on screen shows nothing');
   assert.equal(await toastWith(page, statusFailure.error).count(), 0, 'A failed poll never toasts');
+  // The running phase shimmers only while the reads answer.
+  const runningPhase = page.getByText('Downloading and verifying updates…', { exact: true });
+  statusFailure = undefined; status.phase = 'downloading';
+  await triggerVisibilityRefresh();
+  await runningPhase.and(page.locator('[data-shimmer]')).waitFor();
+  statusFailure = { code: 502, error: 'Update status is unavailable.' };
+  await runningPhase.and(page.locator('span:not([data-shimmer])')).waitFor();
+  statusFailure = undefined;
+  await runningPhase.and(page.locator('[data-shimmer]')).waitFor();
+  status.phase = 'ready';
+  await runningPhase.waitFor({ state: 'detached' });
   statusFailure = { code: 403, error: 'You no longer have access to updates.' };
   await triggerVisibilityRefresh();
   await page.getByRole('alert').filter({ hasText: statusFailure.error }).waitFor();

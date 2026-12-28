@@ -116,6 +116,30 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   }
+  // Signals skips a service whose name breaks its rule, so the form refuses that name before any request.
+  const naming = await open(true, []);
+  await naming.telemetry.getByRole('button', { name: 'Add application', exact: true }).click();
+  const applicationName = naming.telemetry.getByLabel('Application name', { exact: true });
+  let creates = 0;
+  await naming.page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry', route => {
+    if (route.request().method() === 'POST') creates++;
+    return route.fallback();
+  });
+  for (const [value, works] of [['Checkout API', false], ['-api', false], ['checkout-api', true], ['a.b_c:d-e', true]]) {
+    await applicationName.fill(value);
+    assert.equal(await applicationName.evaluate(element => element.checkValidity()), works, `Application name ${value}`);
+  }
+  const environmentName = naming.telemetry.getByRole('textbox', { name: /^Environment/ });
+  for (const [value, works] of [['pre prod', false], ['pre-prod', true]]) {
+    await environmentName.fill(value);
+    assert.equal(await environmentName.evaluate(element => element.checkValidity()), works, `Environment ${value}`);
+  }
+  await applicationName.fill('Checkout API');
+  await naming.telemetry.getByRole('button', { name: 'Create credential', exact: true }).click();
+  assert.equal(creates, 0, 'A refused name sends nothing');
+  assert.equal(await applicationName.getAttribute('title'), 'Start with a letter or number. After that, use letters, numbers, dots, dashes, colons and underscores, with no spaces.');
+  assert.deepEqual(naming.errors, []);
+  await naming.page.close();
   const onlyRevoked = await open(true, [revokedRow]);
   await onlyRevoked.telemetry.getByText('No active applications', { exact: true }).waitFor();
   assert.equal(await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).count(), 0, 'A revoked application can have sent telemetry');
@@ -354,13 +378,26 @@ try {
   await reader.telemetry.getByText('Hamster is no longer in #ops. Add it back or choose another channel.', { exact: true }).waitFor();
   assert.equal(await reader.telemetry.getByRole('button', { name: /^Edit alerts/ }).count(), 0, 'Only a project admin edits alerts');
   await reader.page.close();
+  const longName = `${'preview-customer-'.repeat(7)}green`;
+  const narrow = await open(true, [{ ...production, environment: longName }]);
+  await narrow.page.setViewportSize({ width: 390, height: 844 });
+  const longFilter = narrow.telemetry.getByRole('combobox', { name: 'Environment', exact: true });
+  await longFilter.click();
+  await narrow.page.getByRole('option', { name: longName, exact: true }).click();
+  await narrow.page.keyboard.press('Escape');
+  assert.deepEqual(await longFilter.evaluate(pill => {
+    const box = pill.getBoundingClientRect(), header = pill.closest('header').getBoundingClientRect(), title = pill.parentElement.querySelector('h2'), words = pill.querySelector('.filter-pill-summary');
+    return { title: pill.title, inside: box.left >= header.left && box.right <= header.right, shortened: words.scrollWidth > words.clientWidth,
+      titleRows: Math.round(title.offsetHeight / parseFloat(getComputedStyle(title).lineHeight)) };
+  }), { title: `Environment: ${longName}`, inside: true, shortened: true, titleRows: 1 }, 'A long environment name ends in an ellipsis beside the Telemetry title');
+  await narrow.page.close();
   const { page, telemetry, errors } = await open(true, [production]);
   await telemetry.getByText('web', { exact: true }).waitFor();
   const filter = telemetry.getByRole('combobox', { name: 'Environment', exact: true });
   await filter.click();
   await page.getByRole('option', { name: 'production', exact: true }).click();
   await page.keyboard.press('Escape');
-  assert.equal(await filter.innerText(), 'production');
+  assert.equal(await filter.innerText(), 'Environment: production');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const { promise: reloadHold, resolve: releaseReload } = Promise.withResolvers();
   let created;

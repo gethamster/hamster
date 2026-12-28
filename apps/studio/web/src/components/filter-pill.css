@@ -1,7 +1,10 @@
 .filter-pill-trigger { gap: var(--space-2); }
+/* Beside a panel's title, a filter takes the room the title leaves, and a long name ends in an ellipsis. */
+.panel-content-heading > .filter-pill-trigger { flex: 1 1 0; min-width: 0; max-width: max-content; }
+.panel-content-heading > .filter-pill-trigger .filter-pill-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .filter-pill-trigger > svg { color: var(--text-muted); }
 .filter-pill-positioner { z-index: 110; }
-.filter-pill-popup { width: 13rem; }
+.filter-pill-popup { --overlay-max-width: min(24rem, var(--available-width)); width: max-content; min-width: min(max(13rem, var(--anchor-width)), var(--overlay-max-width)); }
 .filter-pill-popup .search-input { width: 100%; margin-bottom: var(--space-1); }
 .filter-pill-option { border-radius: var(--radius-control); }
 .filter-pill-empty { padding: var(--space-2); color: var(--text-muted); font-size: var(--text-body); }

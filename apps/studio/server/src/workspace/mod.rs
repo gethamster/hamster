@@ -25,15 +25,22 @@ mod list;
 mod list_smoke;
 #[cfg(test)]
 mod message_stored_smoke;
+#[cfg(test)]
+mod open_page_smoke;
 mod projection;
 #[cfg(test)]
 mod projection_perf_smoke;
 mod reviews;
+#[cfg(test)]
+mod stored_reply_smoke;
 pub use titles::end_cut_titles_at_a_word;
 mod titles;
 #[cfg(test)]
 mod undelivered_message_smoke;
 mod visibility;
+mod wake;
+#[cfg(test)]
+mod wake_smoke;
 
 use crate::{
     AppState,
@@ -50,7 +57,7 @@ use axum::{
 pub(crate) use list::summaries_in_tx;
 pub(crate) use list::thread_titles;
 pub use list::{MAX_PAGE, list_matching_page, list_thread_page, list_threads};
-pub(crate) use projection::{OPEN, open_questions, thread_attention, thread_origin};
+pub(crate) use projection::{OPEN, open_questions, state_key, thread_attention, thread_origin};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -70,6 +77,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/threads/{id}/events", get(events))
         .route("/api/v1/artifacts/{id}", get(artifact))
         .merge(attachments::routes())
+        .merge(wake::routes())
 }
 
 /// Read-only view of a linked OKF artifact at its bound exact revision.

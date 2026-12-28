@@ -263,6 +263,8 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   }, [projectId, repository, selected, data, active]);
   const builds = (data?.builds ?? []).filter(build => (!statuses.length || statuses.includes(build.state))
     && [build.id, build.source.commit_sha, build.source.branch_ref, stateLabel[build.state], build.change?.title ?? '', build.change?.author ?? '', ...(build.change?.files ?? []), build.configuration?.recipe ?? ''].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
+  // The remembered repository is opened by the effect above, so the page doesn't ask for one meanwhile.
+  const restoring = !!data?.repositories?.some(item => item.repositoryId === storedRepository);
   const close = () => { setSaveError(''); setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
   const detail = selected ? (detailQuery.data ?? null) : null;
   return <section className="grid min-w-0 gap-4 [&>*]:min-w-0" aria-label="Builds" aria-busy={busy}>
@@ -306,12 +308,13 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       }] : undefined} actions={data?.available && <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>Build settings</Button>} />
       {!data && !loadError && <LoadingPulse label="Loading builds…" />}
       {data && !data.available && (repository || (data.repositories?.length ?? 0) <= 1) && <EmptyList message="Releases aren’t configured for this project." />}
+      {data && !data.available && !repository && !restoring && (data.repositories?.length ?? 0) > 1 && <EmptyList message="Select a repository to see its builds." />}
       {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}
       {data?.available && data.source && <p className="text-sm text-muted-foreground wrap-anywhere">{data.source.name} · {data.source.branch}</p>}
       {data?.configurationEditable !== false && data?.variablesChanged && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
       {data?.available && data.configuration && !form && <p className="text-sm text-muted-foreground">Build settings are managed by this installation.</p>}
       {!!builds.length && <BuildTable builds={builds} fresh={!buildsQuery.isError} onOpen={build => navigateReleases(projectId, { build })} />}
-      {data?.available && (data.configuration || data.source) && builds.length === 0 && <EmptyList message={(data.builds?.length ?? 0) > 0 ? 'No builds match your filters.' : configuration?.mode === 'disabled' ? 'Builds are off.' : 'No builds yet.'} />}
+      {data?.available && (data.configuration || data.source) && builds.length === 0 && <EmptyList message={(data.builds?.length ?? 0) > 0 ? 'No matching builds.' : configuration?.mode === 'disabled' ? 'Builds are off.' : 'No builds yet.'} />}
     </>}
   </section>;
 }

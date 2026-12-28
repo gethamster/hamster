@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { linkifySettingsPaths, markdownDocument, safeMarkdownImageSrc, sameOriginSettingsHash, splitFrontmatter } from "./markdown.mjs";
+import { linkifySettingsPaths, markdownDocument, safeMarkdownImageSrc, sameOriginSettingsHash, settingsParts, splitFrontmatter } from "./markdown.mjs";
 
 // Same pipeline MarkdownView uses (the .tsx itself needs a JSX build to import).
 const safeImg = ({ src, alt }) => {
@@ -274,4 +274,17 @@ test("linkifySettingsPaths hyperlinks canonical Settings breadcrumbs and respect
   // Idempotent
   const once = linkifySettingsPaths("In Settings → Instance Inference → Models a local endpoint is configured.");
   assert.equal(linkifySettingsPaths(once), once);
+});
+
+test("settingsParts gives a plain line's Settings pages as links and keeps every word", () => {
+  assert.deepEqual(settingsParts("Open Settings → Personal → Agents, then Settings → Instance → Web search."), [
+    { text: "Open " },
+    { text: "Settings → Personal → Agents", href: "#settings/agents" },
+    { text: ", then " },
+    { text: "Settings → Instance → Web search", href: "#settings/web-search" },
+    { text: "." },
+  ]);
+  for (const plain of ["Delivery failed: the disk is full", "**Not** Markdown [here](https://example.com)", "Settings → Project → Source"])
+    assert.deepEqual(settingsParts(plain), [{ text: plain }]);
+  assert.deepEqual(settingsParts(undefined), []);
 });
