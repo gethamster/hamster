@@ -6485,6 +6485,8 @@ mod own_words_tests;
 #[cfg(test)]
 mod owner_lapse_tests;
 #[cfg(test)]
+mod readable_proposals_tests;
+#[cfg(test)]
 mod record_thread_tests;
 #[cfg(test)]
 mod send_lock_tests;
