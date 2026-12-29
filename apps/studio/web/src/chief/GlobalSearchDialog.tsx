@@ -17,7 +17,7 @@ import { knowledgeIcon } from "../knowledge-icon";
 import type { ThreadSummary } from "../thread-shapes";
 import { loadChanges, type ReleaseChange } from "../release-changes";
 import { groupResults, scoreSearchMatch, starterLabel } from "../chief-search.mjs";
-import { relativeTime } from "../reader-dates.mjs";
+import { dateAndTime, relativeTime } from "../reader-dates.mjs";
 import { searchSettings, type SettingsSearchEntry } from "../settings-search.mjs";
 import { useChiefConversations, type ChiefConversation } from "./chief-conversations";
 import type { IntelligencePresentation } from "../agent-intelligence";
@@ -64,7 +64,7 @@ function trailing(result: Result): { text: string; attention?: boolean } {
 }
 
 function meta(result: Result): string {
-  if (result.kind === "conversation") return `${starterLabel(result.item.startedBy, result.item.client)} · ${relativeTime(result.item.createdAt)}`;
+  if (result.kind === "conversation") return `${starterLabel(result.item.startedBy, result.item.client)} · ${dateAndTime(result.item.createdAt)}`;
   if (result.kind === "thread") return ["Thread", result.item.stage].filter(Boolean).join(" · ");
   if (result.kind === "knowledge") return [knowledgeTypeLabel(result.item.type), result.item.standing].filter(Boolean).join(" · ");
   if (result.kind === "settings") return result.item.scopeLabel;

@@ -310,6 +310,8 @@ async function runScenario({ label, colorScheme, viewport, capturePrefix }) {
   await page.getByRole('button', { name: 'Search' }).click();
   await page.waitForSelector('#global-search-list', { timeout: 5000 });
   await page.locator('#global-search-list').getByText('2h ago', { exact: true }).first().waitFor({ timeout: 5000 });
+  // The preview, which a phone has no room for, gives the date and time that the row's age leaves out.
+  if (viewport.width >= 600) await page.getByRole('dialog').getByText(/^You, in .+ · [A-Z][a-z]{2} \d{1,2}(, \d{4})?, \d{1,2}:\d{2}\s[AP]M$/).waitFor({ timeout: 5000 });
   assert.equal(listFetchCount, fetchesBeforeNav, `${label}: navigating back and opening Search within 30s staleTime should use cached list`);
   await page.keyboard.press('Escape');
 
