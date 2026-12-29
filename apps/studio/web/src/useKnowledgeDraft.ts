@@ -34,10 +34,11 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
     if (saving.current || !editable) return;
     const values = latest.current;
     const operation = pendingOperation<Edit>(identity);
-    const missing = missingPart(values, baseline.current);
+    // An error on screen or a save that is not settled comes first.
+    const missing = error || operation ? "" : missingPart(values, baseline.current);
     if (alive.current) setStopped(!!missing);
     if (!operation && values.title === baseline.current.title && values.content === baseline.current.content) return;
-    if (missing) { if (alive.current) setError(""); return; }
+    if (missing) return;
     if (values.title.trim().length > 200 || new TextEncoder().encode(values.content).length > 256 * 1024) {
       if (alive.current) setError("Keep the title under 200 characters and the document under 256 KB.");
       return;
@@ -88,5 +89,5 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
     } catch (failure) { if (alive.current) setError(userMessage(failure)); }
   }
   return { title: editable ? title : view.document.title || "", content: editable ? content : body,
-    setTitle, setContent, save, error, missing: stopped ? missingPart({ title, content }, baseline.current) : "", locked, discard };
+    setTitle, setContent, save, error, missing: editable && stopped ? missingPart({ title, content }, baseline.current) : "", locked, discard };
 }
