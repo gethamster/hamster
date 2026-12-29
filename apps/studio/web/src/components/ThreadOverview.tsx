@@ -53,7 +53,7 @@ function statusToneDotClass(tone: WhereWereAtTone): string {
 
 function milestoneActionLabel(item: ThreadMilestone): string {
   if (item.kind === "change") return item.status === "done" || item.waitsForChecks ? "Open" : "Review";
-  if (item.status !== "done" && item.kind === "question" && !item.key.startsWith("hold:")) return "Answer";
+  if (item.status !== "done" && item.kind === "question" && !item.isHold) return "Answer";
   return "View";
 }
 
