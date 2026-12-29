@@ -5,6 +5,7 @@
 //! their original receipt, and changed arguments conflict. Claude Code sessions
 //! get a pre-assigned native ID so an uncertain launch is reconciled, never
 //! blindly repeated. Subscription credentials reach only the coding process.
+use self::memory::kills as oom_kills;
 use crate::client::StudioClient;
 use anyhow::{Context, bail, ensure};
 use schemars::JsonSchema;
@@ -16,6 +17,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub mod wind_down;
+
+pub(crate) mod memory;
 
 const ROOT: &str = "/sandbox/.coding";
 const APP: &str = "/sandbox/app";
@@ -162,6 +165,9 @@ struct Turn {
     /// Observed result of a cancel: terminated, or not_terminated with errno.
     #[serde(default)]
     cancel_outcome: Option<String>,
+    /// Memory evidence captured at exit, before a later command can change it.
+    #[serde(default)]
+    memory_stop: Option<String>,
     /// The sandbox's out-of-memory kill count when the turn started, so a kill during
     /// the turn can be told from one before it.
     #[serde(default)]
@@ -771,6 +777,9 @@ impl Supervisor {
         } else {
             None
         };
+        // Seed the hooks before spawn so even a short command sees the baseline.
+        let armed = oom_kills()
+            .is_some_and(|kills| self.write(&self.root.join(memory::MARK), &kills).is_ok());
         let file = std::fs::File::create(&output)?;
         command.stdout(file.try_clone()?).stderr(file);
         if helper_command_id.is_none() {
@@ -804,6 +813,7 @@ impl Supervisor {
         tokio::spawn(async move {
             if let Ok(status) = child.wait().await {
                 use std::os::unix::process::ExitStatusExt;
+                let at_exit = memory::kills();
                 let supervisor = Supervisor {
                     root,
                     app,
@@ -814,6 +824,16 @@ impl Supervisor {
                 match supervisor.lock() {
                     Ok(_guard) => {
                         if let Ok(Some(mut turn)) = supervisor.read::<Turn>(&path) {
+                            // A command hook may already have told the session. If
+                            // the marker could not be created, use the turn record.
+                            let missed = if armed {
+                                memory::take(&supervisor.root, at_exit).is_some()
+                            } else {
+                                memory::increased(turn.oom_kills_at_start, at_exit)
+                            };
+                            if missed {
+                                turn.memory_stop = Some(memory::notice(memory::limit(), ""));
+                            }
                             turn.docker_move = status.code() == Some(DOCKER_MOVE_EXIT)
                                 && docker_move_requested(turn.helper_command_id.as_deref()).await;
                             turn.exit_code = status.code();
@@ -1057,11 +1077,23 @@ impl Supervisor {
         let turn = self
             .read::<Turn>(&self.turn_path(attempt_id, attempt.turns))?
             .unwrap_or_default();
+        self.snapshot(&attempt, &turn, true)
+    }
+
+    /// The watcher only reads atomically published records. It must not wait for the
+    /// launcher's lock or rescan a live session's whole transcript every minute.
+    fn snapshot(&self, attempt: &Attempt, turn: &Turn, full: bool) -> anyhow::Result<Value> {
+        let attempt_id = &attempt.attempt_id;
+        valid_id(attempt_id)?;
         let output = self.output_path(attempt_id, attempt.turns);
-        let summary = summarize(&output)?;
+        let summary = if full || attempt.native_session_id.is_none() || !self.alive(turn) {
+            summarize(&output)?
+        } else {
+            Summary::default()
+        };
         let state = if turn.pid.is_none() {
             "uncertain_launch"
-        } else if self.alive(&turn) {
+        } else if self.alive(turn) {
             "running"
         } else if turn.cancelled {
             "cancelled"
@@ -1102,22 +1134,22 @@ impl Supervisor {
                 "Native session identity changed"
             );
         }
-        let mut result = json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id,
+        let mut result = json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id.as_ref().or(summary.session.as_ref()),
             "turn":attempt.turns,"state":state,"pid":turn.pid,"generation":turn.generation,
             "exitCode":turn.exit_code,"exitSignal":turn.exit_signal,"cancelled":turn.cancelled,
             "cancelOutcome":turn.cancel_outcome,"pgid":turn.pgid,
             "heartbeatAt":heartbeat,"outputBytes":output_bytes,"events":summary.events,"completed":summary.completed,
             "lastMessage":summary.last_message,
             "note":"A heartbeat or exit is liveness, not validation or delivery."});
-        if let Some(moving) = docker_move(&turn, self.generation) {
+        if let Some(moving) = docker_move(turn, self.generation) {
             result["dockerMove"] = json!(moving);
         }
+        if let Some(reason) = &turn.memory_stop {
+            result["memoryStop"] = json!(reason);
+        }
         if state == "failed" {
-            // A failed turn says why, so nobody reads the session's files to find out.
-            let out_of_memory = turn
-                .oom_kills_at_start
-                .zip(oom_kills())
-                .is_some_and(|(start, now)| now > start);
+            // A later command's kill cannot explain this turn's exit.
+            let out_of_memory = turn.memory_stop.is_some();
             result["lastError"] = json!(failure_reason(
                 summary.last_error,
                 turn.exit_code,
@@ -1183,16 +1215,6 @@ struct Summary {
     last_error: Option<String>,
 }
 
-/// Out-of-memory kills in the sandbox's memory cgroup so far, from `memory.events`, which
-/// counts every process below it. None where it cannot be read.
-fn oom_kills() -> Option<u64> {
-    let events = std::fs::read_to_string("/sys/fs/cgroup/memory.events").ok()?;
-    events.lines().find_map(|line| {
-        line.strip_prefix("oom_kill ")
-            .and_then(|count| count.trim().parse().ok())
-    })
-}
-
 /// Why a failed turn stopped. A process ended by a signal says so first: what it
 /// printed last is then only its last output, not the cause.
 ///
@@ -1207,7 +1229,7 @@ fn failure_reason(
     out_of_memory: bool,
 ) -> String {
     let signal = exit_signal.or(exit_code.filter(|code| *code > 128).map(|code| code - 128));
-    if signal.is_some() && out_of_memory {
+    if signal == Some(libc::SIGKILL) && out_of_memory {
         // What it printed last is unrelated to the kill, and misleads.
         return "The sandbox ran out of memory, and the system ended the session's \
                 process. A build or test used more memory than the sandbox has: build \
@@ -1429,7 +1451,7 @@ fn install_lesson_hooks(harness: Harness, home: &Path, codex_home: &Path) {
                 obj.entry("hooks").or_insert_with(|| {
                     json!({
                         "PreToolUse": [{
-                            "matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$",
+                            "matcher": "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
                             "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
                         }],
                         "PostToolUse": [{
@@ -1455,7 +1477,7 @@ fn install_lesson_hooks(harness: Harness, home: &Path, codex_home: &Path) {
                 let doc = json!({
                     "hooks": {
                         "PreToolUse": [{
-                            "matcher": "^(apply_patch|Edit|Write)$",
+                            "matcher": "^(Bash|apply_patch|Edit|Write)$",
                             "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
                         }],
                         "PostToolUse": [{
@@ -1592,10 +1614,22 @@ impl CaptureWatcher {
         let mut running = false;
         let mut settled = false;
         for id in supervisor.attempts()? {
-            let attempt = supervisor.attempt(&id)?;
-            let turn = supervisor
-                .read::<Turn>(&supervisor.turn_path(&id, attempt.turns))?
-                .unwrap_or_default();
+            // The attempt is published before its turn. An incomplete launch or
+            // a damaged old attempt must not hide other sessions on every tick.
+            let read = || -> anyhow::Result<_> {
+                let attempt = supervisor.attempt(&id)?;
+                ensure!(attempt.attempt_id == id, "Coding attempt identity changed");
+                let turn = supervisor.read::<Turn>(&supervisor.turn_path(&id, attempt.turns))?;
+                Ok((attempt, turn))
+            };
+            let (attempt, turn) = match read() {
+                Ok((attempt, Some(turn))) => (attempt, turn),
+                Ok((_, None)) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, attempt = %id, "coding observation could not be read");
+                    continue;
+                }
+            };
             let live = supervisor.alive(&turn);
             running |= live;
             let output = std::fs::metadata(supervisor.output_path(&id, attempt.turns)).ok();
@@ -1624,7 +1658,7 @@ impl CaptureWatcher {
             if !due {
                 continue;
             }
-            let result = match supervisor.inspect(&id) {
+            let result = match supervisor.snapshot(&attempt, &observation.record, false) {
                 Ok(result) => result,
                 Err(error) => {
                     tracing::warn!(error = %format!("{error:#}"), attempt = %id, "coding observation could not be inspected");
@@ -1652,7 +1686,12 @@ impl CaptureWatcher {
                 self.accepted.insert(id, (observation, state, reported));
                 continue;
             }
-            match record(result).await {
+            let within = std::time::Duration::from_secs(CAPTURE_TICK_SECS);
+            match tokio::time::timeout(within, record(result))
+                .await
+                .context("Studio did not answer the coding report within one tick")
+                .and_then(|sent| sent)
+            {
                 Ok(()) => {
                     self.accepted.insert(id, (observation, state, at));
                 }
@@ -1706,6 +1745,7 @@ fn watch_captures(client: &StudioClient) {
         tokio::spawn(async move {
             let mut watcher = CaptureWatcher::default();
             let mut captures = CaptureSchedule::default();
+            let mut knowledge: Option<tokio::task::JoinHandle<()>> = None;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(CAPTURE_TICK_SECS)).await;
                 let supervisor = match Supervisor::in_sandbox() {
@@ -1716,12 +1756,17 @@ fn watch_captures(client: &StudioClient) {
                     }
                 };
                 let generation = supervisor.generation;
-                // The knowledge the session used, for the fetch log (`knowledge_use`).
-                // Logged under the thread's own runtime scope, which outlives any turn.
-                if let Ok(Some(scope)) = crate::minion::session()
-                    && let Ok(runtime) = StudioClient::from_minion_session(&scope)
-                {
-                    crate::knowledge_use::report(&runtime, &supervisor.root, generation).await;
+                // One scan owns the fetch log offsets. A slow batch must neither hold
+                // up coding reports nor start another scan at the same offsets.
+                if knowledge.as_ref().is_none_or(|task| task.is_finished()) {
+                    let root = supervisor.root.clone();
+                    knowledge = Some(tokio::spawn(async move {
+                        if let Ok(Some(scope)) = crate::minion::session()
+                            && let Ok(runtime) = StudioClient::from_minion_session(&scope)
+                        {
+                            crate::knowledge_use::report(&runtime, &root, generation).await;
+                        }
+                    }));
                 }
                 let observed = watcher
                     .report(&supervisor, tokio::time::Instant::now(), |result| {
@@ -2296,6 +2341,42 @@ mod tests {
         s.write(&s.turn_path(id, number), &turn).unwrap();
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn capture_watcher_outlives_a_stuck_report_and_a_busy_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(dir.path(), dir.path(), 3);
+        let mut watcher = CaptureWatcher::default();
+        let mut turn = Turn {
+            generation: 3,
+            pid: Some(std::process::id()),
+            ..Default::default()
+        };
+        persisted_attempt(&s, "att-busy", 1, turn.clone());
+        std::fs::create_dir(s.attempt_dir("att-incomplete")).unwrap();
+        let _busy = s.lock().unwrap();
+        let at = tokio::time::Instant::now();
+        let tick = std::time::Duration::from_secs(CAPTURE_TICK_SECS);
+        let observed = watcher
+            .report(&s, at, |_| std::future::pending())
+            .await
+            .unwrap();
+        assert_eq!(observed, (true, false));
+        assert!(at.elapsed() < tick * 2);
+        assert!(watcher.accepted.is_empty());
+
+        turn.exit_signal = Some(libc::SIGKILL);
+        persisted_attempt(&s, "att-busy", 1, turn);
+        let observed = watcher
+            .report(&s, at + tick, |result| {
+                assert_eq!(result["state"], "failed");
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(observed, (false, true));
+        assert_eq!(watcher.accepted["att-busy"].1, "failed");
+    }
+
     #[tokio::test]
     async fn capture_watcher_retries_a_dropped_terminal_callback_until_accepted() {
         let dir = tempfile::tempdir().unwrap();
@@ -2641,6 +2722,57 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    // Studio's postgres_silent_thread_is_recovered_or_stopped checks the other
+    // half: a change in outputBytes on the same running turn breaks the silence.
+    #[tokio::test]
+    async fn capture_watcher_reports_a_background_wake_after_a_missed_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(dir.path(), dir.path(), 3);
+        persisted_attempt(
+            &s,
+            "att-background",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                ..Default::default()
+            },
+        );
+        let output = s.output_path("att-background", 1);
+        let quiet = r#"{"type":"assistant"}"#;
+        std::fs::write(&output, quiet).unwrap();
+        let mut watcher = CaptureWatcher::default();
+        let at = tokio::time::Instant::now();
+        let mut reports = Vec::new();
+        for seconds in [0, 23 * 60, 23 * 60 + CAPTURE_TICK_SECS] {
+            if seconds > 23 * 60 {
+                writeln!(
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&output)
+                        .unwrap(),
+                    "\n{{\"type\":\"system\",\"subtype\":\"task_notification\"}}"
+                )
+                .unwrap();
+            }
+            watcher
+                .report(&s, at + std::time::Duration::from_secs(seconds), |result| {
+                    if seconds == 23 * 60 {
+                        return std::future::ready(Err(anyhow::anyhow!("missed heartbeat")));
+                    }
+                    reports.push(coding_report(3, None, &result));
+                    std::future::ready(Ok(()))
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0]["outputBytes"], quiet.len());
+        assert!(reports[1]["outputBytes"].as_u64().unwrap() > quiet.len() as u64);
+        assert_eq!(reports[1]["state"], "running");
+        assert_eq!(reports[1]["turn"], 1);
     }
 
     #[tokio::test]
