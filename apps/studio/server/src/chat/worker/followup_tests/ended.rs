@@ -3,6 +3,8 @@
 //! their own path.
 use super::*;
 
+mod card;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Case {
     /// The ask ran into its limit while a mention waited behind the question.
@@ -17,6 +19,7 @@ pub(super) enum Case {
     Marked,
     /// Studio recorded the end before the message came.
     Recorded,
+    Card(card::Case),
     TypedChoice,
     RefusedTypedChoice,
     Press,
@@ -470,6 +473,7 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             }
             asked.answered("The notes are complete").await?;
         }
+        Case::Card(case) => card::exercise(case, &asked).await?,
         Case::TypedChoice | Case::RefusedTypedChoice | Case::Press => {
             if case == Case::RefusedTypedChoice {
                 asked.harness.end_sessions();

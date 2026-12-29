@@ -152,7 +152,7 @@ pub(super) async fn reply(
 }
 
 /// How an ended question's card is settled: with the plain ending.
-fn outcome(event_id: &str) -> serde_json::Value {
+pub(super) fn outcome(event_id: &str) -> serde_json::Value {
     json!({
         "note": ENDED,
         "ended": true,
@@ -215,7 +215,8 @@ pub(super) async fn carry_on(
         carries && follow_up(state, install, grant, prompt, message, words, event_id).await?;
     let (card, reply) = notes(sent, carries);
     if sent {
-        sqlx::query("UPDATE chat_prompts SET detail=jsonb_set(detail,'{outcome,note}',to_jsonb($2::text)) WHERE id=$1")
+        // `show_next` may have drawn the plain ending while the follow-up was on its way.
+        sqlx::query("UPDATE chat_prompts SET detail=jsonb_set(detail-'shown','{outcome,note}',to_jsonb($2::text)) WHERE id=$1")
             .bind(prompt.id)
             .bind(card)
             .execute(&state.pool)
