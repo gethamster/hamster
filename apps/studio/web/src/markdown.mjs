@@ -27,6 +27,14 @@ export function splitFrontmatter(content) {
  * lone tilde (`~40`) are the author's own characters. */
 export const EMPHASIS_MARKS = /[`*]+|~{2,}|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}_])/gu;
 
+/** Reads Markdown as plain text with `read`, and leaves what stands between code ticks as written, so `_id` keeps its
+ * underscore. A tick with no partner before the next blank line opens no code. */
+export function readOutsideCode(text, read) {
+  const code = [];
+  const held = text.replace(/(?<!`)(`+)(?!`)((?:(?!\n\s*\n)[^])*?[^`])\1(?!`)/g, (_, ticks, inside) => `\uE000${code.push(inside) - 1}\uE000`);
+  return read(held).replace(/\uE000(\d+)\uE000/g, (_, index) => code[index]);
+}
+
 /** A YAML scalar as its text: a single-quoted one doubles `'` to escape it, a double-quoted
  * one escapes with a backslash. Left as written when it cannot be read. */
 export function unquote(value) {
