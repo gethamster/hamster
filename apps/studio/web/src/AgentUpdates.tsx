@@ -30,6 +30,7 @@ import { failedReadOutcome, userMessage } from './api-errors.mjs';
 import { PRODUCT_NAME } from './product-name.mjs';
 import { runAction } from './run-action';
 import { dateAndTime } from './reader-dates.mjs';
+import { deliveryStatus } from './webhook-status.mjs';
 
 const UPDATES_PROMPT = `Set up ${PRODUCT_NAME} updates so teammates’ messages and work updates reach me.`;
 const DEFAULT_EVENTS: WebhookEvent[] = WEBHOOK_EVENT_KINDS.map(kind => kind.value);
@@ -452,21 +453,14 @@ export function AgentUpdates({
             const isRemoving = Boolean(connectionId && removingId === connectionId);
             const isTesting = Boolean(connectionId && testingId === connectionId);
             const eventsSummary = formatEventsSummary(destination.events);
-            const deliveredTime = dateAndTime(destination.lastDeliveryAt);
+            const delivery = deliveryStatus(destination, dateAndTime);
+            const problem = delivery && !delivery.ok ? delivery.text : '';
 
             const isError = feedback
               ? !feedback.ok
-              : Boolean(destination.failing || destination.lastDeliveryError);
-            const dotLabel = feedback
-              ? feedback.label
-              : isError
-                ? 'Last delivery failed'
-                : 'Active';
-            const dotTitle = feedback
-              ? feedback.text
-              : destination.lastDeliveryError
-                ? `Last delivery failed: ${destination.lastDeliveryError}`
-                : 'Active';
+              : Boolean(problem);
+            const dotLabel = feedback ? feedback.label : problem || 'Active';
+            const dotTitle = feedback ? feedback.text : problem || 'Active';
             const statusDot = (
               <span
                 role="img"
@@ -508,15 +502,11 @@ export function AgentUpdates({
                         {feedback.text}
                       </span>
                     )}
-                    {!feedback && destination.lastDeliveryError && (
-                      <span className="text-destructive">
-                        Last delivery failed: {destination.lastDeliveryError}
-                      </span>
-                    )}
+                    {!feedback && problem && <span className="text-destructive">{problem}</span>}
                     <span>
                       {[
                         eventsSummary,
-                        deliveredTime ? `Last delivered ${deliveredTime}` : 'No events delivered yet',
+                        !delivery ? 'No events delivered yet' : delivery.ok && `Last delivered ${dateAndTime(destination.lastDeliveryAt)}`,
                       ].filter(Boolean).join(' · ')}
                     </span>
                   </span>

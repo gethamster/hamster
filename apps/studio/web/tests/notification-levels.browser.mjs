@@ -84,6 +84,42 @@ try {
   await saved;
   assert.equal(profile, 'none');
 
+  // A webhook's row, its dot and its form all say what is wrong in the stored words, with no delivery beside it.
+  const failed = 'Not delivered. The webhook answered with a client error status.';
+  const lost = "This webhook's secret could not be restored. Set the webhook up again.";
+  const time = '2026-11-20T10:00:00Z';
+  const states = [
+    { id: 'new', lastDeliveryAt: null, lastDeliveryError: null, row: 'No events delivered yet' },
+    { id: 'delivered', lastDeliveryAt: time, lastDeliveryError: null, row: 'Last delivered', form: 'Last delivered' },
+    { id: 'failed', lastDeliveryAt: time, lastDeliveryError: failed, error: failed },
+    { id: 'lost-new', lastDeliveryAt: null, lastDeliveryError: lost, error: lost },
+    { id: 'lost-delivered', lastDeliveryAt: time, lastDeliveryError: lost, error: lost },
+  ];
+  const webhook = state => ({ host: 'hooks.example.test', events: ['thread.updated'], lastDeliveryAt: state.lastDeliveryAt, lastDeliveryError: state.lastDeliveryError });
+  await page.route('**/api/v1/organizations/org-1/updates', route => reply(route, { setUp: true, declined: false, lastDeliveredAt: time, slack: null,
+    destinations: states.map(state => ({ kind: 'webhook', connectionId: state.id, label: `Webhook ${state.id}`, standalone: true, profile: 'all', ...webhook(state), ...(state.error && { failing: true }) })) }));
+  for (const state of states) await page.route(`**/api/v1/agent-connections/${state.id}/webhook`, route => reply(route, { standalone: true, label: `Webhook ${state.id}`, webhook: { authorization: false, ...webhook(state) } }));
+  await page.reload();
+  const card = page.getByRole('region', { name: 'Webhooks & notifications', exact: true });
+  for (const state of states) {
+    const row = card.getByRole('listitem').filter({ has: page.getByText(`Webhook ${state.id}`, { exact: true }) });
+    await row.waitFor();
+    const said = await row.innerText();
+    assert.ok(said.includes(state.error ?? state.row), `${state.id}: the row says ${state.error ?? state.row}, got ${said}`);
+    assert.doesNotMatch(said, state.error ? /Last deliver|No events delivered/ : /Last delivery failed/, state.id);
+    const dot = row.getByTestId('webhook-status-dot');
+    assert.deepEqual([await dot.getAttribute('aria-label'), await dot.getAttribute('title')], [state.error ?? 'Active', state.error ?? 'Active'], state.id);
+    await row.getByRole('button', { name: 'Edit', exact: true }).click();
+    const form = row.getByRole('group', { name: 'Event webhook', exact: true });
+    await form.waitFor();
+    assert.deepEqual(await form.getByRole('alert').allInnerTexts(), state.error ? [state.error] : [], state.id);
+    if (state.form) await form.getByText(state.form, { exact: false }).waitFor();
+    else assert.equal(await form.getByText('Last delivered', { exact: false }).count(), 0, state.id);
+    await row.getByRole('button', { name: 'Edit', exact: true }).click();
+    await form.waitFor({ state: 'detached' });
+  }
+  assert.doesNotMatch(await card.innerText(), /The last delivery failed/, 'the card adds nothing about a failure its rows explain');
+
   assert.deepEqual(errors, []);
   console.log('PASS Notification levels: agent and Slack rows show the API meaning as text, the picker describes each option, choosing one updates the row; with no levels from the server the picker still offers all three and no meaning shows');
 } finally {
