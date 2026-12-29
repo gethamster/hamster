@@ -250,6 +250,10 @@ pub(super) async fn invite(
             other => other,
         });
     }
+    let people_url = super::links::settings(
+        state.config.origin(),
+        Some(super::links::SettingsPage::OrganizationPeople),
+    );
     // A name names one person: several addresses are each named from their address.
     let mut listed = Vec::with_capacity(emails.len());
     let mut invited = 0;
@@ -264,7 +268,19 @@ pub(super) async fn invite(
                 "email": email,
                 "sent": false,
                 "error": "This address has no account, and this instance cannot email a new one. An admin invites it from Settings > People with a private link.",
+                "peopleUrl": people_url,
             }),
+            Err(
+                error @ (AppError::Database(_) | AppError::Internal(_) | AppError::Unavailable(_)),
+            ) => {
+                tracing::error!(org = %grant.org_id, %error, "An invitation among several failed");
+                json!({
+                    "email": email,
+                    "sent": false,
+                    "error": "We couldn't confirm the invitation. Check this address in Settings > People. If it isn't listed, invite it again.",
+                    "peopleUrl": people_url,
+                })
+            }
             Err(error) => json!({"email": email, "sent": false, "error": error.to_string()}),
         };
         listed.push(entry);

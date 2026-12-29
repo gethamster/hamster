@@ -282,7 +282,7 @@ export function PeopleSettings({
           <p id={emailErrorId} role="alert" hidden={!emailError} className="text-sm text-destructive">{emailError}</p>
           <p className="m-0 px-(--card-inset) text-sm text-muted-foreground">Paste one address or many. A name applies when you invite one person.</p>
           <Field label="Name (optional)"><Input name="name" autoComplete="off" maxLength={200} /></Field>
-          <InviteAccessFields value={terms} onChange={setTerms} projects={inviteProjects} disabled={busy} />
+          <InviteAccessFields value={terms} onChange={setTerms} projects={organization.projects.filter(project => !project.archived)} disabled={busy} />
           {invitationError && <p id={invitationErrorId} role="alert" className="text-sm text-destructive">{invitationError}</p>}
           <SettingsActions busy={busy} submitLabel="Create" />
         </fieldset>

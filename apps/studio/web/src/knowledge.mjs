@@ -1,4 +1,4 @@
-import { splitFrontmatter } from "./markdown.mjs";
+import { EMPHASIS_MARKS, splitFrontmatter } from "./markdown.mjs";
 import { threadUrl } from "./navigation.mjs";
 // Hash routes for the Knowledge page: #knowledge&project=<id>&doc=<id>[&version=<revision>].
 // A document always opens on its current version. `version` opens its version history at that
@@ -137,7 +137,7 @@ export function documentFacts(content) {
 export function plainExcerpt(text) {
   return String(text || "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[`*_~]+/g, "")
+    .replace(EMPHASIS_MARKS, "")
     .replace(/^\s*(?:#{1,6}|>)+\s*/gm, "")
     .replace(/\s+/g, " ")
     .trim();

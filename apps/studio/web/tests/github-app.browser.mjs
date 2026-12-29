@@ -193,7 +193,7 @@ async function run(theme) {
       const personal = page.getByRole('region', { name: 'GitHub account', exact: true });
       await assertApprovals(personal);
       assert.equal(await personal.getByRole('button', { name: account ? 'Reconnect' : 'Connect', exact: true }).count(), 1, 'An installation attempt does not replace a personal identity action');
-      assert.equal(await personal.getByRole('alert').count(), account ? 2 : 0);
+      assert.equal(await personal.getByRole('alert').count(), account ? 1 : 0, 'One reconnect fixes both, so one sentence asks for it');
     }
     const source = page.getByRole('region', { name: 'Project repositories', exact: true });
     // The Connect GitHub row, whose one action sits in its header.
@@ -343,6 +343,14 @@ async function run(theme) {
   }
   try {
     if (appLayoutOnly) { await appLayout(); return; }
+    // An account that must reconnect for both reasons gets the one sentence that is true of it.
+    const linkedAccount = personalAccount;
+    personalAccount = { ...linkedAccount, relinkToMint: true, relinkToList: true };
+    await page.goto(`${base}#settings/personal-source`);
+    const reconnecting = page.getByRole('region', { name: 'GitHub account', exact: true });
+    await reconnecting.getByText(linkedAccount.login, { exact: true }).waitFor();
+    assert.deepEqual(await reconnecting.getByRole('alert').allTextContents(), ['Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.']);
+    personalAccount = linkedAccount;
     // A project with no installation must offer the same GitHub handoff as Integrations.
     connected = { installations: 0, members: 1 };
     projectRepositories = [];

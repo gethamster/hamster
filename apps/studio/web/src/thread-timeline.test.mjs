@@ -207,6 +207,7 @@ test('a nudge shows on the thread as a quiet line; an idle notice does not, its 
   assert.deepEqual(lines.map(event => [event.entry, event.text, event.system]), [
     ['nudge', 'Max nudged Edwin', true],
   ]);
+  assert.equal(lines[0].quote, 'Any update?');
 });
 
 test('a proposal brought to the thread names who brought it and who it waits on', () => {

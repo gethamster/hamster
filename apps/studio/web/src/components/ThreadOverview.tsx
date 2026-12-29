@@ -369,7 +369,7 @@ function AsBuiltGalleryCard({
         data-visual-card-header="asbuilt"
         className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-panel px-3 py-2 sm:flex-nowrap"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-auto items-center gap-1.5 sm:flex-1">
           <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
           <span className="shrink-0 text-xs font-semibold tracking-tight text-foreground">
             {aid.label}

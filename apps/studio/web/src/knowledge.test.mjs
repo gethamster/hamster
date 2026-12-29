@@ -85,6 +85,7 @@ test("a file's frontmatter gives its kind and standing", async () => {
 
 test("excerpts are one plain line", () => {
   assert.equal(plainExcerpt("Use **Archive** for [old docs](https://x.y) and `code`.\n\n> quoted"), "Use Archive for old docs and code. quoted");
+  assert.equal(plainExcerpt("Set `NODE_ENV`, keep ~40 connections and drop ~~the _old_ file~~."), "Set NODE_ENV, keep ~40 connections and drop the old file.");
   assert.equal(plainExcerpt(null), "");
 });
 
