@@ -635,8 +635,13 @@ async function errorRows(width) {
     await page.goto(`${origin}#signals&view=errors`);
     const row = page.getByRole("button", { name: "Open lock_renewal_failed", exact: true });
     await row.waitFor();
-    const time = page.getByRole("table", { name: "Errors", exact: true }).locator("time").filter({ visible: true }).first();
+    const long = page.getByRole("row").filter({ hasText: "duplicate key" });
+    const time = long.locator("time").filter({ visible: true });
     assert.equal(await time.evaluate(element => element.getClientRects().length), 1, "Last seen stays on one line beside a long message");
+    const cdp = await page.context().newCDPSession(page);
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const button = nodes.find(node => node.role?.value === "button" && node.name?.value.startsWith("Open duplicate key"));
+    assert.equal(button.description?.value ?? "", width === 390 ? await time.innerText() : "", "A phone row's button says when, once");
     await capture(page, "error-rows");
     await row.click();
     await page.getByRole("region", { name: "Error details" }).getByRole("heading", { name: "lock_renewal_failed", exact: true }).waitFor();
