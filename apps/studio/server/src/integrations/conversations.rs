@@ -1299,13 +1299,16 @@ async fn send_scoped(
     } else {
         operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
     }
-    if result.is_ok() && provenance.is_none() {
-        let org = conversation.org;
+    if result.is_ok()
+        && provenance.is_none()
+        && let Some(words) = own_words::evidence(text, chat)
+    {
+        let (org, words) = (conversation.org, words.as_str());
         tokio::join!(
             async {
                 if source_kind == "human" {
                     crate::intelligence::memory::evidence::capture_message(
-                        state, org, actor, id, operation, text,
+                        state, org, actor, id, operation, words,
                     )
                     .await;
                 }
@@ -1313,7 +1316,7 @@ async fn send_scoped(
             async {
                 if personal {
                     crate::vocabulary::evidence::capture_message(
-                        state, org, actor, id, operation, text,
+                        state, org, actor, id, operation, words,
                     )
                     .await;
                 }

@@ -484,18 +484,21 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             // An ask the person's own agent relayed over MCP is their words too, for
             // vocabulary; memory takes only what they typed.
             let personal = matches!(source.as_str(), "human" | "external_agent");
-            if !legacy && personal {
+            if !legacy
+                && personal
+                && let Some(words) = super::own_words::evidence(text, payload.get("chat"))
+            {
                 tokio::join!(
                     async {
                         if source == "human" {
                             crate::intelligence::memory::evidence::capture_message(
-                                state, org, actor, id, &operation, text,
+                                state, org, actor, id, &operation, &words,
                             )
                             .await;
                         }
                     },
                     crate::vocabulary::evidence::capture_message(
-                        state, org, actor, id, &operation, text
+                        state, org, actor, id, &operation, &words
                     ),
                 );
             }

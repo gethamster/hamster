@@ -3,7 +3,9 @@
 use super::super::fake_harness::{Environment, Harness};
 use super::super::host_context::fence_as_data;
 use super::super::*;
-use super::{NOTE, Sent, Shown, WORDING, WORDS, cut, dressed, event_dressed};
+use super::{
+    NOTE, Sent, Shown, WORDING, WORDS, cut, dressed, event_dressed, evidence, kept_evidence,
+};
 use crate::chat::alignment::{AlignmentThreadCard, chief_context_prefix};
 use crate::chat::channel_context::CONTEXT_LABEL;
 use crate::config::Config;
@@ -183,6 +185,38 @@ fn saved_words_win_over_the_text() {
         let shown = Shown::of(vec![sent(&text, Some(chat.clone()), "external_agent")]);
         assert_eq!(shown.message(&text), seen);
     }
+}
+
+#[test]
+fn only_the_persons_words_are_evidence() {
+    let slack = channel("channel");
+    for text in wordings("What happened here?") {
+        for words in [
+            evidence(&text, Some(&slack)).unwrap(),
+            kept_evidence(text.clone()),
+        ] {
+            assert!(words.ends_with("What happened here?"), "{words}");
+            assert!(!words.contains(EARLIER), "{words}");
+        }
+        // What is typed in Hamster is the person's, whatever it looks like.
+        for chat in [None, Some(channel("hamster"))] {
+            assert_eq!(evidence(&text, chat.as_ref()).as_deref(), Some(&*text));
+        }
+    }
+    let mut saved = slack.clone();
+    saved[WORDS] = json!("Edwin: What happened?");
+    assert_eq!(
+        evidence(&asked("Something else"), Some(&saved)).as_deref(),
+        Some("Edwin: What happened?")
+    );
+    saved[WORDS] = json!("Edwin: ");
+    assert_eq!(evidence(&asked(""), Some(&saved)), None);
+
+    // Cut off where a kept text ends, or in no known wording: nothing is certain.
+    let cut_off = asked("Hi").split_once(EARLIER).unwrap().0.to_owned();
+    assert_eq!(evidence(&cut_off, Some(&slack)), None);
+    assert_eq!(kept_evidence(cut_off), "");
+    assert_eq!(kept_evidence("What is next?".into()), "What is next?");
 }
 
 #[test]
@@ -571,6 +605,23 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         typed,
     ];
     place.shows(&words).await?;
+
+    // What the vocabulary learns from holds the words alone.
+    let learned: Vec<(String, String)> = sqlx::query_as(
+        "SELECT split_part(reference,'/',2),excerpt FROM vocabulary_evidence WHERE project_id=$1 ORDER BY captured_at,id",
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    let kept = |operation: &str| {
+        learned
+            .iter()
+            .find(|(id, _)| id == operation)
+            .map(|(_, words)| words.as_str())
+    };
+    assert_eq!(kept("now"), Some(words[0]));
+    assert_eq!(kept("before"), Some(words[1]));
+    assert_eq!(kept("typed"), Some(typed));
 
     // The list begins with the words too: saved ones, and those cut from an older message.
     sqlx::query("UPDATE agent_conversations SET title=NULL WHERE id=$1")

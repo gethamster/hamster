@@ -9,6 +9,7 @@
 use super::host_context::{self, FENCE_CLOSE, FENCE_OPEN};
 use crate::chat::alignment::{CONTEXT_LEAD, without_context_prefix};
 use crate::error::AppResult;
+use crate::provider_models::fallback::RETRY;
 use futures::{Stream, StreamExt};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -95,6 +96,32 @@ pub(super) fn event_dressed(event: &Value) -> bool {
     message_of(event).is_some_and(dressed)
 }
 
+/// Whether `chat`, what a message's request says about where it came from, tells of Slack.
+pub(crate) fn from_slack(chat: Option<&Value>) -> bool {
+    chat.is_some_and(|chat| chat.is_object() && chat["place"] != "hamster")
+}
+
+/// What Studio may learn from a person's message that was sent on: their own words. `None` when
+/// they cannot be told apart for certain.
+pub(crate) fn evidence(text: &str, chat: Option<&Value>) -> Option<String> {
+    let Some(chat) = chat.filter(|chat| from_slack(Some(chat))) else {
+        return Some(text.to_owned());
+    };
+    match chat[WORDS].as_str() {
+        Some(words) => without_decision(words).filter(|words| !words.ends_with(": ")),
+        None => cut(text),
+    }
+}
+
+/// [`evidence`] of a private message kept before only its words were. Empty when there is none.
+pub(crate) fn kept_evidence(text: String) -> String {
+    if dressed(&text) {
+        cut(&text).unwrap_or_default()
+    } else {
+        text
+    }
+}
+
 pub(crate) async fn load(pool: &PgPool, conversation: Uuid) -> AppResult<Shown> {
     let slack: bool = sqlx::query_scalar(HAS_SLACK)
         .bind(conversation)
@@ -107,7 +134,7 @@ pub(crate) async fn load(pool: &PgPool, conversation: Uuid) -> AppResult<Shown> 
     // Try again sends a message's text once more; the message itself says where it came from.
     let sent: Vec<Sent> = sqlx::query_as("SELECT b.request->>'text' AS text,b.request->'chat' AS chat,b.request->>'sourceKind' AS kind,u.name AS name FROM agent_conversations c JOIN backend_operations b ON b.org_id=c.org_id AND b.resource_id=c.id AND b.action='agent_message' LEFT JOIN users u ON u.id=b.actor_id WHERE c.id=$1 AND b.request->>'text' IS NOT NULL AND NOT starts_with(b.operation_id,$2)")
         .bind(conversation)
-        .bind(crate::provider_models::fallback::RETRY)
+        .bind(RETRY)
         .fetch_all(pool)
         .await?;
     Ok(Shown::of(sent))
