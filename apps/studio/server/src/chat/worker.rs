@@ -9341,6 +9341,13 @@ pub(in crate::chat) mod tests {
                         .await?;
                 assert_eq!(uploader, grant.actor_id);
                 assert_eq!(state_col, "ready");
+                // Taken from an earlier message: only the person whose message brought it in may
+                // open it, whoever else reads the conversation.
+                assert!(crate::media::readable(&state, edwin, expected_shot1_id).await.is_ok());
+                assert!(matches!(
+                    crate::media::readable(&state, alice, expected_shot1_id).await,
+                    Err(crate::error::AppError::NotFound)
+                ));
                 let media_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media")
                     .fetch_one(&pool)
                     .await?;
