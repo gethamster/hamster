@@ -180,6 +180,10 @@ class ListedFiles(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        built_by = mock.patch.object(managed, 'BUILT_BY', ())
+        self.built_by = managed.BUILT_BY
+        built_by.start()
+        self.addCleanup(built_by.stop)
         self.root = Path(directory.name)
         self.origin = self.root / 'origin'
         self.write('LICENSE', 'license')
@@ -257,11 +261,21 @@ class ListedFiles(unittest.TestCase):
         self.assertEqual(managed.recipe('Linux', 'aarch64-unknown-linux-gnu'), '.dagger/sandbox-agent-darwin.json')
         self.assertIsNone(managed.recipe('Darwin'))
 
+    def test_a_list_without_the_start_scripts_or_the_recipe_stops_the_build(self):
+        self.write('scripts/start.sh', '')
+        with mock.patch.object(managed, 'BUILT_BY', ('scripts/start.sh',)):
+            for paths, missing in ((['LICENSE', self.RECIPE], 'scripts/start.sh'), (['LICENSE', 'scripts'], self.RECIPE)):
+                with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, f'must also list .*: {missing}$'):
+                    self.prepare(paths)
+            self.assertIn('scripts/start.sh', self.prepare(['LICENSE', 'apps/agent', 'kit', 'build', 'scripts'])[1])
+
     def test_every_agent_recipe_lists_what_says_how_to_build(self):
         for name in ('agent.json', 'sandbox-agent-darwin.json'):
             listed = json.loads((ROOT / '.dagger' / name).read_text())['source_paths']
             self.assertLessEqual({'.dagger/' + name, '.dagger/src/system_build', '.dagger/pyproject.toml', 'dagger.json',
                                   'scripts/managed-agent.py', 'scripts/cache-guard.sh', 'LICENSE'}, set(listed))
+        self.assertEqual(set(self.built_by), {'.dagger/src/system_build', '.dagger/pyproject.toml', 'dagger.json',
+                                              'scripts/managed-agent.py', 'scripts/cache-guard.sh'})
 
 
 class MacSandboxAgentRecipe(unittest.TestCase):

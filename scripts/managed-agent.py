@@ -24,6 +24,10 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 
 
+# These run from the whole repository before the listed files are written, so a missing one would not stop the build by itself.
+BUILT_BY = ('.dagger/pyproject.toml', '.dagger/src/system_build', 'dagger.json', 'scripts/cache-guard.sh', 'scripts/managed-agent.py')
+
+
 def listed(source, recipe):
     """The paths RECIPE lists in `source_paths` at the source's own commit.
 
@@ -37,6 +41,8 @@ def listed(source, recipe):
     held = set(git(source, 'ls-tree', '-r', '-t', '--name-only', 'HEAD').splitlines())
     absent = [path for path in paths if path.rstrip('/') not in held]
     require(not absent, f'{recipe} lists what the source does not have: {", ".join(absent)}')
+    unnamed = [path for path in (recipe, *BUILT_BY) if not any(path == name.rstrip('/') or path.startswith(name.rstrip('/') + '/') for name in paths)]
+    require(not unnamed, f'{recipe} must also list what builds the agent in source_paths: {", ".join(unnamed)}')
     return paths
 
 
