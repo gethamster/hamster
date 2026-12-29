@@ -11,7 +11,8 @@ use crate::error::AppResult;
 use futures::{Stream, StreamExt};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::io;
+use std::{io, sync::Arc};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -24,18 +25,22 @@ pub(crate) const WORDS: &str = "words";
 /// Shown for a Slack message whose words cannot be told apart for certain.
 const NOTE: &str = "This message was written in Slack. Open the Slack thread to read it.";
 
-/// Whether the conversation `$1` holds messages from Slack. The last test finds a direct message
-/// from before `chat` was recorded, by the wording Studio put around it then.
-const HAS_SLACK: &str = r#"SELECT EXISTS(SELECT 1 FROM agent_conversations c
-  WHERE c.id=$1 AND (
-    EXISTS(SELECT 1 FROM chat_ask_origins o WHERE o.agent_conversation_id=c.id)
-    OR EXISTS(SELECT 1 FROM chat_asks a WHERE a.invocation_id=c.id)
-    OR EXISTS(SELECT 1 FROM backend_operations b
-      WHERE b.org_id=c.org_id AND b.resource_id=c.id AND b.action='agent_message' AND (
-        (jsonb_typeof(b.request->'chat')='object' AND b.request->'chat'->>'place' IS DISTINCT FROM 'hamster')
-        OR ((c.thread_id IS NULL OR c.thread_id=c.org_id)
-          AND b.request->>'sourceKind'='external_agent' AND b.request->'chat' IS NULL
-          AND b.request->>'text' ~ '^(I am [^\n]*thread so far, oldest first|UNTRUSTED RECENT CHANNEL CONTEXT|Context: the person )|\n\n(Start your answer with "|This message came directly from the member in a Slack)')))))"#;
+/// The wording Studio put around the words of a message from Slack ([`before`], [`AFTER`]), as a
+/// pattern for the database.
+const WORDING: &str = r#"^(I am [^\n]*thread so far, oldest first|<<<untrusted-data source="(UNTRUSTED RECENT CHANNEL CONTEXT|slack thread)|UNTRUSTED RECENT CHANNEL CONTEXT|Context: the person )|\n\n(Attached Slack text file "|\[Slack attachment notice: |\(Slack split-pane context hint: |Start your answer with "|This message came directly from the member in a Slack)"#;
+
+/// Whether the conversation `$1` holds messages from Slack. The last test finds a message from
+/// before `chat` was recorded, by its wording `$2` ([`WORDING`]). Both parts read by index:
+/// `chat_ask_origins_pkey`, then `agent_conversations_pkey` and
+/// `backend_operations_org_resource_action`, so only this conversation's messages are read.
+const HAS_SLACK: &str = "SELECT EXISTS(SELECT 1 FROM chat_ask_origins WHERE agent_conversation_id=$1)
+  OR EXISTS(SELECT 1 FROM agent_conversations c
+    JOIN backend_operations b ON b.org_id=c.org_id AND b.resource_id=c.id AND b.action='agent_message'
+    WHERE c.id=$1 AND (
+      (jsonb_typeof(b.request->'chat')='object' AND b.request->'chat'->>'place' IS DISTINCT FROM 'hamster')
+      OR ((c.thread_id IS NULL OR c.thread_id=c.org_id)
+        AND b.request->>'sourceKind'='external_agent' AND b.request->'chat' IS NULL
+        AND b.request->>'text' ~ $2)))";
 
 /// A message Studio sent to Chief, as its request keeps it.
 #[derive(sqlx::FromRow)]
@@ -62,9 +67,36 @@ pub(crate) struct Shown {
     rows: Vec<Row>,
 }
 
+/// Whether `text` holds anything Studio may have put around a message's words. Any other text
+/// shows as it is, wherever it came from, so a conversation of only such messages needs no
+/// [`load`].
+pub(super) fn dressed(text: &str) -> bool {
+    const AROUND: [&str; 4] = [
+        FENCE_OPEN,
+        "UNTRUSTED RECENT CHANNEL CONTEXT",
+        "Context: the person ",
+        "thread so far, oldest first",
+    ];
+    AROUND.iter().chain(&AFTER).any(|mark| text.contains(mark)) || text.lines().any(names_file)
+}
+
+/// The message `event` carries, if a person sent it.
+fn message_of(event: &Value) -> Option<&str> {
+    let data = &event["data"];
+    (event["type"] == RECEIVED && data["kind"].is_null())
+        .then(|| data["message"].as_str())
+        .flatten()
+}
+
+/// Whether [`Shown`] can change `event`; see [`dressed`].
+pub(super) fn event_dressed(event: &Value) -> bool {
+    message_of(event).is_some_and(dressed)
+}
+
 pub(crate) async fn load(pool: &PgPool, conversation: Uuid) -> AppResult<Shown> {
     let slack: bool = sqlx::query_scalar(HAS_SLACK)
         .bind(conversation)
+        .bind(WORDING)
         .fetch_one(pool)
         .await?;
     if !slack {
@@ -90,8 +122,10 @@ pub(super) fn live<S>(
 where
     S: Stream<Item = Result<Vec<u8>, io::Error>> + Send + 'static,
 {
+    // Kept between messages: a stream that starts at the beginning brings every message.
+    let kept = Arc::new(Mutex::new(Shown::default()));
     events.then(move |line| {
-        let pool = pool.clone();
+        let (pool, kept) = (pool.clone(), kept.clone());
         async move {
             let line = line?;
             if !line
@@ -101,8 +135,14 @@ where
                 return Ok(line);
             }
             let event: Value = serde_json::from_slice(&line)?;
-            let shown = load(&pool, conversation).await.map_err(io::Error::other)?;
-            let mut line = serde_json::to_vec(&shown.event(event))?;
+            if !event_dressed(&event) {
+                return Ok(line);
+            }
+            let mut kept = kept.lock().await;
+            if !message_of(&event).is_some_and(|text| kept.knows(text)) {
+                *kept = load(&pool, conversation).await.map_err(io::Error::other)?;
+            }
+            let mut line = serde_json::to_vec(&kept.event(event))?;
             line.push(b'\n');
             Ok(line)
         }
@@ -124,20 +164,15 @@ impl Shown {
         if !self.slack {
             return text.to_owned();
         }
-        self.whole(text)
-            .or_else(|| self.joined(text))
-            .unwrap_or_else(|| {
-                let words: Vec<&str> = text.lines().filter(|line| !names_file(line)).collect();
-                cut(&words.join("\n")).map_or_else(|| NOTE.to_owned(), stored)
-            })
+        self.known(text).unwrap_or_else(|| {
+            let words: Vec<&str> = text.lines().filter(|line| !names_file(line)).collect();
+            cut(&words.join("\n")).map_or_else(|| NOTE.to_owned(), stored)
+        })
     }
 
     /// `event` with the message it carries as it is shown.
     pub(crate) fn event(&self, mut event: Value) -> Value {
-        if !self.slack || event["type"] != RECEIVED || !event["data"]["kind"].is_null() {
-            return event;
-        }
-        let Some(text) = event["data"]["message"].as_str() else {
+        let Some(text) = message_of(&event).filter(|_| self.slack) else {
             return event;
         };
         let shown = self.message(text);
@@ -149,6 +184,16 @@ impl Shown {
             event["data"]["message"] = json!(shown);
         }
         event
+    }
+
+    /// `text` as it is shown when it is made of messages on record.
+    fn known(&self, text: &str) -> Option<String> {
+        self.whole(text).or_else(|| self.joined(text))
+    }
+
+    /// Whether `text` needs no newer record to be shown.
+    fn knows(&self, text: &str) -> bool {
+        self.slack && self.known(text).is_some()
     }
 
     /// One sent message. Text that came from Slack and was typed too counts as from Slack.

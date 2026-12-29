@@ -2145,8 +2145,6 @@ async fn history_from(
         });
     }
     let page = transcripts::events(&state.pool, id, before).await?;
-    // Read after the events, so that every message in them has its record.
-    let shown = own_words::load(&state.pool, id).await?;
     // The stored title, so a reader (who has no list entry for it) sees the same title, and
     // for a reader the starter's name, whose messages are theirs and not the reader's.
     let (title, starter): (Option<String>, Option<String>) = sqlx::query_as(
@@ -2181,6 +2179,20 @@ async fn history_from(
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
+    let pending = admission::pending(state, conversation, actor).await?;
+    // Most conversations hold nothing that is shown in another way, and need no look at their
+    // records. Read last, so that every message above has its record.
+    let dressed = page.events.iter().any(own_words::event_dressed)
+        || said
+            .iter()
+            .filter_map(|(text, ..)| text.as_deref())
+            .chain(pending.iter().filter_map(|sent| sent["text"].as_str()))
+            .any(own_words::dressed);
+    let shown = if dressed {
+        own_words::load(&state.pool, id).await?
+    } else {
+        own_words::Shown::default()
+    };
     projection["said"] = json!(
         said.into_iter()
             .rev()
@@ -2200,8 +2212,7 @@ async fn history_from(
         .into_iter()
         .map(|event| shown.event(event))
         .collect();
-    projection["pendingMessages"] = admission::pending(state, conversation, actor)
-        .await?
+    projection["pendingMessages"] = pending
         .into_iter()
         .map(|mut pending| {
             if let Some(text) = pending["text"].as_str() {

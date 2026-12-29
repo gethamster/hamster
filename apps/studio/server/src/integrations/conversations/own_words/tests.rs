@@ -3,7 +3,7 @@
 use super::super::fake_harness::{Environment, Harness};
 use super::super::host_context::fence_as_data;
 use super::super::*;
-use super::{NOTE, Sent, Shown, WORDS, cut};
+use super::{NOTE, Sent, Shown, WORDING, WORDS, cut, dressed, event_dressed};
 use crate::chat::channel_context::CONTEXT_LABEL;
 use crate::config::Config;
 use std::sync::{Arc, atomic::Ordering};
@@ -111,6 +111,38 @@ fn every_stored_wording_shows_the_senders_words() {
         );
         assert!(!unknown.contains(EARLIER), "{text}\n{unknown}");
     }
+}
+
+#[test]
+fn only_a_message_that_may_show_otherwise_is_looked_up() {
+    for text in wordings("What happened here?") {
+        assert!(dressed(&text), "{text}");
+        assert!(event_dressed(&received(&text)), "{text}");
+    }
+    let [line, _] = picture(EARLIER);
+    let line = line["text"].as_str().unwrap();
+    assert!(dressed(&format!("Edwin: What happened here?\n{line}")));
+    for text in ["What is next?", "Edwin: What is next?\n\n[1] a list\nEnd"] {
+        assert!(!dressed(text), "{text}");
+        assert!(!event_dressed(&received(text)), "{text}");
+    }
+    let answer = json!({"type":"message.completed","data":{"message":asked("Hi")}});
+    assert!(!event_dressed(&answer));
+}
+
+#[test]
+fn a_message_on_record_needs_no_newer_record() {
+    let text = asked("Hi");
+    let shown = Shown::of(vec![sent(
+        &text,
+        Some(channel("channel")),
+        "external_agent",
+    )]);
+    let [line, _] = picture(EARLIER);
+    let with_file = format!("{text}\n{}", line["text"].as_str().unwrap());
+    assert!(shown.knows(&text) && shown.knows(&with_file));
+    assert!(!shown.knows(&asked("Later")));
+    assert!(!Shown::default().knows(&text));
 }
 
 #[test]
@@ -460,6 +492,20 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         asker,
         added,
     };
+
+    // The database knows the same wordings.
+    for (text, known) in wordings("Who was it?")
+        .into_iter()
+        .map(|text| (text, true))
+        .chain([("Edwin: Who was it?".to_owned(), false)])
+    {
+        let found: bool = sqlx::query_scalar("SELECT $1 ~ $2")
+            .bind(&text)
+            .bind(WORDING)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(found, known, "{text}");
+    }
 
     // A message as Studio sends it now, and as it was kept before the words were.
     let mut chat = channel("channel");
