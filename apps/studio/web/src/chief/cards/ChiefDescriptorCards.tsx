@@ -499,7 +499,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
         )}
         {path && (
           <div className="pt-0.5 text-xs text-muted-foreground">
-            <span className="truncate font-mono">{path}</span>
+            <span className="block truncate font-mono">{path}</span>
           </div>
         )}
       </div>
