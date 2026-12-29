@@ -400,6 +400,7 @@ export function threadMilestones(thread) {
     milestones.push({
       key: `hold:${hold.hold_id}`,
       kind: 'question',
+      isHold: true,
       stageLabel: MILESTONE_STAGE_LABELS.question,
       title: `Hold on ${hold.holds ?? 'release'}`,
       meta: hold.holder?.name ? `Placed by ${hold.holder.name}` : 'Active hold',

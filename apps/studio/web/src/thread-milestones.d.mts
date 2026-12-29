@@ -24,6 +24,7 @@ export interface ThreadMilestone {
   kind: MilestoneKind;
   stageLabel: string;
   waitsForChecks?: boolean;
+  isHold?: boolean;
   title: string;
   meta: string;
   status: MilestoneStatus;
