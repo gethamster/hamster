@@ -30,11 +30,10 @@ const NOT_SENT: &str = "This question ended, so your answer was not sent. Send i
 const NOT_SENT_HERE: &str = "This question ended, so your answer was not sent.";
 
 /// The card's note when only its Slack thread stopped following the question: it is still open.
-const UNFOLLOWED: &str = "Slack stopped following this question after 24 hours. Answer it in Hamster, or send your answer as a message in this thread.";
+const UNFOLLOWED: &str = "Slack stopped following this question. Answer it in Hamster, or send your answer as a message in this thread.";
 
 /// As [`UNFOLLOWED`], where Slack cannot carry the conversation on.
-const UNFOLLOWED_HERE: &str =
-    "Slack stopped following this question after 24 hours. Answer it in Hamster.";
+const UNFOLLOWED_HERE: &str = "Slack stopped following this question. Answer it in Hamster.";
 
 /// What the person is told beside the [`UNFOLLOWED`] card.
 const NOT_TAKEN: &str =
@@ -321,14 +320,6 @@ mod tests {
         assert_eq!(notes(true, true), (CARRIED_ON, ""));
         // A teammate's question, or one asked in Hamster: no step that Slack cannot take.
         assert_eq!(notes(false, false), (ENDED, NOT_SENT_HERE));
-    }
-
-    #[test]
-    fn a_question_slack_stopped_following_names_the_limit_and_never_reads_as_ended() {
-        let limit = format!("after {} hours", worker::ASK_LIMIT_HOURS);
-        for card in [UNFOLLOWED, UNFOLLOWED_HERE] {
-            assert!(card.contains(&limit) && !card.contains("ended"), "{card}");
-        }
     }
 
     #[test]

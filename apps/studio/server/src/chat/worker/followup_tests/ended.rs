@@ -546,7 +546,7 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             assert_eq!(
                 note.as_deref(),
                 Some(
-                    "Slack stopped following this question after 24 hours. Answer it in Hamster, or send your answer as a message in this thread."
+                    "Slack stopped following this question. Answer it in Hamster, or send your answer as a message in this thread."
                 )
             );
             assert_eq!(asked.marked().await?, None, "no answer is recorded");
