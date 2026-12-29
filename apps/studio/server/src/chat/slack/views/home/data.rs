@@ -3,7 +3,8 @@
 //! merged. Every list keeps the member's own
 //! read rights; nothing here is shared between people.
 use super::charts::Kind;
-use super::model::{Person, Primary, Row, Snapshot, Teammate, thread_step};
+use super::model::{Person, Primary, Row, Snapshot, Teammate, thread_status, thread_step};
+use crate::chat::status::Status;
 use crate::{
     AppState,
     agent_access::Grant,
@@ -535,7 +536,7 @@ fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
     let (stage, stalled) = thread_step(thread);
     // A thread that ended is Live once merged; no other badge is true of it.
     row.stage = Some(stage).filter(|stage| *stage == 3 || !ended(thread));
-    row.stalled = stalled && !ended(thread);
+    row.status = thread_status(thread, stage, stalled);
     row.thread = Some(id);
     row.person = owner(thread);
     row.at = moved(thread);
@@ -546,13 +547,19 @@ fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
     Some(row)
 }
 
-/// "checks ✓ 3/3", "checks ✗ 1 failing", and "evidence 📎 2".
+/// "checks ✓ 3/3", "checks ⚠️ 1 failing", and "evidence 📎 2".
 fn change_facts(passed_all: Option<&(usize, usize)>, media: Option<&usize>) -> Vec<String> {
     let mut facts = Vec::new();
     match passed_all {
-        Some((passed, all)) if passed == all => facts.push(format!("checks ✅ {passed}/{all}")),
-        Some((passed, all)) => facts.push(format!("checks ❌ {} failing", all - passed)),
-        None => facts.push("checks ⏳ none yet".to_owned()),
+        Some((passed, all)) if passed == all => {
+            facts.push(format!("checks {} {passed}/{all}", Status::Done.icon()))
+        }
+        Some((passed, all)) => facts.push(format!(
+            "checks {} {} failing",
+            Status::Attention.icon(),
+            all - passed
+        )),
+        None => facts.push("checks none yet".to_owned()),
     }
     match media {
         Some(n) if *n > 0 => facts.push(format!("evidence 📎 {n}")),
@@ -1007,25 +1014,25 @@ mod tests {
                 "Merged",
                 "Done",
                 "done",
-                ":large_green_circle: *Live*   Thread  ·  updated 5 d ago",
+                "✓ *Live*   Thread  ·  updated 5 d ago",
             ),
             (
                 "Merged",
                 "Done",
                 "closed",
-                ":large_green_circle: *Live*   Thread  ·  updated 5 d ago",
+                "✓ *Live*   Thread  ·  updated 5 d ago",
             ),
             (
                 "Shape the idea",
                 "Needs you",
                 "needs_you",
-                ":white_circle: *Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
+                "💬 *Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
             ),
             (
                 "Shape the idea",
                 "Open",
                 "open",
-                ":white_circle: *Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
+                "*Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
             ),
         ] {
             assert_eq!(said(stage, state, status), want);

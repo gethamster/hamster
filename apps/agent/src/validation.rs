@@ -6,6 +6,7 @@
 //! running anything, so it surfaces before completion instead of being described
 //! as a pass. Studio accepts a completion only when it cites passing records.
 use crate::client::StudioClient;
+use crate::coding::memory;
 mod behavior;
 pub mod review;
 pub(crate) mod scope;
@@ -780,15 +781,24 @@ async fn run_with_scope(
                 .envs(trace.iter().cloned())
                 .env("PATH", path)
                 .env("CI", "1");
+            let before = memory::kills();
             match capture(&mut command, TIMEOUT, Purpose::Command)
                 .await
                 .context("Run the validation command")?
             {
                 Some(out) => {
                     let text = out.tail();
-                    match out.missing(program) {
-                        Some(tool) => (None, Some(tool), text),
-                        None => (out.status.code(), None, text),
+                    if memory::increased(before, memory::kills()) {
+                        // A pipeline may hide a killed compiler behind a successful
+                        // final stage. Preserve its status without certifying the run.
+                        environment["memoryStop"] = json!(memory::notice(memory::limit(), &text));
+                        environment["commandExitCode"] = json!(out.status.code());
+                        (out.status.code().filter(|code| *code != 0), None, text)
+                    } else {
+                        match out.missing(program) {
+                            Some(tool) => (None, Some(tool), text),
+                            None => (out.status.code(), None, text),
+                        }
                     }
                 }
                 None => {
@@ -1273,6 +1283,12 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
         Some(tool) => format!(
             "`{tool}` is not installed in this thread's environment, so nothing was validated. Record that with team_progress and ask; do not complete."
         ),
+        None if record.environment["memoryStop"].is_string() => {
+            record.environment["memoryStop"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        }
         None if record.passed() => {
             "Recorded. Cite this operationId in team_complete validationRuns.".into()
         }
@@ -1728,6 +1744,53 @@ fi
         assert!(!verdict_enabled(&json!({"verdictMode": "invalid"})));
         assert!(verdict_enabled(&json!({"verdictMode": "report"})));
         assert!(verdict_enabled(&json!({"verdictMode": "enforce"})));
+    }
+
+    /// Run only the test binary in a disposable cgroup, never the build.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires a dedicated 256 MiB cgroup v2 container without swap and with python3"]
+    async fn memory_stop_behind_a_successful_pipe_is_not_a_pass() {
+        assert_eq!(memory::limit(), Some(256 << 20));
+        for name in ["memory.swap.max", "memory.oom.group"] {
+            assert_eq!(
+                std::fs::read_to_string(format!("/sys/fs/cgroup/{name}"))
+                    .unwrap()
+                    .trim(),
+                "0"
+            );
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let input = Run {
+            operation_id: "masked-kill".into(),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "python3 -c 'a = bytearray(384 * 1024**2)' | cat".into(),
+            ],
+            directory: None,
+            frozen_contract_path: None,
+        };
+        let root = temp.path();
+        let record = tokio::time::timeout(
+            Duration::from_secs(30),
+            run(root, root, SANDBOX_PATH, &[], &input),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(record.environment["commandExitCode"], 0);
+        assert!(!record.passed());
+        assert!(
+            record.environment["memoryStop"]
+                .as_str()
+                .unwrap()
+                .contains("256 MiB")
+        );
+        let count = memory::kills().unwrap();
+        let replay = run(root, root, SANDBOX_PATH, &[], &input).await.unwrap();
+        assert_eq!(replay.environment, record.environment);
+        assert_eq!(memory::kills(), Some(count));
     }
 
     #[tokio::test]

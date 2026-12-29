@@ -2596,7 +2596,7 @@ mod tests {
         assert_eq!(post_elems[0]["type"], "mrkdwn");
         assert_eq!(
             post_elems[0]["text"],
-            "⚪ *Working* · Started by Max Tuzzolino"
+            "● *Working* · Started by Max Tuzzolino"
         );
 
         let (update_method, update_payload) = &calls[1];
@@ -2609,10 +2609,7 @@ mod tests {
         let update_elems = update_blocks[1]["elements"].as_array().unwrap();
         assert_eq!(update_elems.len(), 1);
         assert_eq!(update_elems[0]["type"], "mrkdwn");
-        assert_eq!(
-            update_elems[0]["text"],
-            "🟢 Done · Started by Max Tuzzolino"
-        );
+        assert_eq!(update_elems[0]["text"], "✓ Done · Started by Max Tuzzolino");
     }
 
     #[test]

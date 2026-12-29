@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import struct
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -170,6 +171,111 @@ class SandboxAgent(unittest.TestCase):
             (artifacts / 'LICENSE').unlink()
             with self.assertRaises(ValueError):
                 self.build(artifacts)
+
+
+class ListedFiles(unittest.TestCase):
+    """A build sees the files its recipe lists and no other."""
+    RECIPE = 'build/agent.json'
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        built_by = mock.patch.object(managed, 'BUILT_BY', ())
+        self.built_by = managed.BUILT_BY
+        built_by.start()
+        self.addCleanup(built_by.stop)
+        self.root = Path(directory.name)
+        self.origin = self.root / 'origin'
+        self.write('LICENSE', 'license')
+        self.write('contracts/model.json', '{}')
+        self.write('app/LICENSE', 'not listed by the entry LICENSE')
+        self.write('apps/agent/scripts/native_package.py', "def sdk_identity(root):\n    return {'gitRevision': (root / 'sdk').read_text()}\n"
+                   "def source_files(root):\n    if not (root.parent.parent / 'kit/rules.md').is_file():\n        raise ValueError('The kit rules are required')\n")
+        self.write('kit/rules.md', 'rules')
+        self.git('init', '-q', '-b', 'main', str(self.root / 'sdk'), at=self.root)
+        self.commit(self.root / 'sdk')
+        self.write('apps/agent/sdk', self.git('rev-parse', 'HEAD', at=self.root / 'sdk'))
+        self.git('init', '-q', '-b', 'main', str(self.origin), at=self.root)
+        (self.root / 'inputs').mkdir()
+        self.git('bundle', 'create', '-q', str(self.root / 'inputs/sdk.bundle'), 'HEAD', at=self.root / 'sdk')
+
+    def git(self, *args, at=None):
+        return managed.git(at or self.origin, '-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', *args)
+
+    def write(self, name, text):
+        path = self.origin / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self, at):
+        self.git('add', '-A', at=at)
+        self.git('commit', '-q', '--allow-empty', '-m', 'source', at=at)
+
+    def prepare(self, paths, recipe=RECIPE):
+        self.write(self.RECIPE, json.dumps({'source_paths': paths}))
+        self.commit(self.origin)
+        self.git('bundle', 'create', '-q', str(self.root / 'inputs/source.bundle'), 'HEAD')
+        identity = {'commit_sha': self.git('rev-parse', 'HEAD'), 'tree_sha': self.git('rev-parse', 'HEAD^{tree}')}
+        destination = Path(tempfile.mkdtemp(dir=self.root))
+        source, _ = managed.prepare(self.root / 'inputs', identity, destination, recipe)
+        return source, {path.relative_to(source).as_posix() for path in source.rglob('*')
+                        if path.is_file() and '.git' not in path.relative_to(source).parts}
+
+    AGENT = {'apps/agent/sdk', 'apps/agent/scripts/native_package.py'}
+
+    def test_only_listed_files_are_there_and_git_calls_the_commit_whole_and_clean(self):
+        source, files = self.prepare(['LICENSE', 'apps/agent', 'kit', self.RECIPE])
+        self.assertEqual(files, self.AGENT | {'LICENSE', 'kit/rules.md', self.RECIPE})
+        self.assertEqual(managed.git(source, 'status', '--porcelain'), '')
+        self.assertEqual(managed.git(source, 'rev-parse', 'HEAD'), self.git('rev-parse', 'HEAD'))
+
+    def test_without_a_recipe_every_file_is_there(self):
+        self.assertEqual(self.prepare(['LICENSE'], None)[1],
+                         self.AGENT | {'LICENSE', 'app/LICENSE', 'contracts/model.json', 'kit/rules.md', self.RECIPE})
+
+    def test_a_needed_file_that_is_not_listed_stops_the_build(self):
+        with self.assertRaises(FileNotFoundError) as stopped:
+            self.prepare(['LICENSE', self.RECIPE])
+        self.assertIn('apps/agent/scripts/native_package.py', str(stopped.exception))
+
+    def test_what_the_packager_misses_is_named_before_anything_compiles(self):
+        with self.assertRaisesRegex(ValueError, f'The kit rules are required\\n.*only the files that {self.RECIPE} lists'):
+            self.prepare(['LICENSE', 'apps/agent', self.RECIPE])
+
+    def test_the_failed_build_names_the_list(self):
+        with mock.patch.object(managed, 'build', side_effect=FileNotFoundError('contracts/model.json')), \
+                mock.patch('sys.argv', ['managed-agent.py', '--inputs', '.', '--identity', '{}', '--output', 'o', '--cache', 'c']), \
+                mock.patch.object(managed, 'recipe', return_value=self.RECIPE), self.assertRaises(SystemExit) as stopped:
+            managed.main()
+        self.assertIn('contracts/model.json', str(stopped.exception))
+        self.assertIn(f'only the files that {self.RECIPE} lists in source_paths', str(stopped.exception))
+
+    def test_a_list_that_names_nothing_real_or_leaves_the_source_is_refused(self):
+        for paths, message in ((['LICENSE', 'apps/gone'], 'does not have: apps/gone'), ([], 'must list'), (None, 'must list'),
+                               (['../secret'], 'must list'), (['/etc'], 'must list'), (['!LICENSE'], 'must list'), (['*'], 'must list')):
+            with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, message):
+                self.prepare(paths)
+
+    def test_a_linux_build_follows_its_recipe_and_a_mac_build_none(self):
+        self.assertEqual(managed.recipe('Linux'), '.dagger/agent.json')
+        self.assertEqual(managed.recipe('Linux', 'aarch64-unknown-linux-gnu'), '.dagger/sandbox-agent-darwin.json')
+        self.assertIsNone(managed.recipe('Darwin'))
+
+    def test_a_list_without_the_start_scripts_or_the_recipe_stops_the_build(self):
+        self.write('scripts/start.sh', '')
+        with mock.patch.object(managed, 'BUILT_BY', ('scripts/start.sh',)):
+            for paths, missing in ((['LICENSE', self.RECIPE], 'scripts/start.sh'), (['LICENSE', 'scripts'], self.RECIPE)):
+                with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, f'must also list .*: {missing}$'):
+                    self.prepare(paths)
+            self.assertIn('scripts/start.sh', self.prepare(['LICENSE', 'apps/agent', 'kit', 'build', 'scripts'])[1])
+
+    def test_every_agent_recipe_lists_what_says_how_to_build(self):
+        for name in ('agent.json', 'sandbox-agent-darwin.json'):
+            listed = json.loads((ROOT / '.dagger' / name).read_text())['source_paths']
+            self.assertLessEqual({'.dagger/' + name, '.dagger/src/system_build', '.dagger/pyproject.toml', 'dagger.json',
+                                  'scripts/managed-agent.py', 'scripts/cache-guard.sh', 'LICENSE'}, set(listed))
+        self.assertEqual(set(self.built_by), {'.dagger/src/system_build', '.dagger/pyproject.toml', 'dagger.json',
+                                              'scripts/managed-agent.py', 'scripts/cache-guard.sh'})
 
 
 class MacSandboxAgentRecipe(unittest.TestCase):

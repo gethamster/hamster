@@ -4,6 +4,7 @@ use super::super::{cut, plain};
 use super::charts::{Kind, STAGES};
 use super::images;
 use super::model::{Primary, Row, Snapshot, Teammate, age, ago, freshness};
+use crate::chat::status::Status;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -236,44 +237,45 @@ pub(super) fn tabs(snapshot: &Snapshot, current: Tab) -> Vec<Value> {
         .collect()
 }
 
-/// "✓ Shape › ● *Build* › ○ Review › ○ Live", for the review modal.
-pub(super) fn strip(stage: usize, stalled: bool) -> String {
+/// Completed stages, the current stage and the remaining stages in the review modal.
+pub(super) fn strip(stage: usize, status: Option<Status>) -> String {
     STAGES
         .iter()
         .enumerate()
         .map(|(i, name)| match i.cmp(&stage) {
-            std::cmp::Ordering::Less => format!("✓ {name}"),
-            std::cmp::Ordering::Equal if stalled => format!(":warning: *{name}*"),
-            std::cmp::Ordering::Equal => format!(":large_blue_circle: *{name}*"),
-            std::cmp::Ordering::Greater => format!("○ {name}"),
+            std::cmp::Ordering::Less => Status::Done.label(name),
+            std::cmp::Ordering::Equal => {
+                let label = format!("*{name}*");
+                match status {
+                    Some(status) => status.label(&label),
+                    None => label,
+                }
+            }
+            std::cmp::Ordering::Greater => (*name).to_owned(),
         })
         .collect::<Vec<_>>()
         .join("  ›  ")
 }
 
-const NEEDS_YOU: &str = ":large_orange_circle: *Needs you*";
-/// One badge per stage, in [`STAGES`] order, in the pulse's colours.
-const STAGE_BADGES: [&str; 4] = [
-    ":white_circle: *Shape*",
-    ":large_blue_circle: *Building*",
-    ":large_purple_circle: *Review*",
-    ":large_green_circle: *Live*",
-];
-
-/// The one stage badge a row carries: where it is, or that it waits on the member. A thread that
-/// ended without a merge has none.
-pub(super) fn badge(row: &Row, tab: Tab) -> &'static str {
-    // Everything on Needs you waits on the member; a change there still reads as in review.
-    if row.stalled || (tab == Tab::Needs && row.kind != Kind::Change) {
-        return NEEDS_YOU;
+/// A thread that ended without a merge has no current stage.
+pub(super) fn badge(row: &Row, tab: Tab) -> String {
+    if row.status == Some(Status::Attention) {
+        return Status::Attention.label("*Needs you*");
     }
-    match (row.stage, row.kind) {
-        (Some(stage), _) => STAGE_BADGES[stage.min(STAGE_BADGES.len() - 1)],
-        (None, Kind::Change) => STAGE_BADGES[2],
-        (None, Kind::Shipped) => STAGE_BADGES[3],
-        (None, Kind::Build) => STAGE_BADGES[1],
-        (None, Kind::Thread) => "",
-        (None, _) => NEEDS_YOU,
+    if tab == Tab::Needs && row.kind != Kind::Change {
+        return Status::Waiting.label("*Needs you*");
+    }
+    let (label, default) = match (row.stage, row.kind) {
+        (Some(0), _) => ("*Shape*", None),
+        (Some(1), _) | (None, Kind::Build) => ("*Building*", Some(Status::InProgress)),
+        (Some(2), _) | (None, Kind::Change) => ("*Review*", Some(Status::Waiting)),
+        (Some(_), _) | (None, Kind::Shipped) => ("*Live*", Some(Status::Done)),
+        (None, Kind::Thread) => return String::new(),
+        (None, _) => ("*Needs you*", Some(Status::Waiting)),
+    };
+    match row.status.or(default) {
+        Some(status) => status.label(label),
+        None => label.into(),
     }
 }
 
@@ -436,7 +438,7 @@ pub(super) fn ask(project: &str, sent: Option<&str>) -> Vec<Value> {
     ];
     if let Some(question) = sent {
         blocks.push(json!({"type":"context","elements":[mrkdwn(&format!(
-            ":speech_balloon: Sent to Hamster: _{}_  ·  Hamster answers in the Messages tab.",
+            "{} Sent to Hamster: _{}_  ·  Hamster answers in the Messages tab.", Status::Done.icon(),
             escape(&cut(question, 140))))]}));
     }
     blocks
@@ -458,19 +460,24 @@ pub(super) fn team_board(team: &[Teammate], art: &Art) -> Vec<Value> {
             .unwrap_or(&mate.person.name);
         let mut doing = Vec::new();
         if mate.building > 0 {
-            doing.push(format!(":large_blue_circle: {} building", mate.building));
+            doing.push(format!(
+                "{} {} building",
+                Status::InProgress.icon(),
+                mate.building
+            ));
         }
         if mate.reviewing > 0 {
             doing.push(format!(
-                ":large_purple_circle: {} in review",
+                "{} {} in review",
+                Status::Waiting.icon(),
                 mate.reviewing
             ));
         }
         if doing.is_empty() {
-            doing.push(":white_circle: quiet".to_owned());
+            doing.push("quiet".to_owned());
         }
         if mate.shipped > 0 {
-            doing.push(format!(":large_green_circle: {} shipped", mate.shipped));
+            doing.push(format!("{} {} shipped", Status::Done.icon(), mate.shipped));
         }
         let mut elements: Vec<Value> = art.avatar(&mate.person.name).into_iter().collect();
         elements.push(mrkdwn(&format!(
@@ -533,7 +540,7 @@ mod tests {
         assert_eq!(drawn(&collapsed).len(), 2 * FIRST + 1);
         assert!(text.contains("Show 18 more"), "{text}");
         assert!(text.contains("&lt;0&gt;"), "titles are escaped");
-        assert!(text.contains(":large_blue_circle: *Building*"));
+        assert!(text.contains("● *Building*"));
         assert!(!text.contains("\"divider\""), "no divider between rows");
         assert!(!text.contains("Shape  ›"), "no four-step strip on rows");
         let expanded = list(&rows(40), true, &art, now, Tab::Building, true, ROOM);
@@ -596,7 +603,7 @@ mod tests {
         let text = row[0]["block"]["text"]["text"].as_str().unwrap();
         let (title, meta) = text.split_once('\n').unwrap();
         assert_eq!(title, "*Build &lt;0&gt;*");
-        assert!(meta.starts_with(":large_blue_circle: *Building*"), "{meta}");
+        assert!(meta.starts_with("● *Building*"), "{meta}");
         assert!(
             meta.contains("checks 2/2") && !meta.contains("image"),
             "{meta}"
@@ -662,23 +669,23 @@ mod tests {
     #[test]
     fn each_row_carries_one_stage_badge() {
         let mut r = rows(1).remove(0);
-        assert_eq!(badge(&r, Tab::Building), STAGE_BADGES[1]);
-        r.stalled = true;
-        assert_eq!(badge(&r, Tab::Building), NEEDS_YOU);
-        r.stalled = false;
+        assert_eq!(badge(&r, Tab::Building), "● *Building*");
+        r.status = Some(Status::Attention);
+        assert_eq!(badge(&r, Tab::Building), "⚠️ *Needs you*");
+        r.status = None;
         r.stage = None;
         r.kind = Kind::Decision;
-        assert_eq!(badge(&r, Tab::Needs), NEEDS_YOU);
+        assert_eq!(badge(&r, Tab::Needs), "💬 *Needs you*");
         r.kind = Kind::Change;
-        assert_eq!(badge(&r, Tab::Needs), STAGE_BADGES[2]);
+        assert_eq!(badge(&r, Tab::Needs), "💬 *Review*");
         r.kind = Kind::Shipped;
-        assert_eq!(badge(&r, Tab::Shipped), STAGE_BADGES[3]);
+        assert_eq!(badge(&r, Tab::Shipped), "✓ *Live*");
         r.kind = Kind::Thread;
         r.stage = Some(0);
-        assert_eq!(badge(&r, Tab::Mine), STAGE_BADGES[0]);
+        assert_eq!(badge(&r, Tab::Mine), "*Shape*");
         // A thread waiting on the member reads as Needs you, whatever its stage.
         r.stage = Some(1);
-        assert_eq!(badge(&r, Tab::Needs), NEEDS_YOU);
+        assert_eq!(badge(&r, Tab::Needs), "💬 *Needs you*");
     }
 
     #[test]
@@ -744,9 +751,9 @@ mod tests {
         assert_eq!(board[0]["elements"][0]["text"], "*TEAM*  ·  last 14 days");
         let max = json!(board[1]).to_string();
         assert!(max.contains("\"FA\"") && max.contains("*Max*"), "{max}");
-        assert!(max.contains(":large_blue_circle: 2 building"));
-        assert!(max.contains(":large_purple_circle: 1 in review"));
-        assert!(json!(board[2]).to_string().contains(":white_circle: quiet"));
+        assert!(max.contains("● 2 building"));
+        assert!(max.contains("💬 1 in review"));
+        assert!(json!(board[2]).to_string().contains("quiet"));
         assert!(team_board(&[], &art).is_empty());
     }
 

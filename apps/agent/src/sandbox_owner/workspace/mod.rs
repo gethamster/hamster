@@ -199,6 +199,7 @@ impl Owner {
                 && takeover::due(record);
             self.note_presence_disk(&key, &presence);
             match presence {
+                Presence::Quota => return Err(capacity::disk_wait()),
                 Presence::Unschedulable => {
                     return Err(backoff::no_capacity("OpenShell placement returned"));
                 }
@@ -372,6 +373,7 @@ impl Owner {
             {
                 Ok(())
             }
+            Presence::Quota => Err(capacity::disk_wait()),
             Presence::Unschedulable => Err(backoff::no_capacity("OpenShell placement returned")),
             Presence::Asleep => Err(self.start_waits.asleep(project)),
             Presence::Starting(_) if self.start_waits.falls_asleep(project, now) => {
@@ -667,6 +669,7 @@ impl Owner {
         let launched = if uncertain {
             let lookup = self.placement.sandbox(&authority, &record.name).await?;
             match presence::classify(None, Ok(lookup.clone())) {
+                Presence::Quota => return Err(capacity::disk_wait()),
                 Presence::Missing(_) => None,
                 Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
                 Presence::Deleting | Presence::Failed(_) => {

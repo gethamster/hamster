@@ -7,6 +7,7 @@
 pub(super) mod verdict;
 
 use crate::cards::{CardKind, CardLink, Descriptor, SurfaceMode};
+use crate::chat::status::Status;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use studio_core::PRODUCT_NAME;
@@ -241,7 +242,7 @@ pub(crate) fn source_saved_blocks(saved_repos: &[String], settings_url: &str) ->
     };
     let mut blocks = vec![json!({
         "type": "section",
-        "text": {"type": "mrkdwn", "text": summary},
+        "text": {"type": "mrkdwn", "text": Status::Done.label(&summary)},
     })];
     let link = CardLink {
         url: settings_url.trim().to_owned(),
@@ -264,7 +265,8 @@ pub(crate) fn source_saved_blocks(saved_repos: &[String], settings_url: &str) ->
 /// Renders safe Slack Block Kit error blocks when an inline repository save fails or is refused.
 pub(crate) fn source_error_blocks(message: &str, settings_url: &str) -> Vec<Value> {
     let text = format!(
-        "Could not save project repositories. {}",
+        "{} Could not save project repositories. {}",
+        Status::Attention.icon(),
         super::thread_list::mrkdwn_escape_text(message.trim())
     );
     let mut blocks = vec![json!({
@@ -386,6 +388,23 @@ fn mrkdwn_row_title(title: &str, url: Option<&str>) -> String {
         }
     }
     label
+}
+
+/// Compact lookup cards can also have descriptive labels with no lifecycle state.
+fn lifecycle_label(state: &str, label: &str) -> String {
+    let status = match state.to_ascii_lowercase().as_str() {
+        "working" | "active" | "building" | "in progress" | "merging" | "running" | "retrying"
+        | "fixing" => Status::InProgress,
+        "queued" => Status::Queued,
+        "awaiting review" | "in review" | "proposed" | "waiting" | "needs you" | "paused"
+        | "change ready" | "changes requested" => Status::Waiting,
+        "approved" | "accepted" | "approved & merged" | "merged" | "done" | "completed"
+        | "answered" => Status::Done,
+        "stopped" | "closed" | "rejected" | "withdrawn" | "retired" | "cancelled" => Status::Ended,
+        "failed" | "blocked" | "held" => Status::Attention,
+        _ => return label.to_owned(),
+    };
+    status.label(label)
 }
 
 fn badge_label(raw: &str) -> String {
@@ -760,7 +779,11 @@ pub fn decision_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> O
         .map(|s| mrkdwn_inline(s, 48))
         .unwrap_or_else(|| badge_label(standing));
 
-    let mut body = format!("*{}* · {}", mrkdwn_inline(title, 140), status_label);
+    let mut body = format!(
+        "*{}* · {}",
+        mrkdwn_inline(title, 140),
+        lifecycle_label(&status_label, &status_label)
+    );
 
     let mut meta_parts: Vec<String> = Vec::new();
     if let Some(project) = data.and_then(|d| non_empty_str(&d["projectName"])) {
@@ -860,8 +883,11 @@ pub(crate) fn decision_settled_blocks(
 ) -> Vec<Value> {
     let heading = mrkdwn_inline(title, 140);
     let body = format!(
-        "*{heading}* · *{}* by <@{actor_user_id}>",
-        mrkdwn_inline(outcome_label, 48)
+        "*{heading}* · {} by <@{actor_user_id}>",
+        lifecycle_label(
+            outcome_label,
+            &format!("*{}*", mrkdwn_inline(outcome_label, 48))
+        )
     );
     let mut blocks = vec![json!({
         "type": "section",
@@ -920,7 +946,11 @@ pub fn thread_card_blocks(card: &Value) -> Option<Vec<Value>> {
         .and_then(|d| non_empty_str(&d["phase"]))
         .filter(|p| !p.eq_ignore_ascii_case(state) && !p.eq_ignore_ascii_case(&status_label));
 
-    let mut body = format!("*{}* · {}", mrkdwn_inline(title, 140), status_label);
+    let mut body = format!(
+        "*{}* · {}",
+        mrkdwn_inline(title, 140),
+        lifecycle_label(&status_label, &status_label)
+    );
     if let Some(stage) = phase {
         body.push_str(&format!(" · {}", mrkdwn_inline(stage, 48)));
     }
@@ -992,7 +1022,11 @@ pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Opt
                 .unwrap_or_else(|| "Awaiting review".to_owned())
         });
 
-    let mut body = format!("*{}* · {}", mrkdwn_inline(title, 140), status_label);
+    let mut body = format!(
+        "*{}* · {}",
+        mrkdwn_inline(title, 140),
+        lifecycle_label(&status_label, &status_label)
+    );
 
     let mut meta: Vec<String> = Vec::new();
     if let Some(branch) =
@@ -1713,8 +1747,11 @@ pub(crate) fn change_settled_blocks(
 ) -> Vec<Value> {
     let heading = mrkdwn_inline(title, 140);
     let body = format!(
-        "*{heading}* · *{}* by <@{actor_user_id}>",
-        mrkdwn_inline(outcome_label, 48)
+        "*{heading}* · {} by <@{actor_user_id}>",
+        lifecycle_label(
+            outcome_label,
+            &format!("*{}*", mrkdwn_inline(outcome_label, 48))
+        )
     );
     let mut blocks = vec![json!({
         "type": "section",
@@ -1806,7 +1843,10 @@ pub(crate) fn message_acked_blocks(
     link_url: Option<&str>,
 ) -> Vec<Value> {
     let heading = mrkdwn_inline(title, 140);
-    let body = format!("*{heading}* · *Seen* by <@{actor_user_id}>");
+    let body = format!(
+        "*{heading}* · {} *Seen* by <@{actor_user_id}>",
+        Status::Done.icon()
+    );
     let mut blocks = vec![json!({
         "type": "section",
         "text": {"type": "mrkdwn", "text": super::slack::api::bounded_section(&body)},

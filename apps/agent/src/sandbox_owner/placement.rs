@@ -66,6 +66,8 @@ pub struct Sandbox {
 /// A provider-reported cause that decides whether a sandbox can still serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
+    /// The controller could not allocate storage within the workspace quota.
+    Quota,
     /// It did not start before the provider's own deadline, for example because no node
     /// had room. The provider stopped it; its disk is untouched and it can start again.
     StartTimedOut,

@@ -607,19 +607,24 @@ impl Controls {
             return;
         }
         let (id, label, style) = match self.action {
-            LifecycleAction::Stop => (STOP, "Stop", Some(ButtonStyle::Danger)),
+            LifecycleAction::Stop => (STOP, "Stop delivery", None),
             LifecycleAction::Retry => (RETRY, "Retry", Some(ButtonStyle::Primary)),
             LifecycleAction::Submit => (SUBMIT, "Submit for review", Some(ButtonStyle::Primary)),
             LifecycleAction::Close => (CLOSE, "Close thread", None),
             LifecycleAction::Reopen => (REOPEN, "Reopen thread", None),
         };
-        let mut actions = vec![ActionsChild::Button(ButtonElement {
-            id: id.into(),
-            label: label.into(),
-            value: Some(self.state.token.to_string()),
-            style,
-            visible_to: None,
-        })];
+        let token = self.state.token.to_string();
+        let mut actions = vec![if self.action == LifecycleAction::Stop {
+            slack::stop_menu(id, label, &token)
+        } else {
+            ActionsChild::Button(ButtonElement {
+                id: id.into(),
+                label: label.into(),
+                value: Some(token),
+                style,
+                visible_to: None,
+            })
+        }];
         // For Retry on blocked/failed, place View thread right beside Retry in one compact row.
         if self.action == LifecycleAction::Retry
             && matches!(
@@ -744,12 +749,21 @@ pub(in crate::chat) fn click(click: &SlackBlockActionsPayload, action: &str) -> 
         REOPEN => Some(LifecycleAction::Reopen),
         _ => None,
     } {
+        let pressed = click.actions.first()?;
+        let token = if lifecycle == LifecycleAction::Stop {
+            pressed
+                .selected_option_value
+                .as_ref()
+                .or(pressed.value.as_ref())
+        } else {
+            pressed.value.as_ref()
+        }?;
         let interaction = LifecycleInteraction {
             user: click.user_id.clone(),
             channel: click.channel_id.clone()?,
             ts: click.message_ts.clone()?,
             thread_ts: click.thread_ts.clone(),
-            token: click.actions.first()?.value.as_deref()?.parse().ok()?,
+            token: token.parse().ok()?,
             action: lifecycle,
             operation: Uuid::new_v4(),
         };
@@ -1651,7 +1665,7 @@ mod tests {
             managed: true,
         };
         let cases = [
-            (STOP, LifecycleAction::Stop, "started", "Stop"),
+            (STOP, LifecycleAction::Stop, "started", "Stop delivery"),
             (RETRY, LifecycleAction::Retry, "blocked", "Retry"),
             (
                 SUBMIT,
@@ -1672,6 +1686,11 @@ mod tests {
                 "message": {"ts": "3.000100"},
                 "actions": [{"action_id": action_id, "action_ts": "4.1", "type": "button", "value": token}]
             });
+            let mut click = click;
+            if expected_action == LifecycleAction::Stop {
+                click["actions"][0] = json!({"action_id":action_id, "action_ts":"4.1",
+                    "type":"static_select", "selected_option":{"value":token}});
+            }
             let (_, event) = parse(click).expect("lifecycle click must parse");
             if expected_action == LifecycleAction::Close {
                 // Close opens a form that asks for the reason.
@@ -1734,6 +1753,16 @@ mod tests {
             );
             let serialized = serde_json::to_string(&blocks).unwrap();
             assert!(serialized.contains(expected_label), "{serialized}");
+            if expected_action == LifecycleAction::Stop {
+                let menu = &blocks[1]["elements"][0];
+                assert_eq!(menu["type"], "static_select");
+                assert_eq!(menu["placeholder"]["text"], "More actions");
+                assert_eq!(
+                    menu["options"][0]["value"],
+                    controls.state.token.to_string()
+                );
+                assert!(menu.get("style").is_none());
+            }
             if expected_action == LifecycleAction::Retry {
                 assert_eq!(blocks[1]["type"], "actions");
                 let elements = blocks[1]["elements"].as_array().unwrap();

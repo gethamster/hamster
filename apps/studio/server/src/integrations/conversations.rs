@@ -46,6 +46,8 @@ mod speaker;
 pub(crate) mod summary;
 #[cfg(test)]
 mod summary_smoke;
+#[cfg(test)]
+mod sync_order_smoke;
 pub mod transcripts;
 pub(crate) mod turns;
 #[cfg(test)]
