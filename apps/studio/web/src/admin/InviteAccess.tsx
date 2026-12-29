@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { request } from '@/api';
 import { userMessage } from '@/api-errors.mjs';
 import { SettingsActions, SettingsSection, settingsFormClass } from '@/components/SettingsSection';
@@ -19,7 +19,7 @@ export type InvitationAccess = {
 export type InviteTerms = { projects: string[]; role: string; note: string };
 
 /** A project an invitation can name. */
-export type InviteProject = { id: string; name: string };
+export type InviteProject = { id: string; name: string; archived?: boolean };
 
 export const INVITE_ROLES = [
   { value: 'Contributor', label: 'Contributor', description: 'Works in the project: threads, knowledge and changes' },
@@ -54,8 +54,8 @@ export function accessSummary(access: InvitationAccess | null | undefined): stri
 
 /** The role, projects and note of an invitation. With `project`, the invitation is for that project only and the
  * project list is not shown. Admin is offered only for the workspace: an Admin has every project. */
-export function InviteAccessFields({ value, onChange, projects, project, disabled }: {
-  value: InviteTerms; onChange: (value: InviteTerms) => void; projects: InviteProject[]; project?: InviteProject; disabled?: boolean;
+export function InviteAccessFields({ value, onChange, projects, project, projectsReason, disabled }: {
+  value: InviteTerms; onChange: (value: InviteTerms) => void; projects: InviteProject[]; project?: InviteProject; projectsReason?: ReactNode; disabled?: boolean;
 }) {
   const noteId = useId();
   const roles = project || value.projects.length ? INVITE_ROLES.filter(role => role.value !== 'Admin') : INVITE_ROLES;
@@ -76,10 +76,11 @@ export function InviteAccessFields({ value, onChange, projects, project, disable
       <div className="grid items-center gap-2 sm:grid-cols-2">
         {projects.map(item => <label key={item.id} className="flex min-w-0 items-start gap-2">
           <Checkbox className="mt-0.5" checked={value.projects.includes(item.id)} onCheckedChange={checked => toggle(item.id, checked === true)}
-            disabled={disabled || value.role === 'Admin'} aria-label={`Invite to ${item.name}`} />
-          <span className="min-w-0 wrap-anywhere">{item.name}</span>
+            disabled={disabled || value.role === 'Admin'} aria-label={`Invite to ${item.name}${item.archived ? ', archived' : ''}`} />
+          <span className="min-w-0 wrap-anywhere">{item.name}{item.archived && ' · Archived'}</span>
         </label>)}
       </div>
+      {projectsReason}
     </fieldset>}
     <div className="grid min-w-0 gap-2 px-(--card-inset) py-3 text-sm">
       <label htmlFor={noteId}>Note (optional)</label>
@@ -91,7 +92,8 @@ export function InviteAccessFields({ value, onChange, projects, project, disable
   </>;
 }
 
-/** Change a pending invitation's projects, role and note before the person accepts. */
+/** Change a pending invitation's projects, role and note before the person accepts. A project archived since the
+ * invitation was sent stays listed, because the server refuses to save the invitation until it is taken off. */
 export function InvitationAccessEditor({ label, access, note, projects, busy, onSave, onCancel }: {
   label: string; access: InvitationAccess | null | undefined; note?: string | null; projects: InviteProject[]; busy: boolean;
   onSave: (terms: InviteTerms) => void; onCancel: () => void;
@@ -101,10 +103,15 @@ export function InvitationAccessEditor({ label, access, note, projects, busy, on
     role: access?.role ?? 'Contributor',
     note: note ?? '',
   });
+  const reasonId = useId();
+  const named = access?.scope === 'projects' ? access.projects.map(project => project.projectId) : [];
+  const listed = projects.filter(project => !project.archived || named.includes(project.id));
+  const blocked = listed.some(project => project.archived && terms.projects.includes(project.id));
   return <section aria-label={label} className="grid gap-2">
-    <InviteAccessFields value={terms} onChange={setTerms} projects={projects} disabled={busy} />
+    <InviteAccessFields value={terms} onChange={setTerms} projects={listed} disabled={busy}
+      projectsReason={blocked && <p id={reasonId} className="m-0 text-muted-foreground">Remove archived projects from this invitation or restore them in Projects.</p>} />
     <div className="flex flex-wrap gap-2 px-(--card-inset)">
-      <Button size="sm" disabled={busy} onClick={() => onSave(terms)}>Save access</Button>
+      <Button size="sm" disabled={busy || blocked} aria-describedby={blocked ? reasonId : undefined} onClick={() => onSave(terms)}>Save access</Button>
       <Button size="sm" variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>
     </div>
   </section>;
