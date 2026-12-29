@@ -184,6 +184,7 @@ function makeActiveThread() {
       { id: EVIDENCE_ID, kind: 'html', mediaType: 'text/html', caption: 'evidence.html — verification report', by: 'Jordan Lee', byId: 'u-jordan', at: t(22) },
       { id: REVIEW_SHOT_ID, kind: 'image', mediaType: 'image/svg+xml', caption: 'Dark theme contrast check', by: 'Max Tuzzolino', byId: 'u-max', at: t(25), width: 1440, height: 900 },
     ],
+    holds: [{ hold_id: 'hold-1', state: 'in_force', holds: 'the release', expires_at: null, holder: { name: 'Max Tuzzolino' } }],
     teamWork: {
       state: 'completed',
       progress: 'Ready for review',
@@ -237,6 +238,7 @@ function makeHeavySettledThread() {
   }));
   return {
     ...base,
+    holds: [],
     version: 10,
     title: 'Multi-change virtualized thread timeline & media strip',
     executionBrief: 'Eliminate scroll jank on long-running threads by keeping Overview compact and promoting only the latest verified visuals.',
@@ -806,6 +808,8 @@ try {
 
   // Non-change Remaining row (question) still jumps to Full timeline cleanly.
   const questionRow = overview.locator('button[data-overview-milestone="question"][data-overview-group="remaining"]').first();
+  await questionRow.getByText('Answer', { exact: true }).waitFor();
+  await overview.locator('[data-overview-milestone-key="hold:hold-1"]').getByText('View', { exact: true }).waitFor();
   await questionRow.click();
   await page.locator('[data-timeline-bar]').waitFor();
   assert.equal(await page.locator('[data-thread-view-tab="timeline"]').getAttribute('aria-selected'), 'true');
