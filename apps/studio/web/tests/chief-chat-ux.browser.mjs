@@ -19,6 +19,7 @@ let deliveryId = '';
 let streamRes = null;
 let pendingInputs = [];
 let endedQuestions = [];
+let savedEvents = [];
 let access = 'owner';
 let failNextInput = false;
 let refuseNextInput = null;
@@ -54,7 +55,7 @@ const server = await (built ? preview : createServer)({
           return json(res, { id: 'conv-1', orgId: 'org', projectId: 'project', scope: 'personal', title: 'New conversation', agentSessionId: null });
         }
         if (path === '/api/v1/conversations/conv-1' && req.method === 'GET') {
-          return json(res, { id: 'conv-1', orgId: 'org', projectId: 'project', scope: 'personal', access, postsToSlackThread: access !== 'owner', title: 'test', agentSessionId: 'wrun_chief_1', events: [], pendingMessages: [] });
+          return json(res, { id: 'conv-1', orgId: 'org', projectId: 'project', scope: 'personal', access, postsToSlackThread: access !== 'owner', title: 'test', agentSessionId: 'wrun_chief_1', events: savedEvents, pendingMessages: [] });
         }
         if (path === '/api/v1/conversations/conv-1/messages' && req.method === 'POST') {
           let body = ''; for await (const chunk of req) body += chunk;
@@ -498,6 +499,23 @@ try {
     if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await asked.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-ended-${question.id}.png` });
     await asked.close();
   }
+
+  // The Threads card marks each thread as the Threads page does: a dot for one that waits on a person, is done, stuck or closed.
+  pendingInputs = [];
+  endedQuestions = [];
+  const states = { 'Needs you': 'waiting', 'Waiting on Bo': 'waiting', 'In progress': null, Done: 'done', Failed: 'attention', Closed: 'ended' };
+  const card = { kind: 'threads', title: 'Threads', summary: '6 threads in this project.', data: { total: 6, truncated: false, items: Object.keys(states).map((state, id) => ({ id: `${id}`, title: `Thread ${id}`, state })) } };
+  savedEvents = [
+    ['session.started', { runtime: { name: 'system-agent' } }], ['turn.started', {}], ['message.received', { message: 'Show my threads' }], ['action.result', { stepIndex: 0, result: { toolName: 'context', output: { card } } }],
+    ['message.completed', { stepIndex: 0, message: 'Here they are.' }], ['turn.completed', {}],
+  ].map(([type, data]) => ({ type, meta: { id: `threads-${type}`, at: now }, data: { sequence: 1, turnId: 'turn_1', ...data } }));
+  const listed = await browser.newPage();
+  listed.on('pageerror', error => errors.push(error.message));
+  await listed.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-1`);
+  const pills = listed.locator('[data-chief-inline-card="threads"] .status-pill');
+  await pills.first().waitFor({ timeout: 5000 });
+  assert.deepEqual(Object.fromEntries(await pills.evaluateAll(all => all.map(pill => [pill.textContent, pill.dataset.tone ?? null]))), states);
+  await listed.close();
 
   assert.deepEqual(errors, []);
   console.log('PASS Chief working indicator persists across unnamed session.started/turn.started, pauses on input.requested, and unifies single freeform answers into the bottom composer');

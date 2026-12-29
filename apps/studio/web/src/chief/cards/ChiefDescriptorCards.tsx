@@ -11,9 +11,11 @@ import {
 } from "lucide-react";
 import { DecisionBuildActions } from "../../components/DecisionBuildActions";
 import { SettingsText } from "../../components/SettingsText";
+import { StatusPill, type StatusTone } from "../../components/StatusPill";
 import type { BuildRequest, BuildChoices, DocumentView } from "../../knowledge-types";
 import { ApiError, operationId, post, request } from "../../api";
 import { userMessage } from "../../api-errors.mjs";
+import { statusTone } from "../../thread-list-presentation.mjs";
 import { Button } from "../../components/ui/button";
 import {
   isSafeCardUrl,
@@ -62,43 +64,17 @@ function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-function toneClasses(tone?: string): string {
-  switch ((tone ?? "").toLowerCase()) {
-    case "attention":
-    case "proposed":
-    case "pending":
-    case "waiting":
-      return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
-    case "success":
-    case "accepted":
-    case "approved":
-    case "done":
-    case "completed":
-    case "published":
-    case "sent":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-    case "danger":
-    case "rejected":
-    case "failed":
-      return "border-destructive/30 bg-destructive/10 text-destructive";
-    case "info":
-    case "active":
-    case "running":
-    case "in_progress":
-      return "border-primary/30 bg-primary/10 text-primary";
-    default:
-      return "border-border bg-muted text-muted-foreground";
-  }
+const STANDING_TONES: Record<string, StatusTone> = { proposed: "waiting", accepted: "done", rejected: "ended", superseded: "ended", historical: "ended" };
+const CARD_TONES: Record<string, StatusTone> = { attention: "waiting", success: "done", danger: "attention" };
+
+/** The dot a card's status gets: a decision's as Knowledge shows it, a thread's as the Threads page does, any other by the tone the server gave. */
+function pillTone(label: string, tone = ""): StatusTone | undefined {
+  const word = label.toLowerCase();
+  return STANDING_TONES[word] ?? CARD_TONES[tone] ?? statusTone(word.startsWith("waiting on ") ? "waiting" : word.replaceAll(" ", "_"));
 }
 
 function StatusBadge({ label, tone }: { label: string; tone?: string }) {
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-medium leading-4 ${toneClasses(tone ?? label)}`}
-    >
-      {label}
-    </span>
-  );
+  return <StatusPill tone={pillTone(label, tone)}>{label}</StatusPill>;
 }
 
 function ActionLink({ link, secondary = false }: { link: InlineCardLink; secondary?: boolean }) {
