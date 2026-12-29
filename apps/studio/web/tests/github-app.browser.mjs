@@ -193,7 +193,7 @@ async function run(theme) {
       const personal = page.getByRole('region', { name: 'GitHub account', exact: true });
       await assertApprovals(personal);
       assert.equal(await personal.getByRole('button', { name: account ? 'Reconnect' : 'Connect', exact: true }).count(), 1, 'An installation attempt does not replace a personal identity action');
-      assert.equal(await personal.getByRole('alert').count(), account ? 2 : 0);
+      assert.equal(await personal.getByRole('alert').count(), account ? 1 : 0, 'One reconnect fixes both, so one sentence asks for it');
     }
     const source = page.getByRole('region', { name: 'Project repositories', exact: true });
     // The Connect GitHub row, whose one action sits in its header.
