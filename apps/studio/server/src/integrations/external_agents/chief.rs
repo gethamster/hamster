@@ -725,15 +725,32 @@ pub(super) fn failed_error(failed: &TurnFailure) -> Value {
     json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
-/// The `error` of a failed ask that another model helps: a rate limit's model named as Settings
-/// names it, and in `failure` the absolute link (`settings`, `{"label","url"}`) to the model
-/// choice its sentence names, so an agent can give it to the person and Slack can draw it.
-async fn model_choice_error(
+/// Whether the failed ask's sentence depends on who reads it or on the installation's
+/// connections, so [`model_error`] must complete it.
+fn needs_settings(failed: &TurnFailure) -> bool {
+    failed.refused_key.is_some()
+        || crate::provider_models::rate_limit_hint::link_text(failed).is_some()
+}
+
+/// The `error` of a failed ask that a change in Settings helps. A rate limit's model is named as
+/// Settings names it, and `failure` has the absolute link (`settings`, `{"label","url"}`) to the
+/// model choice its sentence names, so an agent can give it to the person and Slack can draw it.
+/// A key the model server refused is named by its connection.
+async fn model_error(
     state: &AppState,
     actor: Uuid,
     conversation: Uuid,
     mut failed: TurnFailure,
 ) -> Value {
+    if failed.refused_key.is_some() {
+        // A failed check reads as a member: an admin can always help.
+        let admin = crate::auth::identity::installation_administrator(&state.pool, actor)
+            .await
+            .unwrap_or(false);
+        let reader = crate::provider_models::refused_key::Reader { id: actor, admin };
+        crate::provider_models::refused_key::name(state, Some(reader), conversation, &mut failed)
+            .await;
+    }
     crate::provider_models::rate_limit_hint::name_model(&mut failed).await;
     let link = crate::provider_models::rate_limit_hint::settings_link(
         state,
@@ -1561,10 +1578,8 @@ async fn invocation_with(
         }
         ("failed", error) => {
             let error = match TurnFailure::latest(events) {
-                Some(failed)
-                    if crate::provider_models::rate_limit_hint::link_text(&failed).is_some() =>
-                {
-                    Some(model_choice_error(state, grant.actor_id, id, failed).await)
+                Some(failed) if needs_settings(&failed) => {
+                    Some(model_error(state, grant.actor_id, id, failed).await)
                 }
                 _ => error,
             };

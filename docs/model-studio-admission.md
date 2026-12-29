@@ -581,6 +581,20 @@ administrator can change the model: the sentence then says "ask an administrator
 link (`askAdministrator` in the hint). `apps/studio/web/src/turn-failures.json` holds both
 wordings. The agent's own sentence names no page, because it does not know Studio's address.
 
+A model server that refuses the key of a call fails the turn as `model_configuration_invalid` or
+`model_call_rejected`, by the shape of its answer. Studio reads a 401 as a refused key, and a 403
+only when the answer names the key; any other 403 keeps the text of its code. The agent's events
+do not name the connection. Without the hosted broker a sandbox holds one key for each provider,
+so Studio finds the connection when it shows the failure, never when a message is sent. The text
+then names the connection and the Settings page: "Replace the key in …" for a person who can, "An
+admin can replace the key in …" for anyone else and in a thread's status line, which every member
+reads. A member's own connection is named only to that member. A key of the installation itself is
+on no Settings page and keeps the text of its code. The web app sends `&refused=<provider>&at=<time>`
+to the hint and gets `refusedKey` (`{"reason","next"}`); a Discovery ask, its Slack reply and the
+status line ask on the server (`provider_models/refused_key.rs`). `refusedKey` in
+`turn-failures.json` holds the wordings. With the broker, its own reasons
+(`team_model_key_invalid`, `personal_model_key_invalid`) apply.
+
 | Code | State that produces it | Who can act |
 |---|---|---|
 | `model_provider_rate_limited` | An earlier Agent still sent this after a provider rate limit | Nobody: a later message works, or the person chooses another model |
