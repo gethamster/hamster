@@ -43,9 +43,11 @@ export function useFollowLatest(
     else stick(element);
   }, [scrollRef, stick]);
 
-  /** Release bottom-pinning before a programmatic jump so ResizeObserver does not snap back to the bottom. */
+  /** Release bottom-pinning before a programmatic jump so ResizeObserver does not snap back to the bottom,
+   * nor put the reader back where a pane that was just shown last stood. */
   const unpin = useCallback(() => {
     pinned.current = false;
+    hidden.current = false;
     const element = scrollRef.current;
     if (element) {
       lastTop.current = element.scrollTop;

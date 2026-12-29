@@ -1,7 +1,7 @@
 // The thread page reads like a chat: a long conversation opens at its latest, a reader who scrolls
 // up gets a "Jump to latest" button, activity arriving while they read further up does not move
 // them (the button says "New activity"), and activity arriving while they are at the bottom keeps
-// them there. Its scroller reaches the pane's edge, so the scrollbar runs along it, while the
+// them there. Answer on the Overview shows the message it is about. Its scroller reaches the pane's edge, so the scrollbar runs along it, while the
 // content keeps the composer's column. Light, dark and phone-width screenshots with `--evidence-dir=<dir>`.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
@@ -105,6 +105,36 @@ try {
   const composer = await chat.locator('.chat-composer').first().boundingBox();
   assert.ok(button.y + button.height <= composer.y, `The jump button sits above the composer: ${JSON.stringify({ button, composer })}`);
   await capture('phone-jump-to-latest');
+
+  // Answer on the Overview lands on the message that waits.
+  const asked = 'Can someone confirm the retry limit before this ships?';
+  const desktop = { width: 1440, height: 1000 };
+  const phone = { width: 390, height: 844 };
+  for (const [viewport, count, waiting] of [
+    [desktop, 40, 12], [phone, 40, 12],
+  ]) {
+    const { messages, ...rest } = thread(count);
+    fixture.set({ ...rest, messages: [], conversation: messages.map((item, index) => ({
+      kind: 'comment', entryId: item.id, at: item.at, by: { memberId: item.authorId, name: item.author },
+      body: index + 1 === waiting ? asked : item.text,
+      ...(index + 1 === waiting ? { help: { state: 'waiting' } } : {}),
+    })) });
+    await page.setViewportSize(viewport);
+    await page.goto('about:blank');
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await chat.locator(`[data-overview-milestone-key="help:message-${waiting}"]`).filter({ hasText: 'Answer' }).last().click();
+    await page.waitForFunction(element => element.clientHeight, await scroller.elementHandle());
+    // Past the scroll and the row measurements that follow it.
+    await page.waitForTimeout(1200);
+    const landed = await scroller.evaluate((pane, id) => {
+      const bubble = document.getElementById(id)?.getBoundingClientRect();
+      const box = pane.getBoundingClientRect();
+      return { bubble: bubble ? [Math.round(bubble.top), Math.round(bubble.bottom)] : null, pane: [Math.round(box.top), Math.round(box.bottom)] };
+    }, `entry:message-${waiting}`);
+    assert.ok(landed.bubble && landed.bubble[0] >= landed.pane[0] && landed.bubble[1] <= landed.pane[1],
+      `Answer shows message ${waiting} of ${count} at ${viewport.width}px: ${JSON.stringify(landed)}`);
+    await capture(`answer-${waiting}-of-${count}-${viewport.width}`);
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();
