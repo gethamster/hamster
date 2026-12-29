@@ -7653,6 +7653,10 @@ pub(super) async fn remember_deliveries(
         {
             tracing::warn!(%error, "origin conversation feed not started yet");
         }
+        // The answer still posts when the card cannot.
+        if let Err(error) = super::notice::show_wait(state, delivery).await {
+            tracing::warn!(%error, %delivery, "waiting delivery's card not shown");
+        }
     }
     Ok(())
 }
@@ -13148,6 +13152,8 @@ pub(in crate::chat) mod tests {
     }
 }
 
+#[cfg(test)]
+mod delivery_card_tests;
 #[cfg(test)]
 mod followup_tests;
 #[cfg(test)]

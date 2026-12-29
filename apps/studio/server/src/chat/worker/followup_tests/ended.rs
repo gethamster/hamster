@@ -540,14 +540,19 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             asked.press("press").await?;
             asked.done("press").await?;
             assert_eq!(
-                asked.posts("This question ended, so your answer was not sent. Send it as a message in this thread to carry on."),
+                asked.posts("Your answer was not sent. Answer in Hamster, or send it as a message in this thread."),
                 1,
                 "{}",
                 asked.said()
             );
             let (state, note) = asked.card().await?;
             assert_eq!(state, "closed");
-            assert!(note.unwrap().contains("can no longer be answered here"));
+            assert_eq!(
+                note.as_deref(),
+                Some(
+                    "Slack stopped following this question. Answer it in Hamster, or send your answer as a message in this thread."
+                )
+            );
             assert_eq!(asked.marked().await?, None, "no answer is recorded");
             assert_eq!(asked.harness.messages.lock().unwrap().len(), before);
             // The step the person was told works.
