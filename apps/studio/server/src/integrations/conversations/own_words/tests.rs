@@ -185,6 +185,42 @@ fn an_event_loses_what_was_put_around_the_words_everywhere() {
     }
 }
 
+/// The parts that show the agent a picture, as `media::agent_parts` writes them.
+fn picture(caption: &str) -> [Value; 2] {
+    let line = format!(
+        "[media 0d9c: image on the thread timeline, captioned {caption:?}; its preview follows]"
+    );
+    [
+        json!({"type":"text","text":line}),
+        json!({"type":"file","mediaType":"image/jpeg","filename":"0d9c.preview.jpg","data":""}),
+    ]
+}
+
+#[test]
+fn a_message_from_slack_names_no_picture_taken_from_around_it() {
+    let files = format!(
+        "{}\n[file: 0d9c.preview.jpg (image/jpeg)]",
+        picture(EARLIER)[0]["text"].as_str().unwrap()
+    );
+    for text in wordings("What happened here?") {
+        for known in [true, false] {
+            let row = sent(&text, Some(channel("channel")), "external_agent");
+            let shown = Shown::of(if known { vec![row] } else { vec![] });
+            let message = shown.message(&format!("{text}\n{files}"));
+            assert!(message.ends_with("What happened here?"), "{message}");
+            assert!(!message.contains(EARLIER), "{message}");
+            assert!(!message.contains("0d9c"), "{message}");
+        }
+    }
+    // A picture sent with a typed message is still named.
+    let shown = Shown::of(vec![
+        sent(&asked("Hi"), Some(channel("channel")), "external_agent"),
+        sent("See this", None, "human"),
+    ]);
+    let typed = format!("See this\n{files}");
+    assert_eq!(shown.message(&typed), typed);
+}
+
 #[test]
 fn messages_taken_together_each_show_as_sent() {
     let (one, typed) = (asked("One?"), "Two, typed in Hamster");
@@ -240,13 +276,19 @@ impl Place {
         kind: &'static str,
         chat: Option<&Value>,
     ) -> anyhow::Result<()> {
+        // Chief also gets a picture from an earlier message with each ask from Slack.
+        let files = if kind == "external_agent" {
+            picture(EARLIER).to_vec()
+        } else {
+            Vec::new()
+        };
         send_scoped(
             &self.state,
             self.asker.user_id,
             self.chief,
             operation,
             text,
-            &[],
+            &files,
             &[],
             None,
             MessageOrigin::Ordinary(kind),
@@ -259,7 +301,11 @@ impl Place {
             json!({"type":"message.completed","data":{"message":"Done."}}),
         );
         let given = self.harness.messages.lock().unwrap().last().cloned();
-        assert_eq!(given.unwrap()["message"], text, "the model gets it all");
+        assert_eq!(
+            given.unwrap()["message"],
+            message_body(text, &files),
+            "the model gets it all"
+        );
         Ok(())
     }
 

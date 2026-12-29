@@ -126,7 +126,10 @@ impl Shown {
         }
         self.whole(text)
             .or_else(|| self.joined(text))
-            .unwrap_or_else(|| cut(text).map_or_else(|| NOTE.to_owned(), stored))
+            .unwrap_or_else(|| {
+                let words: Vec<&str> = text.lines().filter(|line| !names_file(line)).collect();
+                cut(&words.join("\n")).map_or_else(|| NOTE.to_owned(), stored)
+            })
     }
 
     /// `event` with the message it carries as it is shown.
@@ -178,9 +181,7 @@ impl Shown {
                 files = row.shown.is_none();
                 slack |= !files;
                 rest = &rest[row.stored.trim().len()..];
-            } else if (line.starts_with("[file: ") || line.starts_with("[image: "))
-                && line.ends_with(']')
-            {
+            } else if names_file(line) {
                 if files {
                     parts.push(line);
                 }
@@ -245,6 +246,15 @@ impl Sent {
             }
         })
     }
+}
+
+/// Whether `line` names a file sent with a message: a picture or video of the project
+/// (`media::agent_parts`), or any file as the agent's events name it.
+fn names_file(line: &str) -> bool {
+    line.ends_with(']')
+        && ["[media ", "[file: ", "[image: "]
+            .iter()
+            .any(|lead| line.starts_with(lead))
 }
 
 /// Whether `text` begins with the whole message `sent`.
