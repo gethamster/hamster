@@ -2,7 +2,7 @@ import { cn } from "cn";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
 import { TableTitleText } from "./components/ui/table";
 import { displayTitle } from "./display-title.mjs";
-import { relativeTime } from "./chief-search.mjs";
+import { relativeTime } from "./reader-dates.mjs";
 import { knowledgeTypeLabel, listedDocuments, plainExcerpt, standingLabel } from "./knowledge.mjs";
 import { knowledgeIcon } from "./knowledge-icon";
 import type { Summary } from "./knowledge-types";

@@ -62,7 +62,7 @@ function makeConversations() {
       title: 'Telemetry latency investigation',
       startedBy: 'studio',
       client: null,
-      createdAt: now,
+      createdAt: new Date(Date.now() - 130 * 60_000).toISOString(),
       firstAsk: 'Why did p95 latency spike?',
       produced: [],
       waiting: 0,
@@ -309,6 +309,7 @@ async function runScenario({ label, colorScheme, viewport, capturePrefix }) {
   await page.waitForSelector('text=Here is the 4-step self-hosted checklist.', { timeout: 5000 });
   await page.getByRole('button', { name: 'Search' }).click();
   await page.waitForSelector('#global-search-list', { timeout: 5000 });
+  await page.locator('#global-search-list').getByText('2h ago', { exact: true }).first().waitFor({ timeout: 5000 });
   assert.equal(listFetchCount, fetchesBeforeNav, `${label}: navigating back and opening Search within 30s staleTime should use cached list`);
   await page.keyboard.press('Escape');
 
