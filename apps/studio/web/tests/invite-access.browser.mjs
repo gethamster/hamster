@@ -106,6 +106,11 @@ try {
       await page.setViewportSize({ width, height: 1000 });
       const cut = await form.locator('label').filter({ hasText: 'Customer onboarding' }).locator('span').last().evaluate(name => name.scrollWidth - name.clientWidth);
       assert.ok(cut <= 1, `A project's whole name shows at ${width}px`);
+      const offsets = await form.locator('label').filter({ has: page.locator('[data-slot="checkbox"]') }).evaluateAll(labels => labels.map(label => {
+        const line = parseFloat(getComputedStyle(label).lineHeight), box = label.querySelector('[data-slot="checkbox"]').getBoundingClientRect(), name = label.lastElementChild.getBoundingClientRect();
+        return box.y + box.height / 2 - (name.y + line / 2);
+      }));
+      assert.ok(offsets.length === 4 && offsets.every(offset => Math.abs(offset) < 1), `Each checkbox sits on its name's first line at ${width}px, got ${offsets}`);
     }
     await page.setViewportSize({ width: 1280, height: 1000 });
 
