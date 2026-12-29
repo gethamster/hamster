@@ -102,8 +102,12 @@ pub(crate) fn from_slack(chat: Option<&Value>) -> bool {
 }
 
 /// What Studio may learn from a person's message that was sent on: their own words. `None` when
-/// they cannot be told apart for certain.
-pub(crate) fn evidence(text: &str, chat: Option<&Value>) -> Option<String> {
+/// they cannot be told apart for certain, and for a message that Try again sent once more, whose
+/// words were taken when it was first sent.
+pub(crate) fn evidence(text: &str, chat: Option<&Value>, operation: &str) -> Option<String> {
+    if operation.starts_with(RETRY) {
+        return None;
+    }
     let Some(chat) = chat.filter(|chat| from_slack(Some(chat))) else {
         return Some(text.to_owned());
     };
@@ -114,8 +118,10 @@ pub(crate) fn evidence(text: &str, chat: Option<&Value>) -> Option<String> {
 }
 
 /// [`evidence`] of a private message kept before only its words were. Empty when there is none.
-pub(crate) fn kept_evidence(text: String) -> String {
-    if dressed(&text) {
+pub(crate) fn kept_evidence(text: String, operation: &str) -> String {
+    if operation.starts_with(RETRY) {
+        String::new()
+    } else if dressed(&text) {
         cut(&text).unwrap_or_default()
     } else {
         text

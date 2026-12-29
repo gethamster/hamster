@@ -4,7 +4,7 @@ use super::super::fake_harness::{Environment, Harness};
 use super::super::host_context::fence_as_data;
 use super::super::*;
 use super::{
-    NOTE, Sent, Shown, WORDING, WORDS, cut, dressed, event_dressed, evidence, kept_evidence,
+    NOTE, RETRY, Sent, Shown, WORDING, WORDS, cut, dressed, event_dressed, evidence, kept_evidence,
 };
 use crate::chat::alignment::{AlignmentThreadCard, chief_context_prefix};
 use crate::chat::channel_context::CONTEXT_LABEL;
@@ -192,31 +192,44 @@ fn only_the_persons_words_are_evidence() {
     let slack = channel("channel");
     for text in wordings("What happened here?") {
         for words in [
-            evidence(&text, Some(&slack)).unwrap(),
-            kept_evidence(text.clone()),
+            evidence(&text, Some(&slack), "one").unwrap(),
+            kept_evidence(text.clone(), "one"),
         ] {
             assert!(words.ends_with("What happened here?"), "{words}");
             assert!(!words.contains(EARLIER), "{words}");
         }
         // What is typed in Hamster is the person's, whatever it looks like.
         for chat in [None, Some(channel("hamster"))] {
-            assert_eq!(evidence(&text, chat.as_ref()).as_deref(), Some(&*text));
+            assert_eq!(
+                evidence(&text, chat.as_ref(), "one").as_deref(),
+                Some(&*text)
+            );
         }
     }
     let mut saved = slack.clone();
     saved[WORDS] = json!("Edwin: What happened?");
     assert_eq!(
-        evidence(&asked("Something else"), Some(&saved)).as_deref(),
+        evidence(&asked("Something else"), Some(&saved), "one").as_deref(),
         Some("Edwin: What happened?")
     );
     saved[WORDS] = json!("Edwin: ");
-    assert_eq!(evidence(&asked(""), Some(&saved)), None);
+    assert_eq!(evidence(&asked(""), Some(&saved), "one"), None);
 
     // Cut off where a kept text ends, or in no known wording: nothing is certain.
     let cut_off = asked("Hi").split_once(EARLIER).unwrap().0.to_owned();
-    assert_eq!(evidence(&cut_off, Some(&slack)), None);
-    assert_eq!(kept_evidence(cut_off), "");
-    assert_eq!(kept_evidence("What is next?".into()), "What is next?");
+    assert_eq!(evidence(&cut_off, Some(&slack), "one"), None);
+    assert_eq!(kept_evidence(cut_off, "one"), "");
+    assert_eq!(
+        kept_evidence("What is next?".into(), "one"),
+        "What is next?"
+    );
+
+    // Try again brings no new words.
+    let again = format!("{RETRY}one");
+    for chat in [None, Some(&saved)] {
+        assert_eq!(evidence("What is next?", chat, &again), None);
+    }
+    assert_eq!(kept_evidence("What is next?".into(), &again), "");
 }
 
 #[test]
@@ -687,6 +700,32 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             assert!(seen.contains("Edwin: Go on."), "{way}: {seen}");
         }
     }
+
+    // Try again sends the whole text once more. None of it counts as typed by the person.
+    let (operation, receipt) =
+        crate::provider_models::fallback::retry(&place.state, chief, asker.user_id).await?;
+    assert_eq!(receipt["text"], "Edwin: Go on.");
+    let given = place.harness.messages.lock().unwrap().last().cloned();
+    let given = given.unwrap();
+    assert!(given["message"].to_string().contains(EARLIER), "{given}");
+    for (sent, counts) in [("typed", 1_i64), (operation.as_str(), 0)] {
+        for query in [
+            "SELECT count(*) FROM memory_evidence WHERE source_operation_id=$1",
+            "SELECT count(*) FROM vocabulary_evidence WHERE split_part(reference,'/',2)=$1",
+        ] {
+            let kept: i64 = sqlx::query_scalar(query)
+                .bind(sent)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(kept, counts, "{query}: {sent}");
+        }
+    }
+    let mut tx = pool.begin().await?;
+    let said =
+        crate::intelligence::memory::newest_human_message(&mut tx, org, asker.user_id, chief)
+            .await?;
+    assert_eq!(said, None, "nothing here is a fact the person told Chief");
+    tx.commit().await?;
     server.abort();
     Ok(())
 }

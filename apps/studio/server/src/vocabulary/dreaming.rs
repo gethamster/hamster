@@ -741,7 +741,8 @@ pub(super) async fn context(
             let mut text: String = r.get("excerpt");
             // Only a person's own messages are private.
             if private {
-                text = own_words::kept_evidence(text);
+                let operation = reference.split_once('/').map_or("", |(_, id)| id);
+                text = own_words::kept_evidence(text, operation);
             }
             Evidence {
                 id: r.get("id"),

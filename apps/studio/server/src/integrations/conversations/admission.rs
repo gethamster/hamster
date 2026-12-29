@@ -486,7 +486,8 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             let personal = matches!(source.as_str(), "human" | "external_agent");
             if !legacy
                 && personal
-                && let Some(words) = super::own_words::evidence(text, payload.get("chat"))
+                && let Some(words) =
+                    super::own_words::evidence(text, payload.get("chat"), &operation)
             {
                 tokio::join!(
                     async {

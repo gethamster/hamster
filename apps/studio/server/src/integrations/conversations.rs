@@ -1301,7 +1301,7 @@ async fn send_scoped(
     }
     if result.is_ok()
         && provenance.is_none()
-        && let Some(words) = own_words::evidence(text, chat)
+        && let Some(words) = own_words::evidence(text, chat, operation)
     {
         let (org, words) = (conversation.org, words.as_str());
         tokio::join!(

@@ -342,9 +342,12 @@ fn ask_follows(own_words: bool, ask: Option<&str>) -> String {
 }
 
 /// Whether the member typed this message in Hamster: the rule `memory.remember` checks an
-/// explicit fact by (`newest_human_message`).
-fn is_own_words(source_kind: &str, provenance: Option<&Value>) -> bool {
-    source_kind == "human" && provenance.is_none_or(Value::is_null)
+/// explicit fact by (`newest_human_message`). Try again sends a message from Slack once more as
+/// the member's, with what Studio put around its words.
+fn is_own_words(source_kind: &str, provenance: Option<&Value>, chat: Option<&Value>) -> bool {
+    source_kind == "human"
+        && provenance.is_none_or(Value::is_null)
+        && !super::own_words::from_slack(chat)
 }
 
 /// Facts about this one message, and at last that the ask follows. A member's own typed
@@ -438,7 +441,10 @@ pub(crate) fn message(
     if let Some(unknown) = chat.and_then(|c| unknown_project_entry(&c["unknownProject"])) {
         entries.push(unknown);
     }
-    entries.push(ask_follows(is_own_words(source_kind, provenance), ask));
+    entries.push(ask_follows(
+        is_own_words(source_kind, provenance, chat),
+        ask,
+    ));
     entries
 }
 
@@ -978,7 +984,7 @@ mod tests {
     ) -> Vec<String> {
         let mut entries = message(source_kind, chat_client, provenance, chat, None);
         let last = entries.pop().expect("a closing entry");
-        let own_words = is_own_words(source_kind, provenance);
+        let own_words = is_own_words(source_kind, provenance, chat);
         assert_eq!(last, ask_follows(own_words, None));
         entries
     }
@@ -986,6 +992,11 @@ mod tests {
     #[test]
     fn a_members_own_message_carries_no_fact() {
         assert!(facts("human", None, None, None).is_empty());
+        assert!(is_own_words("human", None, None));
+        for (place, typed) in [("hamster", true), ("channel", false), ("direct", false)] {
+            let chat = json!({"place":place,"speaker":"Edwin"});
+            assert_eq!(is_own_words("human", None, Some(&chat)), typed, "{place}");
+        }
         let forwarded = json!({"sourceId":"s","destinationId":"d","deliveryId":"op-123"});
         let entries = facts("human", None, Some(&forwarded), None);
         assert_eq!(entries.len(), 1);
