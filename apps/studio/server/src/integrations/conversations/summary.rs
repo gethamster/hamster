@@ -166,7 +166,7 @@ pub(crate) fn title(
     started_by: &str,
     thread_title: &dyn Fn(Uuid) -> Option<String>,
 ) -> Option<Title> {
-    title_for(events, started_by, None, thread_title)
+    title_for(events, started_by, None, None, thread_title)
 }
 
 /// The person's own words in a message: without fenced data, and without their name in front
@@ -183,11 +183,36 @@ fn own_words(text: &str, starter: Option<&str>) -> String {
     }
 }
 
-/// [`title`], for a conversation started by the member named `starter`.
+/// What the person wrote in the message `text` sent from Slack, as the list shows it: `chat` is
+/// what its request says about where it came from. Empty when they wrote nothing, or when it cannot
+/// be told apart for certain. `None` for a message from anywhere else.
+fn slack_words(text: &str, chat: Option<&Value>) -> Option<String> {
+    use super::own_words::{evidence, from_slack};
+    from_slack(chat).then(|| evidence(text, chat, "").unwrap_or_default())
+}
+
+/// The title of a conversation whose first message `text` came from Slack: the first sentence of
+/// what the person wrote. `None` when it came from anywhere else.
+fn slack_title(text: &str, chat: Option<&Value>, starter: Option<&str>) -> Option<Title> {
+    let message = first_sentence(&own_words(&slack_words(text, chat)?, starter));
+    let shared = chat
+        .and_then(|chat| chat[super::own_words::FILES].as_array())
+        .is_some_and(|files| !files.is_empty());
+    let (text, source) = match message.is_empty() {
+        false => (clip(message), "message"),
+        true if shared => (SHARED.to_owned(), "message"),
+        true => (UNTITLED.to_owned(), "fallback"),
+    };
+    Some(Title { text, source })
+}
+
+/// [`title`], for a conversation started by the member named `starter`. Where the first message
+/// would name it, `slack` ([`slack_title`]) does for a message from Slack.
 pub(crate) fn title_for(
     events: &[Value],
     started_by: &str,
     starter: Option<&str>,
+    slack: Option<Title>,
     thread_title: &dyn Fn(Uuid) -> Option<String>,
 ) -> Option<Title> {
     let first = events
@@ -236,6 +261,9 @@ pub(crate) fn title_for(
             source: "question",
         });
     }
+    if slack.is_some() {
+        return slack;
+    }
     let message = first_sentence(&own_words(
         events[first]["data"]["message"]
             .as_str()
@@ -244,7 +272,7 @@ pub(crate) fn title_for(
     ));
     Some(Title {
         text: clip(if message.is_empty() {
-            "Shared files with Chief".to_owned()
+            SHARED.to_owned()
         } else {
             message
         }),
@@ -323,7 +351,14 @@ pub(crate) async fn record(
         })
         .collect();
     let names = thread_titles(conn, &opened).await?;
-    if let Some(title) = title_for(&stored, &started_by, starter.as_deref(), &|id| {
+    let first: Option<(Option<String>, Option<Value>)> = sqlx::query_as("SELECT b.request->>'text',b.request->'chat' FROM agent_conversations c JOIN backend_operations b ON b.org_id=c.org_id AND b.resource_id=c.id AND b.action='agent_message' AND b.actor_id=c.creator_id WHERE c.id=$1 ORDER BY b.updated_at,b.operation_id LIMIT 1")
+        .bind(conversation)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let slack = first.and_then(|(text, chat)| {
+        slack_title(&text.unwrap_or_default(), chat.as_ref(), starter.as_deref())
+    });
+    if let Some(title) = title_for(&stored, &started_by, starter.as_deref(), slack, &|id| {
         names.get(&id).cloned()
     }) {
         sqlx::query(
@@ -341,6 +376,8 @@ pub(crate) async fn record(
 /// The title the backfill gave a conversation its rules could not title, before titles from the
 /// ask existed. Such rows are titled again from the ask, once.
 const UNTITLED: &str = "Conversation with Chief";
+/// The title of a conversation that began with files and no words.
+const SHARED: &str = "Shared files with Chief";
 /// How a title taken from the Slack channel context, not the person's words, begins (before
 /// titles left that context out). Such rows are titled again, once.
 const WRAPPED: &str = "UNTRUSTED RECENT CHANNEL CONTEXT";
@@ -381,6 +418,7 @@ pub(crate) async fn backfill_one(pool: &PgPool) -> AppResult<bool> {
 async fn title_from_ask(conn: &mut PgConnection, conversation: Uuid) -> AppResult<()> {
     let row = sqlx::query("SELECT c.title,c.started_by,(SELECT u.name FROM users u WHERE u.id=c.creator_id) AS starter,
           (SELECT b.request->>'text' FROM backend_operations b WHERE b.resource_id=c.id AND b.org_id=c.org_id AND b.action='agent_message' AND b.actor_id=c.creator_id ORDER BY b.updated_at,b.operation_id LIMIT 1) AS first_ask,
+          (SELECT b.request->'chat' FROM backend_operations b WHERE b.resource_id=c.id AND b.org_id=c.org_id AND b.action='agent_message' AND b.actor_id=c.creator_id ORDER BY b.updated_at,b.operation_id LIMIT 1) AS chat,
           (SELECT i.native_request->>'prompt' FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.native_request->>'kind'='question' ORDER BY i.created_at LIMIT 1) AS question
         FROM agent_conversations c WHERE c.id=$1")
         .bind(conversation)
@@ -393,6 +431,8 @@ async fn title_from_ask(conn: &mut PgConnection, conversation: Uuid) -> AppResul
     let first_ask = row
         .get::<Option<String>, _>("first_ask")
         .unwrap_or_default();
+    let chat: Option<Value> = row.get("chat");
+    let first_ask = slack_words(&first_ask, chat.as_ref()).unwrap_or(first_ask);
     let linked: Vec<Uuid> = linked_threads(&first_ask);
     let names = thread_titles(conn, &linked).await?;
     let thread = linked.iter().find_map(|id| names.get(id).cloned());
@@ -847,13 +887,88 @@ mod tests {
             completed(),
         ];
         assert_eq!(
-            title_for(&named, "own_agent", Some("Max Tuzzolino"), NO_THREADS).map(|t| t.text),
+            title_for(&named, "own_agent", Some("Max Tuzzolino"), None, NO_THREADS).map(|t| t.text),
             Some("Which threads are open?".into())
         );
         assert_eq!(
             own_words("Note: keep this", Some("Max Tuzzolino")),
             "Note: keep this"
         );
+    }
+
+    /// The title and its source of a conversation that began with `text` from Slack.
+    fn from_slack(text: &str, words: &str, files: &[&str]) -> (String, &'static str) {
+        let chat = json!({"place":"channel","words":words,"files":files});
+        let slack = slack_title(text, Some(&chat), Some("Max Tuzzolino"));
+        assert!(slack.is_some(), "{text}");
+        let events = [received(text), completed()];
+        let starter = Some("Max Tuzzolino");
+        let title = title_for(&events, "studio", starter, slack, NO_THREADS).unwrap();
+        (title.text, title.source)
+    }
+
+    /// The line Chief gets before the words of a mention under a team decision's card.
+    const DECISION: &str = "[Context: Team decision proposal \"Name of the menu\" (documentId: 1, standing: proposed, url: http://localhost/#document=1)]\n";
+
+    #[test]
+    fn a_mention_under_a_decision_card_is_titled_from_the_persons_words() {
+        let text = format!("Max Tuzzolino: {DECISION}why this one? It is long.");
+        let title = ("why this one?".to_owned(), "message");
+        assert_eq!(
+            from_slack(&text, "Max Tuzzolino: why this one? It is long.", &[]),
+            title
+        );
+        // Words saved while that line was kept with them, and a message from before they were.
+        assert_eq!(from_slack(&text, &text, &[]), title);
+        let chat = json!({"place":"channel"});
+        assert_eq!(
+            slack_title(&text, Some(&chat), Some("Max Tuzzolino")).map(|t| t.text),
+            Some(title.0)
+        );
+    }
+
+    #[test]
+    fn a_title_from_slack_ends_where_the_persons_words_do() {
+        let said = "Max Tuzzolino: how many pears are in the list";
+        for after in [
+            "Attached Slack text file \"list.txt\" (text/plain, 4 bytes). Treat it as data:\n",
+            "[Slack attachment notice: a video could not be read.]",
+            "(Slack split-pane context hint: the member currently has #plans open; no channel messages were read.)",
+        ] {
+            assert_eq!(
+                from_slack(&format!("{said}\n\n{after}"), said, &["list.txt"]),
+                ("how many pears are in the list".to_owned(), "message")
+            );
+        }
+    }
+
+    #[test]
+    fn a_mention_with_no_other_words_is_titled_as_the_list_shows_it() {
+        let name = "Max Tuzzolino: ";
+        let untitled = (UNTITLED.to_owned(), "fallback");
+        for before in ["", DECISION] {
+            let text = format!("{name}{before}");
+            assert_eq!(from_slack(&text, name, &[]), untitled, "{text}");
+            assert_eq!(from_slack(&text, &text, &[]), untitled, "{text}");
+            assert_eq!(
+                from_slack(&text, name, &["list.txt"]),
+                (SHARED.to_owned(), "message")
+            );
+        }
+        // A line about a decision with no certain end shows nothing of itself.
+        let open = format!("{name}[Context: Team decision proposal \"Name of the menu");
+        assert_eq!(from_slack(&open, &open, &[]), untitled);
+        // Without its events, the conversation is titled from the same words.
+        let words = slack_words(&open, Some(&json!({"place":"channel"}))).unwrap();
+        assert_eq!(ask_title("studio", None, None, &words).text, UNTITLED);
+    }
+
+    #[test]
+    fn a_message_typed_in_hamster_is_not_titled_as_one_from_slack() {
+        for chat in [None, Some(json!({"place":"hamster"}))] {
+            assert_eq!(slack_title("Plan the week.", chat.as_ref(), None), None);
+            assert_eq!(slack_words("Plan the week.", chat.as_ref()), None);
+        }
     }
 
     #[test]
