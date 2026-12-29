@@ -112,6 +112,8 @@ try {
   const phone = { width: 390, height: 844 };
   for (const [viewport, count, waiting] of [
     [desktop, 40, 12], [phone, 40, 12],
+    // Over 50 messages, only the rows near the reader are on the page, and their heights are guessed until they show.
+    [phone, 60, 55], [phone, 120, 110], [desktop, 200, 175], [phone, 200, 175],
   ]) {
     const { messages, ...rest } = thread(count);
     fixture.set({ ...rest, messages: [], conversation: messages.map((item, index) => ({

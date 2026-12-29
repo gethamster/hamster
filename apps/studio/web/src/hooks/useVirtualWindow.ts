@@ -158,6 +158,17 @@ export function useVirtualWindow({
     return sum / measuredRef.current.size;
   };
 
+  // Newly measured heights move every row below them, so the old scroll offset would pick other rows. The window
+  // stays around the row a jump is heading for, or the one the reader is held at.
+  const heldOffset = (scrollOffset: number, viewportHeight: number, averageRowHeight?: number) => {
+    const target = pendingScrollIndexRef.current;
+    const anchor = target == null && anchoring && holdsAnchor() ? anchorRef.current : null;
+    if (target == null && !anchor) return scrollOffset;
+    let offset = target == null ? -anchor!.offset : -viewportHeight / 3;
+    for (let i = 0; i < (target ?? anchor!.index); i++) offset += measuredRef.current.get(i) ?? averageRowHeight ?? estimateRowHeight;
+    return offset;
+  };
+
   // Measure rendered rows right after commit so initial scrollHeight reflects real wrapped heights.
   useLayoutEffect(() => {
     if (!active) return;
@@ -187,7 +198,7 @@ export function useVirtualWindow({
       threshold,
       estimateRowHeight,
       overscan,
-      scrollOffset,
+      scrollOffset: heldOffset(scrollOffset, viewportHeight, averageRowHeight),
       viewportHeight,
       measuredHeights: measuredRef.current,
       averageRowHeight,
@@ -246,7 +257,7 @@ export function useVirtualWindow({
         threshold,
         estimateRowHeight,
         overscan,
-        scrollOffset,
+        scrollOffset: heldOffset(scrollOffset, viewportHeight, averageRowHeight),
         viewportHeight,
         measuredHeights: measuredRef.current,
         averageRowHeight,
@@ -310,10 +321,11 @@ export function useVirtualWindow({
     anchorRef.current = null;
 
     // If the target row is already mounted (non-virtualized or within the current window), settle directly.
+    // At once, not smoothly: rows measured on the way would move the target or stop the scroll short of it.
     const existing = container.querySelector<HTMLElement>(`[data-virtual-index="${clamped}"], [data-message-index="${clamped}"]`);
     if (existing) {
       pendingScrollIndexRef.current = null;
-      existing.scrollIntoView({ behavior: "smooth", block: "center" });
+      existing.scrollIntoView({ block: "center" });
       if (active && anchoring) captureAnchor(container);
       return;
     }
