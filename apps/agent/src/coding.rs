@@ -5,6 +5,7 @@
 //! their original receipt, and changed arguments conflict. Claude Code sessions
 //! get a pre-assigned native ID so an uncertain launch is reconciled, never
 //! blindly repeated. Subscription credentials reach only the coding process.
+use self::memory::kills as oom_kills;
 use crate::client::StudioClient;
 use anyhow::{Context, bail, ensure};
 use schemars::JsonSchema;
@@ -16,6 +17,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub mod wind_down;
+
+pub(crate) mod memory;
 
 const ROOT: &str = "/sandbox/.coding";
 const APP: &str = "/sandbox/app";
@@ -162,6 +165,9 @@ struct Turn {
     /// Observed result of a cancel: terminated, or not_terminated with errno.
     #[serde(default)]
     cancel_outcome: Option<String>,
+    /// Memory evidence captured at exit, before a later command can change it.
+    #[serde(default)]
+    memory_stop: Option<String>,
     /// The sandbox's out-of-memory kill count when the turn started, so a kill during
     /// the turn can be told from one before it.
     #[serde(default)]
@@ -771,6 +777,9 @@ impl Supervisor {
         } else {
             None
         };
+        // Seed the hooks before spawn so even a short command sees the baseline.
+        let armed = oom_kills()
+            .is_some_and(|kills| self.write(&self.root.join(memory::MARK), &kills).is_ok());
         let file = std::fs::File::create(&output)?;
         command.stdout(file.try_clone()?).stderr(file);
         if helper_command_id.is_none() {
@@ -804,6 +813,7 @@ impl Supervisor {
         tokio::spawn(async move {
             if let Ok(status) = child.wait().await {
                 use std::os::unix::process::ExitStatusExt;
+                let at_exit = memory::kills();
                 let supervisor = Supervisor {
                     root,
                     app,
@@ -814,6 +824,16 @@ impl Supervisor {
                 match supervisor.lock() {
                     Ok(_guard) => {
                         if let Ok(Some(mut turn)) = supervisor.read::<Turn>(&path) {
+                            // A command hook may already have told the session. If
+                            // the marker could not be created, use the turn record.
+                            let missed = if armed {
+                                memory::take(&supervisor.root, at_exit).is_some()
+                            } else {
+                                memory::increased(turn.oom_kills_at_start, at_exit)
+                            };
+                            if missed {
+                                turn.memory_stop = Some(memory::notice(memory::limit(), ""));
+                            }
                             turn.docker_move = status.code() == Some(DOCKER_MOVE_EXIT)
                                 && docker_move_requested(turn.helper_command_id.as_deref()).await;
                             turn.exit_code = status.code();
@@ -1124,12 +1144,12 @@ impl Supervisor {
         if let Some(moving) = docker_move(turn, self.generation) {
             result["dockerMove"] = json!(moving);
         }
+        if let Some(reason) = &turn.memory_stop {
+            result["memoryStop"] = json!(reason);
+        }
         if state == "failed" {
-            // A failed turn says why, so nobody reads the session's files to find out.
-            let out_of_memory = turn
-                .oom_kills_at_start
-                .zip(oom_kills())
-                .is_some_and(|(start, now)| now > start);
+            // A later command's kill cannot explain this turn's exit.
+            let out_of_memory = turn.memory_stop.is_some();
             result["lastError"] = json!(failure_reason(
                 summary.last_error,
                 turn.exit_code,
@@ -1195,16 +1215,6 @@ struct Summary {
     last_error: Option<String>,
 }
 
-/// Out-of-memory kills in the sandbox's memory cgroup so far, from `memory.events`, which
-/// counts every process below it. None where it cannot be read.
-fn oom_kills() -> Option<u64> {
-    let events = std::fs::read_to_string("/sys/fs/cgroup/memory.events").ok()?;
-    events.lines().find_map(|line| {
-        line.strip_prefix("oom_kill ")
-            .and_then(|count| count.trim().parse().ok())
-    })
-}
-
 /// Why a failed turn stopped. A process ended by a signal says so first: what it
 /// printed last is then only its last output, not the cause.
 ///
@@ -1219,7 +1229,7 @@ fn failure_reason(
     out_of_memory: bool,
 ) -> String {
     let signal = exit_signal.or(exit_code.filter(|code| *code > 128).map(|code| code - 128));
-    if signal.is_some() && out_of_memory {
+    if signal == Some(libc::SIGKILL) && out_of_memory {
         // What it printed last is unrelated to the kill, and misleads.
         return "The sandbox ran out of memory, and the system ended the session's \
                 process. A build or test used more memory than the sandbox has: build \
@@ -1441,7 +1451,7 @@ fn install_lesson_hooks(harness: Harness, home: &Path, codex_home: &Path) {
                 obj.entry("hooks").or_insert_with(|| {
                     json!({
                         "PreToolUse": [{
-                            "matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$",
+                            "matcher": "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
                             "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
                         }],
                         "PostToolUse": [{
@@ -1467,7 +1477,7 @@ fn install_lesson_hooks(harness: Harness, home: &Path, codex_home: &Path) {
                 let doc = json!({
                     "hooks": {
                         "PreToolUse": [{
-                            "matcher": "^(apply_patch|Edit|Write)$",
+                            "matcher": "^(Bash|apply_patch|Edit|Write)$",
                             "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
                         }],
                         "PostToolUse": [{

@@ -429,6 +429,8 @@ pub(crate) struct Progress {
     /// An enforced task cannot change its acceptance scope during a delivery round.
     enforced_scope: Option<String>,
     process_retries: u32,
+    /// Checks a memory stop ruled out for this round, by checkout and argv.
+    memory_checks: Vec<String>,
     report_retries: u32,
     /// Times this round asked the session to rewrite its question (`QUESTION_RETRIES`).
     question_retries: u32,
@@ -1685,6 +1687,19 @@ async fn check<E: Effects>(
     for (index, check) in report.checks.iter().enumerate() {
         let operation_id = format!("{}:check:{}:{index}", input.operation_id, progress.turns);
         let command = check.argv.join(" ");
+        let key = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(&check.directory, &check.argv))?)
+        );
+        if progress.memory_checks.contains(&key) {
+            return Ok(Err(Step::Done(failed(
+                format!(
+                    "Check {} already ran out of memory in this sandbox.",
+                    index + 1
+                ),
+                "Do not repeat this command. Report the unverified check and ask how to proceed.",
+            ))));
+        }
         let ran = effects
             .validate(Run {
                 operation_id: operation_id.clone(),
@@ -1718,6 +1733,17 @@ async fn check<E: Effects>(
         if result["passed"] == true {
             runs.push(operation_id);
             continue;
+        }
+        if let Some(reason) = result["environment"]["memoryStop"].as_str() {
+            progress.memory_checks.push(key);
+            let problem = format!("Check {} could not finish. {reason}", index + 1);
+            return Ok(Err(fix(
+                effects,
+                progress,
+                "A check ran out of memory",
+                problem,
+            )
+            .await));
         }
         if let Some(tool) = result["missingToolchain"].as_str() {
             return Ok(Err(Step::Done(failed(
@@ -2613,6 +2639,31 @@ async fn after<E: Effects>(
         return Ok(step);
     }
     let state = settled["state"].as_str().unwrap_or("unknown");
+    if matches!(state, "idle" | "failed")
+        && let Some(reason) = settled["memoryStop"].as_str()
+    {
+        if progress.process_retries >= PROCESS_RETRIES {
+            return Ok(Step::Done(failed(
+                reason,
+                "Do not repeat the command or switch coding agents. Report what remains unverified and ask how to proceed.",
+            )));
+        }
+        progress.process_retries += 1;
+        let stopped = settled["exitSignal"] == libc::SIGKILL || settled["exitCode"] == 137;
+        let what = if stopped {
+            "The sandbox ran out of memory and stopped the coding agent."
+        } else {
+            "The sandbox ran out of memory during a command."
+        };
+        effects
+            .say(&format!(
+                "{what} The coding session is resuming with the saved work."
+            ))
+            .await;
+        return Ok(Step::Turn(format!(
+            "{what} {reason} Check the saved work and continue the task, then write the report."
+        )));
+    }
     if matches!(state, "failed" | "interrupted" | "exited_unobserved") {
         let why = settled["lastError"]
             .as_str()

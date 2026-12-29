@@ -1276,6 +1276,61 @@ async fn a_session_that_outlasts_the_call_is_continued_by_the_same_call_and_neve
 }
 
 #[tokio::test]
+async fn memory_stop_continues_the_same_session_once_without_switching_agents() {
+    for harness in [Harness::Claude, Harness::Codex, Harness::Native] {
+        let fake = Fake {
+            offered: one_repository(),
+            subscriptions: Some(vec![harness, Harness::Native]),
+            ..Fake::default()
+        }
+        .with_sessions(&["failed", "failed"]);
+        for session in fake.sessions.lock().unwrap().iter_mut() {
+            session["exitSignal"] = json!(libc::SIGKILL);
+            session["memoryStop"] = json!(crate::coding::memory::notice(Some(16 << 30), ""));
+        }
+        let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "failed");
+        assert_eq!(fake.count("start:"), 1);
+        assert_eq!(fake.count("steer:"), 1);
+        assert_eq!(
+            fake.count("say:The sandbox ran out of memory and stopped the coding agent"),
+            1
+        );
+        assert!(fake.calls().iter().any(|call| call.starts_with("steer:")
+            && call.contains("16 GiB")
+            && call.contains("CARGO_BUILD_JOBS=1")));
+        assert_eq!(fake.count("validate:"), 0);
+    }
+}
+
+#[tokio::test]
+async fn memory_stop_in_a_check_does_not_repeat_the_unchanged_command() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![delivered(), delivered()])
+    .with_checks(&[false]);
+    fake.validations.lock().unwrap()[0]["environment"] = json!({
+        "memoryStop": crate::coding::memory::notice(Some(16 << 30), ""),
+        "commandExitCode": 0
+    });
+    let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("validate:"), 1);
+    assert_eq!(fake.count("steer:"), 1);
+    assert!(fake.calls().iter().any(|call| call.starts_with("steer:")
+        && call.contains("16 GiB")
+        && !call.contains("Rerun the same check")));
+    assert!(fake.completions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_session_whose_process_stops_is_continued_once_then_reported() {
     let fake = Fake {
         offered: one_repository(),
