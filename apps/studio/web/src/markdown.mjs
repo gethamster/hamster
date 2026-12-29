@@ -23,6 +23,10 @@ export function splitFrontmatter(content) {
   return { meta, body: rest };
 }
 
+/** Code ticks and emphasis marks, for reading Markdown as plain text. An underscore inside a word (`NODE_ENV`) and a
+ * lone tilde (`~40`) are the author's own characters. */
+export const EMPHASIS_MARKS = /[`*]+|~{2,}|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}_])/gu;
+
 /** A YAML scalar as its text: a single-quoted one doubles `'` to escape it, a double-quoted
  * one escapes with a backslash. Left as written when it cannot be read. */
 export function unquote(value) {
