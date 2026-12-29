@@ -568,6 +568,42 @@ try{
   await page.getByRole('textbox',{name:'Document content',exact:true}).press('Tab');
   await edited;
   assert.equal(edits.at(-1).content,'Later edits also save automatically.');
+  // A cleared title or text says what is missing, sends nothing, and saving carries on once it is back.
+  const documentAlert=page.locator('.knowledge-document').getByRole('alert');
+  const field=async(label,value)=>{
+    const box=page.getByRole('textbox',{name:label,exact:true});
+    if(!await box.count())await page.getByRole('button',{name:label,exact:true}).click();
+    await box.fill(value);
+  };
+  const editsBefore=edits.length;
+  await field('Document title','');
+  await documentAlert.filter({hasText:'Enter a title.'}).waitFor();
+  assert.equal(await documentAlert.getByRole('button',{name:'Retry',exact:true}).count(),0);
+  assert.equal(await documentAlert.getByRole('button',{name:'Discard my changes',exact:true}).count(),1);
+  assert.equal(edits.length,editsBefore,'nothing is sent without a title');
+  const renamed=page.waitForResponse(response=>response.request().method()==='PATCH'&&response.url().includes(uncertainCreate.id));
+  await page.keyboard.insertText('Renamed knowledge');
+  await documentAlert.waitFor({state:'detached'});
+  await renamed;
+  assert.equal(edits.at(-1).title,'Renamed knowledge');
+  await field('Document content','');
+  await page.getByRole('textbox',{name:'Document content',exact:true}).press('Tab');
+  await documentAlert.filter({hasText:'Enter document content.'}).waitFor();
+  await field('Document content','Later edits also save automatically.');
+  await documentAlert.waitFor({state:'detached'});
+  await field('Document title','x'.repeat(201));
+  await documentAlert.filter({hasText:'Keep the title under 200 characters and the document under 256 KB.'}).waitFor();
+  assert.equal(await documentAlert.getByRole('button',{name:'Retry',exact:true}).count(),1);
+  await documentAlert.getByRole('button',{name:'Discard my changes',exact:true}).click();
+  await documentAlert.waitFor({state:'detached'});
+  assert.equal(edits.length,editsBefore+1,'only the new title was sent');
+  // A document that has no title and is only read says nothing.
+  const untitled=rows.find(row=>row.id===uncertainCreate.id);untitled.title='';
+  await page.reload();
+  await page.locator('.knowledge-document').getByText('Untitled',{exact:true}).waitFor();
+  await page.waitForTimeout(1200);
+  assert.equal(await documentAlert.count(),0);
+  untitled.title='Renamed knowledge';
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   // A project fetch that fails while the session's projects are on screen keeps the library and shows nothing.
   projectsStatus=503;
