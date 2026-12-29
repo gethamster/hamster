@@ -18,7 +18,7 @@ const errors = [], writes = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
-const projects = [{ id: 'p1', name: 'Descubre' }, { id: 'p2', name: 'Atlas' }];
+const projects = [{ id: 'p1', name: 'Descubre' }, { id: 'p2', name: 'Atlas' }, { id: 'p3', name: 'Old storefront', archived: true }];
 const tiers = [
   { id: 'admin', name: 'Admin', tier: 3, actions: ['read', 'manage_org'], canGrant: true },
   { id: 'contributor', name: 'Contributor', tier: 2, actions: ['read', 'edit'], canGrant: true },
@@ -103,6 +103,7 @@ try {
     await invite.getByLabel('Email', { exact: true }).fill('ana@example.test, li@example.test\nana@example.test');
     await invite.getByRole('combobox', { name: 'Role' }).click();
     await page.getByRole('option', { name: /^Read only/ }).click();
+    assert.equal(await invite.getByRole('checkbox', { name: 'Invite to Old storefront' }).count(), 0, 'An archived project takes no invitations, so it is not offered');
     await invite.getByRole('checkbox', { name: 'Invite to Descubre' }).click();
     await invite.getByLabel('Note (optional)').fill('Hola, os esperamos en Descubre');
     await capture('people-invite-form');
