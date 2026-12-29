@@ -1,7 +1,7 @@
 import { SignalRowTitle } from "./SignalResults";
 import { Badge } from "./components/ui/badge";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./components/ui/table";
-import { dateAndTime } from "./reader-dates.mjs";
+import { dateAndSeconds } from "./reader-dates.mjs";
 import { evidenceTitle, signalDuration, signalKey, signalLabel } from "./signals.mjs";
 import type { SignalRecord, LegacySignalView } from "./signals-types";
 
@@ -11,7 +11,7 @@ export function SignalStatus({ value }: { value?: string }) {
 }
 
 export function SignalTime({ value }: { value?: string }) {
-  return value ? <time dateTime={value} title={new Date(value).toLocaleString()}>{dateAndTime(value, undefined, undefined, { second: "2-digit" })}</time> : <>—</>;
+  return value ? <time dateTime={value} title={new Date(value).toLocaleString()}>{dateAndSeconds(value)}</time> : <>—</>;
 }
 
 export function SignalList({ items, view, selected, onOpen }: {

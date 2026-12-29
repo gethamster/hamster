@@ -29,6 +29,7 @@ import { toast } from './components/ui/sonner';
 import { failedReadOutcome, userMessage } from './api-errors.mjs';
 import { PRODUCT_NAME } from './product-name.mjs';
 import { runAction } from './run-action';
+import { dateAndTime } from './reader-dates.mjs';
 
 const UPDATES_PROMPT = `Set up ${PRODUCT_NAME} updates so teammates’ messages and work updates reach me.`;
 const DEFAULT_EVENTS: WebhookEvent[] = WEBHOOK_EVENT_KINDS.map(kind => kind.value);
@@ -45,21 +46,6 @@ function formatEventsSummary(events?: WebhookEvent[]) {
   if (!events?.length) return '';
   const labels = events.map(item => EVENT_SHORT_LABELS[item]).filter(Boolean);
   return [...new Set(labels)].join(' · ');
-}
-
-function formatDeliveryTime(at?: string | null) {
-  if (!at) return '';
-  try {
-    return new Date(at).toLocaleString(undefined, {
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-  } catch {
-    return at;
-  }
 }
 
 function targetsUpdatesSection() {
@@ -466,7 +452,7 @@ export function AgentUpdates({
             const isRemoving = Boolean(connectionId && removingId === connectionId);
             const isTesting = Boolean(connectionId && testingId === connectionId);
             const eventsSummary = formatEventsSummary(destination.events);
-            const deliveredTime = formatDeliveryTime(destination.lastDeliveryAt);
+            const deliveredTime = dateAndTime(destination.lastDeliveryAt);
 
             const isError = feedback
               ? !feedback.ok
@@ -645,7 +631,7 @@ export function AgentUpdates({
                     : destination.failing
                       ? 'The last delivery failed.'
                       : destination.lastDeliveryAt
-                        ? `Last delivered ${formatDeliveryTime(destination.lastDeliveryAt)}.`
+                        ? `Last delivered ${dateAndTime(destination.lastDeliveryAt)}.`
                         : 'Nothing delivered yet.'
               }
             />

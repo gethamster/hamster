@@ -23,6 +23,7 @@ import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, 
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { releasesBuildDetailKey, releasesBuildsKey } from './workspace-query-keys.mjs';
+import { dateAndTime } from './reader-dates.mjs';
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
 const stateTone: Record<ReleaseBuild['state'], StatusTone> = { queued: 'waiting', running: 'waiting', succeeded: 'done', failed: 'attention', superseded: 'ended' };
@@ -59,8 +60,7 @@ function statusMoment(build: ReleaseBuild, finishedAt?: number | null) {
 function BuildTimes({ build, finishedAt }: { build: ReleaseBuild; finishedAt?: number | null }) {
   const moment = statusMoment(build, finishedAt);
   if (!moment) return null;
-  const shown = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const text = `${shown.format(moment.at * 1000)}${moment.duration != null ? ` · ${formatDuration(moment.duration)}` : ''}`;
+  const text = `${dateAndTime(new Date(moment.at * 1000))}${moment.duration != null ? ` · ${formatDuration(moment.duration)}` : ''}`;
   return <time className="release-when truncate" dateTime={new Date(moment.at * 1000).toISOString()} title={text}>{text}</time>;
 }
 // ponytail: per-browser convenience only; storage may be blocked, so every access is guarded.
