@@ -777,20 +777,38 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "DECISION LINE IN THE LIST: {listed}"
     );
 
-    // The title kept once the first turn has ended holds the same words.
+    // The title kept once the first turn has ended holds the same words, and a mention with no
+    // other words gets the title the list shows.
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT conversation_id,generation,max(harness_index)+1,$2 FROM conversation_events WHERE conversation_id=$1 GROUP BY conversation_id,generation")
         .bind(chief)
         .bind(json!({"type":"turn.completed","data":{}}))
         .execute(&mut *tx)
         .await?;
-    summary::record(&mut tx, chief, &[]).await?;
-    let title: Option<String> =
-        sqlx::query_scalar("SELECT title FROM agent_conversations WHERE id=$1")
-            .bind(chief)
-            .fetch_one(&mut *tx)
-            .await?;
-    assert_eq!(title.as_deref(), Some("What happened here?"));
+    for (written, title, source) in [
+        ("What happened here?", "What happened here?", "message"),
+        ("", "Conversation with Chief", "fallback"),
+    ] {
+        let text = format!("Edwin: {}{written}", decision());
+        for update in [
+            "UPDATE conversation_events SET event=jsonb_set(event,'{data,message}',to_jsonb($2::text)) WHERE conversation_id=$1 AND event->>'type'='message.received'",
+            "UPDATE backend_operations SET request=jsonb_set(request,'{chat,words}',to_jsonb($2::text)) WHERE resource_id=$1 AND operation_id='now'",
+            "UPDATE agent_conversations SET title=NULL,title_source=NULL WHERE id=$1 AND $2<>''",
+        ] {
+            sqlx::query(update)
+                .bind(chief)
+                .bind(&text)
+                .execute(&mut *tx)
+                .await?;
+        }
+        summary::record(&mut tx, chief, &[]).await?;
+        let kept: (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT title,title_source FROM agent_conversations WHERE id=$1")
+                .bind(chief)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(kept, (Some(title.into()), Some(source.into())));
+    }
     tx.rollback().await?;
 
     // The session ends. The next one goes on from the whole text, and nothing more is shown.
