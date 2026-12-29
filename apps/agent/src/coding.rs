@@ -1057,11 +1057,23 @@ impl Supervisor {
         let turn = self
             .read::<Turn>(&self.turn_path(attempt_id, attempt.turns))?
             .unwrap_or_default();
+        self.snapshot(&attempt, &turn, true)
+    }
+
+    /// The watcher only reads atomically published records. It must not wait for the
+    /// launcher's lock or rescan a live session's whole transcript every minute.
+    fn snapshot(&self, attempt: &Attempt, turn: &Turn, full: bool) -> anyhow::Result<Value> {
+        let attempt_id = &attempt.attempt_id;
+        valid_id(attempt_id)?;
         let output = self.output_path(attempt_id, attempt.turns);
-        let summary = summarize(&output)?;
+        let summary = if full || attempt.native_session_id.is_none() || !self.alive(turn) {
+            summarize(&output)?
+        } else {
+            Summary::default()
+        };
         let state = if turn.pid.is_none() {
             "uncertain_launch"
-        } else if self.alive(&turn) {
+        } else if self.alive(turn) {
             "running"
         } else if turn.cancelled {
             "cancelled"
@@ -1102,14 +1114,14 @@ impl Supervisor {
                 "Native session identity changed"
             );
         }
-        let mut result = json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id,
+        let mut result = json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id.as_ref().or(summary.session.as_ref()),
             "turn":attempt.turns,"state":state,"pid":turn.pid,"generation":turn.generation,
             "exitCode":turn.exit_code,"exitSignal":turn.exit_signal,"cancelled":turn.cancelled,
             "cancelOutcome":turn.cancel_outcome,"pgid":turn.pgid,
             "heartbeatAt":heartbeat,"outputBytes":output_bytes,"events":summary.events,"completed":summary.completed,
             "lastMessage":summary.last_message,
             "note":"A heartbeat or exit is liveness, not validation or delivery."});
-        if let Some(moving) = docker_move(&turn, self.generation) {
+        if let Some(moving) = docker_move(turn, self.generation) {
             result["dockerMove"] = json!(moving);
         }
         if state == "failed" {
@@ -1592,10 +1604,22 @@ impl CaptureWatcher {
         let mut running = false;
         let mut settled = false;
         for id in supervisor.attempts()? {
-            let attempt = supervisor.attempt(&id)?;
-            let turn = supervisor
-                .read::<Turn>(&supervisor.turn_path(&id, attempt.turns))?
-                .unwrap_or_default();
+            // The attempt is published before its turn. An incomplete launch or
+            // a damaged old attempt must not hide other sessions on every tick.
+            let read = || -> anyhow::Result<_> {
+                let attempt = supervisor.attempt(&id)?;
+                ensure!(attempt.attempt_id == id, "Coding attempt identity changed");
+                let turn = supervisor.read::<Turn>(&supervisor.turn_path(&id, attempt.turns))?;
+                Ok((attempt, turn))
+            };
+            let (attempt, turn) = match read() {
+                Ok((attempt, Some(turn))) => (attempt, turn),
+                Ok((_, None)) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, attempt = %id, "coding observation could not be read");
+                    continue;
+                }
+            };
             let live = supervisor.alive(&turn);
             running |= live;
             let output = std::fs::metadata(supervisor.output_path(&id, attempt.turns)).ok();
@@ -1624,7 +1648,7 @@ impl CaptureWatcher {
             if !due {
                 continue;
             }
-            let result = match supervisor.inspect(&id) {
+            let result = match supervisor.snapshot(&attempt, &observation.record, false) {
                 Ok(result) => result,
                 Err(error) => {
                     tracing::warn!(error = %format!("{error:#}"), attempt = %id, "coding observation could not be inspected");
@@ -1652,7 +1676,12 @@ impl CaptureWatcher {
                 self.accepted.insert(id, (observation, state, reported));
                 continue;
             }
-            match record(result).await {
+            let within = std::time::Duration::from_secs(CAPTURE_TICK_SECS);
+            match tokio::time::timeout(within, record(result))
+                .await
+                .context("Studio did not answer the coding report within one tick")
+                .and_then(|sent| sent)
+            {
                 Ok(()) => {
                     self.accepted.insert(id, (observation, state, at));
                 }
@@ -1706,6 +1735,7 @@ fn watch_captures(client: &StudioClient) {
         tokio::spawn(async move {
             let mut watcher = CaptureWatcher::default();
             let mut captures = CaptureSchedule::default();
+            let mut knowledge: Option<tokio::task::JoinHandle<()>> = None;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(CAPTURE_TICK_SECS)).await;
                 let supervisor = match Supervisor::in_sandbox() {
@@ -1716,12 +1746,17 @@ fn watch_captures(client: &StudioClient) {
                     }
                 };
                 let generation = supervisor.generation;
-                // The knowledge the session used, for the fetch log (`knowledge_use`).
-                // Logged under the thread's own runtime scope, which outlives any turn.
-                if let Ok(Some(scope)) = crate::minion::session()
-                    && let Ok(runtime) = StudioClient::from_minion_session(&scope)
-                {
-                    crate::knowledge_use::report(&runtime, &supervisor.root, generation).await;
+                // One scan owns the fetch log offsets. A slow batch must neither hold
+                // up coding reports nor start another scan at the same offsets.
+                if knowledge.as_ref().is_none_or(|task| task.is_finished()) {
+                    let root = supervisor.root.clone();
+                    knowledge = Some(tokio::spawn(async move {
+                        if let Ok(Some(scope)) = crate::minion::session()
+                            && let Ok(runtime) = StudioClient::from_minion_session(&scope)
+                        {
+                            crate::knowledge_use::report(&runtime, &root, generation).await;
+                        }
+                    }));
                 }
                 let observed = watcher
                     .report(&supervisor, tokio::time::Instant::now(), |result| {
@@ -2294,6 +2329,42 @@ mod tests {
         )
         .unwrap();
         s.write(&s.turn_path(id, number), &turn).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capture_watcher_outlives_a_stuck_report_and_a_busy_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(dir.path(), dir.path(), 3);
+        let mut watcher = CaptureWatcher::default();
+        let mut turn = Turn {
+            generation: 3,
+            pid: Some(std::process::id()),
+            ..Default::default()
+        };
+        persisted_attempt(&s, "att-busy", 1, turn.clone());
+        std::fs::create_dir(s.attempt_dir("att-incomplete")).unwrap();
+        let _busy = s.lock().unwrap();
+        let at = tokio::time::Instant::now();
+        let tick = std::time::Duration::from_secs(CAPTURE_TICK_SECS);
+        let observed = watcher
+            .report(&s, at, |_| std::future::pending())
+            .await
+            .unwrap();
+        assert_eq!(observed, (true, false));
+        assert!(at.elapsed() < tick * 2);
+        assert!(watcher.accepted.is_empty());
+
+        turn.exit_signal = Some(libc::SIGKILL);
+        persisted_attempt(&s, "att-busy", 1, turn);
+        let observed = watcher
+            .report(&s, at + tick, |result| {
+                assert_eq!(result["state"], "failed");
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(observed, (false, true));
+        assert_eq!(watcher.accepted["att-busy"].1, "failed");
     }
 
     #[tokio::test]
