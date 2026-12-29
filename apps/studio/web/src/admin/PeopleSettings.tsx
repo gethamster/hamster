@@ -24,6 +24,7 @@ import { MemberRole, roleDetails, roleSummary } from './MemberRole';
 import type { PageProps } from './admin-types';
 import { PRODUCT_NAME } from '@/product-name.mjs';
 import { InvitationAccessEditor, InviteAccessFields, MAX_INVITE_EMAILS, accessSummary, parseEmails, type InviteTerms } from './InviteAccess';
+import { dateAndTime } from '../reader-dates.mjs';
 
 /** How regular members get in, beside the hosted recovery-account form. Where the instance's identity service can
  * send mail it emails new invitations, so there is nothing to add. */
@@ -291,7 +292,7 @@ export function PeopleSettings({
       <SettingsSection label="Pending invitations">
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}
-          meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
+          meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${dateAndTime(invitation.expiresAt)}`}</>}
           children={<p className="text-sm text-muted-foreground">{accessSummary(invitation.access)}{invitation.note && ' · With a note'}</p>}
           actions={<>
             <Button variant="secondary" size="sm" disabled={busy} aria-label={`Edit access for ${person}`} aria-expanded={editingInvitation === invitation.id} onClick={() => { setEditingInvitation(editingInvitation === invitation.id ? null : invitation.id); setConfirmRevoke(null); }}>Edit access</Button>

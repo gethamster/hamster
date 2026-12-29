@@ -29,6 +29,7 @@ import { toast } from './components/ui/sonner';
 import { runAction, type RunActionOptions } from './run-action';
 import { PRODUCT_NAME } from './product-name.mjs';
 import { SetupGuideLink } from './components/SetupGuideLink';
+import { dateAndTime } from './reader-dates.mjs';
 
 function useAction(initialNotice = '', initialError = '') {
   const [busy, setBusy] = useState(false);
@@ -139,7 +140,7 @@ export function GitHubAccount({ embedded = false }: { embedded?: boolean } = {})
       {data.account?.relinkToList && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
       <DividedList card>
         <DetailRow icon={<GitBranch size={16} />} title={data.account?.login ?? 'Not connected'}
-          meta={data.account ? `Connected ${new Date(data.account.linkedAt).toLocaleString()}` : undefined}
+          meta={data.account ? `Connected ${dateAndTime(data.account.linkedAt)}` : undefined}
           actions={!disconnecting && <>
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), result => {

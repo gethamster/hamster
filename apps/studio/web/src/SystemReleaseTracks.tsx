@@ -14,6 +14,7 @@ import { EvidenceDisclosure } from './components/EvidenceDisclosure';
 import { CommitId, DetailHeader, ReleaseNotice, SectionTitle } from './release-parts';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { systemReleasesKey } from './workspace-query-keys.mjs';
+import { dateAndTime } from './reader-dates.mjs';
 type Component = { id: string; version: string; sourceCommit: string; artifacts: { target: string; sha256: string; version?: string; sourceCommit?: string }[] };
 type Track = { id: string; digest: string; releaseId: string; generation: number; components: Component[]; targets: string[]; featureFlags: Record<string, boolean> };
 type Promotion = { id: string; source: string; destination: string; state: string; reason?: string; updatedAt?: string; at?: string };
@@ -111,7 +112,7 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
     {Object.keys(active.featureFlags??{}).length>0&&<section aria-label="Feature defaults" className="grid gap-2"><h3 className="text-sm font-medium">Feature defaults</h3><DividedList>{Object.entries(active.featureFlags).map(([name,enabled])=><DetailRow key={name} icon={enabled?<Check size={14}/>:<Circle size={14}/>} title={name} meta={enabled?'Enabled':'Disabled'}/>)}</DividedList></section>}
     </EvidenceDisclosure>
    </section>}
-   {!!data.history?.length&&<EvidenceDisclosure label="Promotion history"><DividedList>{data.history.map((item,index)=><DetailRow key={`${item.id}:${index}`} icon={<Check size={16}/>} title={`${label(item.source)} → ${label(item.destination)}`} meta={<span>{label(item.state)}{item.at?` · ${new Date(item.at).toLocaleString()}`:''}{item.reason?` · ${item.reason}`:''}</span>}/>)}</DividedList></EvidenceDisclosure>}
+   {!!data.history?.length&&<EvidenceDisclosure label="Promotion history"><DividedList>{data.history.map((item,index)=><DetailRow key={`${item.id}:${index}`} icon={<Check size={16}/>} title={`${label(item.source)} → ${label(item.destination)}`} meta={<span>{label(item.state)}{item.at?` · ${dateAndTime(item.at)}`:''}{item.reason?` · ${item.reason}`:''}</span>}/>)}</DividedList></EvidenceDisclosure>}
   </>}
  </div>;
 }

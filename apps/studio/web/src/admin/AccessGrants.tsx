@@ -10,6 +10,7 @@ import { SettingsStatus } from '@/components/SettingsSection';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { accessSummary, filterGrants, groupGrants, isExpired, roleLabel, roleOptions } from './access-grants.mjs';
 import type { Grant } from './admin-types';
+import { shortDate } from '../reader-dates.mjs';
 
 type Subject = { name: string; email: string; isGroup: boolean };
 
@@ -104,7 +105,7 @@ function ExpiresCell({ value }: { value?: string | null }) {
   if (!value) return <><span aria-hidden="true" className="text-muted-foreground group-data-[responsive=stacked]/table:@max-xl/table:hidden">—</span><span className={cn('sr-only text-muted-foreground', stacked)}>No expiry</span></>;
   const expired = isExpired({ expires_at: value });
   return <time dateTime={value} title={new Date(value).toLocaleString()} className={cn(expired && 'text-destructive')}>
-    <span className={cn('sr-only', stacked)}>{expired ? 'Expired ' : 'Expires '}</span>{new Date(value).toLocaleDateString()}
+    <span className={cn('sr-only', stacked)}>{expired ? 'Expired ' : 'Expires '}</span>{shortDate(value)}
   </time>;
 }
 

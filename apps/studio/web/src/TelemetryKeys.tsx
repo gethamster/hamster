@@ -6,6 +6,7 @@ import { Button, buttonVariants } from './components/ui/button';
 import { ConfirmInline } from './components/ConfirmInline';
 import { CopyValue } from './components/CopyValue';
 import { runAction } from './run-action';
+import { dateAndTime } from './reader-dates.mjs';
 
 /** An `unreadable` token is stored but does not open, so it comes without `key` and `headerLine`. */
 type PendingKey = {
@@ -53,7 +54,7 @@ export function TelemetryKeys({ base, replaceDisabled, onReplace }: { base: stri
       {item.unreadable ? <p role="alert" className="text-sm text-destructive">Hamster cannot open this token. If you have not stored it yet, create a new one.</p> : <>
       <CopyValue value={item.key} secret label="Token" toastId={`telemetry:key:${item.id}`} />
       <CopyValue value={item.headerLine} displayValue="Copy header line" label="Header line" toastId={`telemetry:header:${item.id}`} />
-      <p className="text-xs text-muted-foreground">Only you can see this token, until you store it or {new Date(item.expiresAt).toLocaleString()}. Lost it? Revoke the application and set it up again.</p></>}
+      <p className="text-xs text-muted-foreground">Only you can see this token, until you store it or {dateAndTime(item.expiresAt)}. Lost it? Revoke the application and set it up again.</p></>}
       <div className="flex flex-wrap gap-2">
         {item.unreadable && <Button size="sm" disabled={replaceDisabled || busy === item.id} aria-expanded={replacing === item.id} onClick={() => setReplacing(replacing === item.id ? null : item.id)}>Create a new token</Button>}
         {!item.unreadable && item.hostPage && <a className={buttonVariants({ size: 'sm', variant: 'secondary' })} href={item.hostPage.url} target="_blank" rel="noreferrer noopener">

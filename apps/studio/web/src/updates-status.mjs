@@ -1,5 +1,6 @@
 // The member’s notification destinations (Settings > Agents).
 import { PRODUCT_NAME } from './product-name.mjs';
+import { dateAndSeconds } from './reader-dates.mjs';
 
 /** One destination in plain words. */
 function place(destination) {
@@ -49,7 +50,7 @@ export function updatesSummary(state) {
 }
 
 /** When the last update arrived, or that none has yet. */
-export function updatesLast(state, formatTime = at => new Date(at).toLocaleString()) {
+export function updatesLast(state, formatTime = dateAndSeconds) {
   const destinations = (state?.destinations ?? []).filter(destination => destination.profile !== 'none');
   if (!destinations.length) return '';
   const enabled = { ...state, destinations };
