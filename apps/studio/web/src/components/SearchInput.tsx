@@ -33,6 +33,7 @@ export function SearchInput({
           size="icon"
           className="search-input-clear"
           aria-label="Clear search"
+          disabled={inputProps?.disabled}
           onClick={() => { onChange(""); input.current?.focus(); }}
         >
           <X size={13} aria-hidden="true" />

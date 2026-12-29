@@ -251,6 +251,14 @@ try{
   await page.getByRole('button',{name:'Clear search',exact:true}).click();
   assert.equal(await page.getByRole('checkbox').count(),10,'clearing the search brings every repository back');
   assert.equal(await filter.evaluate(input=>input===document.activeElement),true);
+  // A save takes the picker's controls with it: the search keeps its text until the save ends.
+  await filter.fill('platform-3');
+  readDelay=1500;
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  assert.equal(await filter.isDisabled(),true);
+  assert.equal(await page.getByRole('button',{name:'Clear search',exact:true}).isDisabled(),true,'the search cannot be cleared while its box is disabled');
+  await filter.waitFor({state:'detached'});
+  readDelay=0;
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
   if(process.env.SOURCE_BRANCH_SCREENSHOT)await page.screenshot({path:process.env.SOURCE_BRANCH_SCREENSHOT});
