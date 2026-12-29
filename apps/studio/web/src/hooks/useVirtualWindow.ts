@@ -121,6 +121,7 @@ export function useVirtualWindow({
   };
 
   const [windowState, setWindowState] = useState<{ start: number; end: number; topPad: number; bottomPad: number }>(initialWindow);
+  // An index, not a message id: a row removed above the target during a jump makes it land one row off.
   const pendingScrollIndexRef = useRef<number | null>(null);
   const [pendingScrollTick, setPendingScrollTick] = useState(0);
 

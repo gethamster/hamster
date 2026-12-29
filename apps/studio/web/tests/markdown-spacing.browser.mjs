@@ -49,6 +49,13 @@ try {
   assert.ok(metrics.pGap <= 12, `expected compact paragraph gap <= 12px (no extra newline gap), got ${metrics.pGap}px`);
   assert.ok(metrics.liGap <= 4, `expected compact list-item gap <= 4px (no extra newline gap), got ${metrics.liGap}px`);
   assert.ok(metrics.codeHeight >= metrics.codeLineHeight * 2.5, `expected multi-line code block to preserve line breaks, got height ${metrics.codeHeight}px`);
+  // A table wider than its column scrolls from the keyboard, with a ring to show it has focus.
+  const table = page.getByRole('region', { name: 'Table', exact: true });
+  await page.keyboard.press('Tab');
+  assert.equal(await table.evaluate(element => element === document.activeElement), true, 'Tab reaches a wide table');
+  assert.notEqual(await table.evaluate(element => getComputedStyle(element).boxShadow), 'none', 'A focused table shows a ring');
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(element => element.scrollLeft > 0, await table.elementHandle());
   assert.deepEqual(errors, []);
   console.log('MarkdownView resets white-space: normal inside MessageBubble while preserving <pre> and plain-text user bubbles.');
 } finally {
