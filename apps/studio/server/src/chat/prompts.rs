@@ -6158,7 +6158,7 @@ pub(super) async fn route_reply(
             && !prompt_options(&p.detail).is_empty()
             && presence_check(&message.text)
     }) && let Some(asked) = &prompt
-        && !ended::is_over(state, asked, message).await?
+        && !ended::is_over(state, asked).await?
     {
         return Ok(Some(
             "Yes, I'm here. The choices above are still open.".into(),
@@ -6373,12 +6373,14 @@ pub(super) async fn route_reply(
                 )
                 .await?;
                 // Words under questions the thread no longer waits on are an ordinary message.
-                // Only a choice one of them offered is still meant for it.
+                // Only a choice that an ended one offered is still meant for it: it carries the
+                // conversation on (`ended::reply`). A question the thread stopped following takes
+                // no words from here, because nobody would post what Chief says to the answer.
                 let (mut over, mut asking) = (Vec::new(), Vec::new());
                 for row in open_rows {
-                    if ended::is_over(state, &row, message).await? {
+                    if ended::is_ended(state, &row).await? {
                         over.push(row);
-                    } else {
+                    } else if !ended::is_over(state, &row).await? {
                         asking.push(row);
                     }
                 }
@@ -7163,6 +7165,11 @@ pub(crate) async fn click(
         if !sentence.is_empty() {
             worker::tell(install, &message, &sentence).await?;
         }
+        return Ok(true);
+    }
+    if ended::is_over(state, &prompt).await? {
+        let sentence = ended::refuse_click(state, install, &prompt, event_id).await?;
+        worker::tell(install, &message, sentence).await?;
         return Ok(true);
     }
     if prompt.kind == "overflow" && click.option == SHOW {
