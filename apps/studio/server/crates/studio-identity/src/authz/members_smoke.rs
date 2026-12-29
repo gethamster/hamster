@@ -1,13 +1,12 @@
 //! Compare `read members` with the previous per-grant policy check on a large organization.
-//! This fixture has project and thread owners but no conversations. All grants should still match.
+//! This fixture has project and thread owners but no conversations. Only thread ownership is counted.
 use super::listing_smoke::{BEFORE, Fixture};
 use super::*;
 use std::time::{Duration, Instant};
 
-/// The previous members query with the expected zero count for this fixture.
+/// The previous members query, including all owner grants.
 const MEMBERS_BEFORE: &str = concat!(
-    "SELECT jsonb_build_object('omittedOwnerGrantCount',0,",
-    "'memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',",
+    "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',",
     "{MEMBER_ACCESS}",
     ",'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),'grants',",
     "COALESCE((SELECT jsonb_agg(jsonb_build_object('grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,'expiresAt',g.expires_at,'via',grp.name,'resource',jsonb_build_object('id',res.id,'kind',res.kind,'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) ORDER BY r.name,g.id) FROM authz_grants g ",
@@ -41,7 +40,8 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     let before_sql = MEMBERS_BEFORE.replace("{MEMBER_ACCESS}", MEMBER_ACCESS);
     let (now, now_took) = new_listing(&mut tx, &f).await?;
     let (old, old_took) = old_listing(&mut tx, &f, &before_sql).await?;
-    assert_eq!(now, old, "project and thread owner grants stay listed");
+    let expected: Vec<_> = old.into_iter().map(count_thread_ownership).collect();
+    assert_eq!(now, expected, "only thread owner grants become counts");
     let shown: usize = now
         .iter()
         .map(|m| m["grants"].as_array().map_or(0, Vec::len))
@@ -69,6 +69,19 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     );
     tx.rollback().await?;
     Ok(())
+}
+
+// Only automatic grants in this fixture use the reserved Owner roles. Derive the expected
+// count from the old visible rows independently of the new query's source filter.
+fn count_thread_ownership(mut member: Value) -> Value {
+    let grants = member["grants"].as_array_mut().expect("member grants");
+    let before = grants.len();
+    grants.retain(|g| {
+        g["resource"]["kind"] != "thread" || !g["role"].as_str().unwrap().starts_with("Owner: ")
+    });
+    let omitted = before - grants.len();
+    member["omittedOwnerGrantCount"] = json!(omitted);
+    member
 }
 
 type Listed = (Vec<serde_json::Value>, Duration);

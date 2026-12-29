@@ -4,16 +4,22 @@ use events::tests::{member, state_for};
 use studio_db::test_util::isolated;
 use uuid::Uuid;
 
-async fn conversation(state: &AppState, owner: &Grant, private: bool) -> anyhow::Result<Uuid> {
+async fn owned_resource(
+    state: &AppState,
+    owner: &Grant,
+    kind: &str,
+    private: bool,
+) -> anyhow::Result<Uuid> {
     let id = Uuid::new_v4();
     let mut tx = state.pool.begin().await?;
     sqlx::query(
         "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,private) \
-         VALUES($1,$2,$3,$3,'conversation',$4,$5)",
+         VALUES($1,$2,$3,$3,$4,$5,$6)",
     )
     .bind(id)
     .bind(owner.org_id)
     .bind(owner.project_id)
+    .bind(kind)
     .bind(owner.actor_id)
     .bind(private)
     .execute(&mut *tx)
@@ -24,6 +30,14 @@ async fn conversation(state: &AppState, owner: &Grant, private: bool) -> anyhow:
         .await?;
     tx.commit().await?;
     Ok(id)
+}
+
+async fn seed_ownership(state: &AppState, owner: &Grant) -> anyhow::Result<()> {
+    for _ in 0..16 {
+        owned_resource(state, owner, "conversation", false).await?;
+        owned_resource(state, owner, "thread", false).await?;
+    }
+    Ok(())
 }
 
 async fn grant_editor(
@@ -57,9 +71,7 @@ async fn postgres_members_size() -> anyhow::Result<()> {
         let state = state_for(pool).await?;
         let owner = member(&state, "Owner").await?;
         let before = list(&state, &owner).await?;
-        for _ in 0..32 {
-            conversation(&state, &owner, false).await?;
-        }
+        seed_ownership(&state, &owner).await?;
         // Include both the agent's text and the structured result. Only the count should grow.
         let after = list(&state, &owner).await?;
         let bytes = serde_json::to_vec(&after)?.len();
@@ -80,7 +92,7 @@ async fn postgres_members_size() -> anyhow::Result<()> {
 }
 
 /// Older projects can have a separate grant for each owner action. An administrator must
-/// still be able to identify each one after the owner starts many conversations.
+/// still be able to identify each one alongside many conversations and threads.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema"]
 async fn postgres_members_project_owner() -> anyhow::Result<()> {
@@ -109,9 +121,7 @@ async fn postgres_members_project_owner() -> anyhow::Result<()> {
                 "{action}"
             );
         }
-        for _ in 0..32 {
-            conversation(&state, &owner, false).await?;
-        }
+        seed_ownership(&state, &owner).await?;
         let listed = list(&state, &reader).await?;
         let row = with_id(
             &listed["structuredContent"]["members"],
@@ -123,15 +133,15 @@ async fn postgres_members_project_owner() -> anyhow::Result<()> {
             assert_eq!(shown["role"], role, "missing project grant {id}");
             assert_eq!(shown["resource"]["id"], json!(owner.project_id));
         }
-        let conversations: i64 = sqlx::query_scalar(
+        let omitted: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM authz_grants g JOIN resources r ON r.id=g.resource_id \
-             WHERE r.kind='conversation' AND g.subject_id=$1",
+             WHERE r.kind IN ('conversation','thread') AND g.subject_id=$1",
         )
         .bind(owner.actor_id)
         .fetch_one(&pool)
         .await?;
-        assert!(conversations > 32);
-        assert_eq!(row["omittedOwnerGrantCount"], conversations);
+        assert!(omitted > 32);
+        assert_eq!(row["omittedOwnerGrantCount"], omitted);
         Ok(())
     })
     .await
@@ -144,18 +154,21 @@ async fn postgres_members_explicit_grant() -> anyhow::Result<()> {
         let state = state_for(pool.clone()).await?;
         let owner = member(&state, "Owner").await?;
         let teammate = viewer(&state, &owner, "Teammate").await?;
-        let id = conversation(&state, &owner, false).await?;
-        let grant = grant_editor(&state, id, "user", teammate.actor_id).await?;
-        let listed = list(&state, &owner).await?;
-        let row = with_id(
-            &listed["structuredContent"]["members"],
-            "memberId",
-            teammate.actor_id,
-        );
-        let shown = with_id(&row["grants"], "grantId", grant);
-        assert_eq!(shown["resource"]["id"], json!(id));
-        assert_eq!(shown["role"], "Editor");
-        assert_eq!(row["omittedOwnerGrantCount"], 0);
+        for kind in ["conversation", "thread"] {
+            let id = owned_resource(&state, &owner, kind, false).await?;
+            let grant = grant_editor(&state, id, "user", teammate.actor_id).await?;
+            let listed = list(&state, &owner).await?;
+            let row = with_id(
+                &listed["structuredContent"]["members"],
+                "memberId",
+                teammate.actor_id,
+            );
+            let shown = with_id(&row["grants"], "grantId", grant);
+            assert_eq!(shown["resource"]["id"], json!(id));
+            assert_eq!(shown["resource"]["kind"], kind);
+            assert_eq!(shown["role"], "Editor");
+            assert_eq!(row["omittedOwnerGrantCount"], 0);
+        }
         Ok(())
     })
     .await
@@ -168,7 +181,7 @@ async fn postgres_members_owner_count() -> anyhow::Result<()> {
         let state = state_for(pool.clone()).await?;
         let owner = member(&state, "Owner").await?;
         let org = owner.org_id;
-        let id = conversation(&state, &owner, false).await?;
+        let id = owned_resource(&state, &owner, "conversation", false).await?;
         let group = group_with(&pool, org, "Viewer", "allow", false).await?;
         sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
             .bind(org).bind(group).bind(owner.actor_id).execute(&pool).await?;
@@ -208,10 +221,12 @@ async fn postgres_members_visibility() -> anyhow::Result<()> {
         let reader = viewer(&state, &owner, "Administrator").await?;
         organization_administrator(&pool, &reader).await?;
         let group = group_with(&pool, owner.org_id, "Viewer", "allow", false).await?;
-        let visible = conversation(&state, &owner, false).await?;
-        let private = conversation(&state, &owner, true).await?;
+        let visible = owned_resource(&state, &owner, "conversation", false).await?;
+        let private = owned_resource(&state, &owner, "conversation", true).await?;
+        let thread = owned_resource(&state, &owner, "thread", true).await?;
         let shown = grant_editor(&state, visible, "group", group).await?;
         let hidden = grant_editor(&state, private, "group", group).await?;
+        let hidden_thread = grant_editor(&state, thread, "group", group).await?;
         let listed = list(&state, &reader).await?;
         let read = &listed["structuredContent"];
         let entry = with_id(&read["groups"], "groupId", group);
@@ -221,6 +236,7 @@ async fn postgres_members_visibility() -> anyhow::Result<()> {
             json!(visible)
         );
         assert!(with_id(grants, "grantId", hidden).is_null());
+        assert!(with_id(grants, "grantId", hidden_thread).is_null());
         let row = with_id(&read["members"], "memberId", owner.actor_id);
         let expected: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM authz_grants WHERE resource_id=$1 AND subject_type='user'",
