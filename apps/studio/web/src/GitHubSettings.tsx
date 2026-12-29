@@ -136,7 +136,7 @@ export function GitHubAccount({ embedded = false }: { embedded?: boolean } = {})
       <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {!data.account && <p role="alert" className="text-sm text-destructive">Connect your GitHub account. Deliveries you start cannot open pull requests on GitHub until your GitHub account is connected.</p>}
       {data.account?.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.</p>}
-      {data.account?.relinkToList && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
+      {data.account?.relinkToList && !data.account.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
       <DividedList card>
         <DetailRow icon={<GitBranch size={16} />} title={data.account?.login ?? 'Not connected'}
           meta={data.account ? `Connected ${new Date(data.account.linkedAt).toLocaleString()}` : undefined}
