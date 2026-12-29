@@ -129,6 +129,7 @@ fn detail(wf: &Value) -> Option<String> {
         "message" => text("Waiting for a message"),
         "failed" => text("The agent session failed; retry it"),
         "blocked" | "retry" | "environment_stopped" => text("Delivery needs attention"),
+        "environment" if wf["sandboxQueue"] == true => wf["message"].as_str().map(str::to_owned),
         "environment" if wf["waitsForMachine"] == true => text("Waiting for a free machine"),
         "environment" => text("Preparing the delivery environment"),
         _ => None,
@@ -323,7 +324,11 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
             (true, false) => status("in_progress", None, Value::Null),
         };
     }
-    status("in_progress", detail(wf), Value::Null)
+    let mut result = status("in_progress", detail(wf), Value::Null);
+    if wf["sandboxQueue"] == true {
+        result["label"] = json!("Queued");
+    }
+    result
 }
 
 /// The stored facts of each of `ids`, in one statement.
@@ -966,6 +971,12 @@ mod tests {
 
     #[test]
     fn a_start_says_when_it_waits_for_a_free_machine() {
+        let queued = read_with(
+            json!({"key":"in_progress","state":"Working","waitingFor":{"kind":"environment","sandboxQueue":true,"message":"All 9 sandbox places are taken."}}),
+            BASE,
+        );
+        assert_eq!(queued["label"], "Queued");
+        assert_eq!(queued["detail"], "All 9 sandbox places are taken.");
         let start = |waiting: Value| {
             let attention = json!({"key":"in_progress","state":"Working","waitingFor":waiting});
             read_with(attention, BASE)["detail"].clone()

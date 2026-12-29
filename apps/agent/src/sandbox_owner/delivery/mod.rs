@@ -180,6 +180,7 @@ impl Owner {
             Err(error) => (Err(error), None),
         };
         let sandbox = self.renew_refused_creation(thread, created)?;
+        self.capacity.available();
         self.store.update(thread, |r| Record {
             sandbox_id: Some(sandbox.id.clone()),
             claude_subscription: subscribed.then_some(member.clone()),
@@ -372,6 +373,9 @@ impl Owner {
         sandbox: &str,
         generation: i64,
     ) -> Result<()> {
+        if self.capacity.subject() == Some(thread) {
+            self.capacity.available();
+        }
         let hold = self.drain.hold_boot();
         let started = std::time::Instant::now();
         let record = self.store.get(thread)?.clone();
@@ -494,6 +498,9 @@ impl Owner {
         self.starts_begun.remove(thread);
         if let Some(record) = record {
             self.store.remove(thread)?;
+            if record.sandbox_id.is_some() {
+                self.capacity.available();
+            }
             self.store
                 .record(json!({"event": "retired", "threadId": thread,
                 "sandboxName": record.name, "sandboxId": record.sandbox_id}));

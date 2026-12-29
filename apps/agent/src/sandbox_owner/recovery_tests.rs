@@ -523,6 +523,9 @@ impl Placement for Scripted {
             sandbox.id == admitted.sandbox_id,
             "admitted sandbox identity changed"
         );
+        if sandbox.trouble == Some(placement::Trouble::Quota) {
+            return Err(capacity::disk_wait());
+        }
         // Access's readiness wait settles on a sandbox no node takes yet.
         if sandbox.unschedulable {
             return Err(backoff::no_capacity("OpenShell readiness wait returned"));
@@ -1459,6 +1462,35 @@ async fn thread_capacity_refusal_retains_identity_without_delete_or_create_churn
     let activations = h.sent("activate").await;
     assert_eq!(activations.len(), 1, "it boots once ready");
     assert_eq!(activations[0]["sandboxId"], id);
+}
+
+#[tokio::test]
+async fn disk_quota_wait_reuses_the_admitted_sandbox_without_a_stop_or_delete() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::Quota);
+    for _ in 0..3 {
+        let error = h.owner.converge(&first).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<capacity::Full>(),
+            Some(&capacity::Full::Disk)
+        );
+    }
+    assert_eq!(h.placement.calls(), [format!("create {NAME}")]);
+    let id = format!("{NAME}-id");
+    assert_eq!(
+        h.owner.store.records[THREAD].sandbox_id.as_deref(),
+        Some(id.as_str())
+    );
+    *h.placement.trouble.lock().unwrap() = None;
+    let _ = h.owner.converge(&first).await;
+    assert_eq!(
+        h.placement.calls(),
+        [format!("create {NAME}"), format!("start {NAME}")]
+    );
+    assert_eq!(h.sent("activate").await[0]["sandboxId"], id);
 }
 
 /// Studio asks again for the environment of a thread whose sandbox the owner deleted when it
@@ -6796,6 +6828,11 @@ async fn thirty_nine_retained_workspaces_are_paced_and_do_not_delay_startup() {
         "a generation change must not rescan stopped predecessors"
     );
     assert_eq!(h.owner.retained_checks.len(), 39);
+    let report = h
+        .owner
+        .capacity
+        .report(Instant::now(), &h.owner.store.records);
+    assert_eq!(report["paused"].as_array().unwrap().len(), 39);
     // A later observed restart is stopped by the periodic revalidation.
     for until in h.owner.retained_checks.values_mut() {
         *until = Instant::now();

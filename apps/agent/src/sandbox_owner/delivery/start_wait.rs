@@ -48,6 +48,7 @@ impl Owner {
     ) -> Option<anyhow::Error> {
         let now = Instant::now();
         match presence {
+            Presence::Quota => Some(capacity::disk_wait()),
             Presence::Unschedulable => {
                 self.unschedulable_since
                     .entry(thread.to_owned())

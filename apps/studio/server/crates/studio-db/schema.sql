@@ -1756,6 +1756,7 @@ CREATE TABLE public.delivery_sandbox_offer (
     id boolean DEFAULT true NOT NULL,
     sizes text[] NOT NULL,
     reported_at timestamp with time zone DEFAULT now() NOT NULL,
+    sandbox_capacity jsonb,
     CONSTRAINT delivery_sandbox_offer_id_check CHECK (id)
 );
 
@@ -4473,6 +4474,8 @@ CREATE TABLE public.team_delivery_environments (
     stop_requested_at timestamp with time zone,
     machine_wait_at timestamp with time zone,
     machine_wait_kind text,
+    sandbox_wait text,
+    sandbox_wait_at timestamp with time zone,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );

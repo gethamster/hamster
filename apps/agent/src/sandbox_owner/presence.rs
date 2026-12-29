@@ -16,6 +16,8 @@ pub enum Presence {
     /// The sandbox exists but waits for a node to take it, as while its node pool
     /// scales up.
     Unschedulable,
+    /// The controller waits for storage quota on this same sandbox.
+    Quota,
     /// The provider put its start to sleep, as after five minutes without a node. It
     /// refuses to stop it, and takes another start of the same sandbox.
     Asleep,
@@ -68,9 +70,11 @@ pub fn classify(recorded: Option<&str>, lookup: Result<Option<Sandbox>, String>)
             Phase::Failed => Presence::Failed(match sandbox.trouble {
                 Some(Trouble::StartTimedOut) => Failure::StartTimedOut,
                 Some(Trouble::Gone) => Failure::Gone,
+                Some(Trouble::Quota) => return Presence::Quota,
                 Some(Trouble::DiskLost) => return Presence::DiskLost,
                 None => Failure::Other,
             }),
+            _ if sandbox.trouble == Some(Trouble::Quota) => Presence::Quota,
             _ if sandbox.trouble == Some(Trouble::DiskLost) => Presence::DiskLost,
             _ if sandbox.asleep => Presence::Asleep,
             _ if sandbox.unschedulable => Presence::Unschedulable,

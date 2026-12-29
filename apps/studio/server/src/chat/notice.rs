@@ -42,6 +42,7 @@ fn is_notice(change: &str) -> bool {
 /// Tone dots: ⚪ active/ended, 🔵 waiting/question/review, 🟠 held/blocked/failed, 🟢 done/merged.
 fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static str) {
     match change {
+        "progress" if data["sandboxQueue"] == true => ("Queued", "⚪", "waiting for a sandbox."),
         "started" | "progress" => ("Working", "⚪", "work is in progress."),
         "ready" => ("Waiting", "🔵", "it waits for a reply in this thread."),
         "question" => (
@@ -119,6 +120,9 @@ fn heading(data: &Value) -> &str {
 /// The plain text a notification and a client without cards show: what happened, no link.
 pub(crate) fn fallback(change: &str, data: &Value, muted: bool) -> String {
     let line = match stage(change, data).2 {
+        _ if change == "progress" && data["sandboxQueue"] == true => {
+            words(&data["progress"]).unwrap_or("waiting for a sandbox.")
+        }
         // A reply typed under a mute is dropped, so it isn't asked for.
         _ if muted && change == "question" => "the delivery has a question for you.",
         line => line,

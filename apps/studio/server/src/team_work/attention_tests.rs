@@ -589,7 +589,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         lost_reason: None,
         moving: false,
         wake_requested: false,
-        held_for_capacity: false,
+        capacity_wait: None,
         machine_wait: None,
         question: Some((
             Uuid::new_v4(),
@@ -627,7 +627,7 @@ fn failed(change_merged: bool, can_code: bool) -> Signals {
         lost_reason: None,
         moving: false,
         wake_requested: false,
-        held_for_capacity: false,
+        capacity_wait: None,
         machine_wait: None,
         question: None,
         delivery: None,
@@ -976,9 +976,9 @@ fn activity_precedence_covers_human_waits_sleep_capacity_backoff_and_continuatio
         next_attempt_at: now + chrono::Duration::seconds(30),
     });
     assert_eq!(derive_activity(&s, now)["reason"], "backoff");
-    s.held_for_capacity = true;
+    s.capacity_wait = Some("Waiting".into());
     assert_eq!(derive_activity(&s, now)["reason"], "capacity");
-    s.held_for_capacity = false;
+    s.capacity_wait = None;
     s.delivery.as_mut().unwrap().next_attempt_at = now;
     assert_eq!(derive_activity(&s, now)["reason"], "wake");
     for state in ["blocked", "exhausted"] {
@@ -1085,7 +1085,7 @@ fn activity_starting_and_serving_outrank_capacity_and_backoff() {
     s.state = "running".into();
     s.environment = Some("active".into());
     s.serving = true;
-    s.held_for_capacity = true;
+    s.capacity_wait = Some("Waiting".into());
     s.delivery = Some(Delivery {
         id: Uuid::new_v4(),
         state: "queued".into(),
@@ -1185,12 +1185,12 @@ fn a_thread_that_waits_for_a_machine_says_so_and_gives_no_time() {
     // The team's own limit is the reason people can act on, and a thread that sleeps waits
     // for nothing.
     let held = Signals {
-        held_for_capacity: true,
+        capacity_wait: Some("All 9 sandbox places are taken.".into()),
         ..waiting("requested", Waits::New)
     };
     let message = environment(&held).unwrap()["message"].clone();
     assert!(
-        message.as_str().unwrap().starts_with("Queued:"),
+        message.as_str().unwrap().starts_with("All 9 sandbox"),
         "{message}"
     );
     let asleep = Signals {

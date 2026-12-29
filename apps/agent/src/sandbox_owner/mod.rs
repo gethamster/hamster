@@ -23,6 +23,7 @@ mod agent_bundle;
 mod alert;
 mod backoff;
 mod boot;
+mod capacity;
 mod cleanup;
 mod config;
 #[cfg(test)]
@@ -199,6 +200,7 @@ struct Owner {
     /// since (`Owner::disk_stays_lost`). Apart from `start_failing`: refusals from before
     /// say nothing about the disk.
     disk_lost: HashMap<String, (Instant, u32)>,
+    capacity: capacity::Capacity,
     /// Team workspaces and threads whose own sandbox waits to start
     /// (`workspace/start_wait.rs`, `delivery/start_wait.rs`).
     start_waits: workspace::start_wait::StartWaits,
@@ -594,6 +596,7 @@ impl Owner {
             move_refusals: HashMap::new(),
             start_failing: HashMap::new(),
             disk_lost: HashMap::new(),
+            capacity: Default::default(),
             start_waits: Default::default(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
@@ -692,6 +695,7 @@ impl Owner {
         if let Some(event) = wait.ready(Instant::now()) {
             self.store.record(event);
         }
+        let mut budgeted = false;
         let mut next_provider_migration = Instant::now();
         loop {
             if Instant::now() >= next_provider_migration {
@@ -711,8 +715,14 @@ impl Owner {
                 .iter()
                 .map(|size| size.name())
                 .collect();
-            match self.api(json!({"action": "desired", "sizes": sizes})).await {
+            let mut request = json!({"action":"desired","sizes":sizes});
+            if budgeted {
+                request["sandboxCapacity"] =
+                    self.capacity.report(Instant::now(), &self.store.records);
+            }
+            match self.api(request).await {
                 Ok(desired) => {
+                    budgeted = desired["sandboxBudget"] == true;
                     let environments = desired["environments"]
                         .as_array()
                         .cloned()
@@ -745,6 +755,13 @@ impl Owner {
                                 env["kind"] == "workspace" && &env["projectId"] == pending.project()
                             })
                     });
+                    if self.capacity.subject().is_some_and(|thread| {
+                        !environments
+                            .iter()
+                            .any(|env| env["threadId"] == thread && env["phase"] == "requested")
+                    }) {
+                        self.capacity.available();
+                    }
                     self.ready_watch.retain(
                         &environments
                             .iter()
@@ -842,7 +859,25 @@ impl Owner {
                             );
                             self.publish_workspace_start_status(&env).await;
                         }
+                        // A refusal on this poll also covers later creates on the same
+                        // poll. Existing sandboxes, including wakes, still get their turn.
+                        let new_thread = budgeted
+                            && env["kind"] == "thread"
+                            && env["want"] == "run"
+                            && env["phase"] == "requested"
+                            && env["sandboxId"].is_null();
+                        if new_thread && self.capacity.cooling(Instant::now()) {
+                            continue;
+                        }
                         let result = self.converge(&env).await;
+                        if new_thread
+                            && let Err(error) = &result
+                            && self.capacity.refused(key, error, Instant::now())
+                        {
+                            self.store
+                                .record(json!({"event":"sandbox_quota_full","subject":key}));
+                            continue;
+                        }
                         if let Err(error) = &result {
                             self.start_waits.note(&subject, error, Instant::now());
                         }
@@ -1654,6 +1689,7 @@ impl Owner {
                     self.delete_before_reallocation(thread, &authority, &prior.name, &sandbox)
                         .await?;
                 }
+                Presence::Quota => return Err(capacity::disk_wait()),
                 Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
                 Presence::Asleep => bail!("the sandbox's start sleeps; retrying"),
                 // Stuck in another phase: a provider restart keeps its files. One that does
@@ -1876,7 +1912,9 @@ impl Owner {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        if refused_replay(&error) {
+        if refused_replay(&error)
+            || error.downcast_ref::<capacity::Full>() == Some(&capacity::Full::Create)
+        {
             self.store.update(key, |r| Record {
                 creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                 ..r
@@ -2334,7 +2372,7 @@ impl Owner {
                     .await;
                 false
             }
-            Presence::Unschedulable | Presence::DiskLost => {
+            Presence::Quota | Presence::Unschedulable | Presence::DiskLost => {
                 let state = "sandbox stayed unschedulable";
                 self.not_serving(key, &record, generation, state, true, Loss::Uncounted)
                     .await;
