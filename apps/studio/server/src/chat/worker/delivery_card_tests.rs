@@ -1,6 +1,7 @@
 //! The delivery card in the Slack thread that started the delivery, when no event draws it.
 use super::slack_fixture::{Member, on_large_stack, with_linked_member};
 use super::*;
+use crate::integrations::conversations::fake_harness::Environment;
 use axum::{Json, Router};
 use std::sync::{Arc, Mutex};
 
@@ -35,16 +36,30 @@ fn shown(calls: &Calls, path: &str, text: &str) -> Vec<String> {
 
 /// A delivery thread titled "Add export" whose work is in `state`.
 async fn delivery(m: &Member, state: &str) -> anyhow::Result<Uuid> {
-    let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
-        .bind(thread).bind(m.org).bind(m.project).bind(m.actor).bind(conversation).execute(&m.pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Add export','Brief','delivery')")
-        .bind(thread).execute(&m.pool).await?;
+    let thread = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+        .bind(thread).bind(m.org).bind(m.project).bind(m.actor).execute(&m.pool).await?;
+    work(m, thread, "Add export", state).await?;
+    Ok(thread)
+}
+
+/// The delivery work of `thread`, in `state`.
+pub(super) async fn work(m: &Member, thread: Uuid, title: &str, state: &str) -> anyhow::Result<()> {
+    let conversation = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+        .bind(conversation).bind(m.org).bind(m.project).bind(thread).bind(m.actor).execute(&m.pool).await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,'Brief','delivery')",
+    )
+    .bind(thread)
+    .bind(title)
+    .execute(&m.pool)
+    .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(conversation).bind(m.org).bind(thread).bind(m.project).bind(m.actor).bind(thread.to_string()).execute(&m.pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture',$7)")
         .bind(thread).bind(m.org).bind(m.project).bind(conversation).bind(m.actor).bind(m.grant.id).bind(state).execute(&m.pool).await?;
-    Ok(thread)
+    Ok(())
 }
 
 /// Runs `body` as the linked member, on a stack the real commands fit.
@@ -59,8 +74,9 @@ where
     on_large_stack(move || with_linked_member(name, slack, body))
 }
 
-/// Links `thread` to the Slack thread as Chief's finished reply does.
-async fn link(m: &Member, thread: Uuid) -> anyhow::Result<()> {
+/// Links the newest of `threads` to the Slack thread, as Chief's finished reply that names them
+/// does.
+pub(super) async fn link(m: &Member, threads: &[Uuid]) -> anyhow::Result<()> {
     let install = super::super::install(&m.state, m.install)
         .await?
         .expect("install");
@@ -71,7 +87,8 @@ async fn link(m: &Member, thread: Uuid) -> anyhow::Result<()> {
         thread: "1850.1".into(),
         state: "working",
     };
-    let result = json!({"startedThreads":[{"threadId":thread}]});
+    let started: Vec<_> = threads.iter().map(|id| json!({"threadId":id})).collect();
+    let result = json!({"startedThreads":started});
     remember_deliveries(&m.state, &install, &ask, m.link, &result).await?;
     Ok(())
 }
@@ -83,27 +100,84 @@ async fn link(m: &Member, thread: Uuid) -> anyhow::Result<()> {
 fn postgres_a_delivery_already_in_line_when_it_is_linked_shows_its_wait() -> anyhow::Result<()> {
     let (router, calls) = slack();
     run("delivery_card_wait", router, move |m| async move {
-        let wait = "All 9 sandbox places are taken.";
+        const PLACES: [&str; 2] = [
+            "STUDIO_THREAD_SANDBOX_CONCURRENCY",
+            "STUDIO_THREAD_SANDBOX_LIMIT",
+        ];
+        let _environment = Environment::keys(&PLACES);
+        for places in PLACES {
+            // SAFETY: this database test runs alone in its process, which it restores.
+            unsafe { std::env::set_var(places, "1") };
+        }
+        // The one place is taken by other work.
+        let running = delivery(&m, "running").await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase) VALUES($1,'openshell','active')")
+            .bind(running).execute(&m.pool).await?;
         let queued = delivery(&m, "queued").await?;
-        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,sandbox_wait) VALUES($1,'openshell',$2)")
-            .bind(queued).bind(wait).execute(&m.pool).await?;
-        link(&m, queued).await?;
+        sqlx::query(
+            "INSERT INTO team_delivery_environments(thread_id,provider) VALUES($1,'openshell')",
+        )
+        .bind(queued)
+        .execute(&m.pool)
+        .await?;
+        link(&m, &[queued]).await?;
         // The same reply read again.
-        link(&m, queued).await?;
-        let cards = shown(&calls, "/chat.postMessage", wait);
-        assert_eq!(cards.len(), 1, "{cards:?}");
+        link(&m, &[queued]).await?;
+        let cards = shown(&calls, "/chat.postMessage", "in line for a sandbox");
+        assert_eq!(cards.len(), 1, "{:?}", calls.lock().unwrap());
         assert!(
             cards[0].contains("*Queued*") && cards[0].contains("Add export"),
             "{cards:?}"
         );
+        Ok(())
+    })
+}
 
-        // One that has its sandbox waits for its own news.
-        let running = delivery(&m, "running").await?;
-        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,sandbox_wait) VALUES($1,'openshell','active',$2)")
-            .bind(running).bind(wait).execute(&m.pool).await?;
+/// Whatever happened to a delivery before the link, its card shows where it stands at the link.
+#[test]
+#[ignore = "requires TEST_DATABASE_URL"]
+fn postgres_a_linked_delivery_shows_where_it_stands_once() -> anyhow::Result<()> {
+    let (router, calls) = slack();
+    run("delivery_card_standing", router, move |m| async move {
+        for (state, stage) in [
+            ("running", "*Working*"),
+            ("blocked", "*Blocked*"),
+            ("failed", "*Failed*"),
+            ("stopped", "*Stopped*"),
+            ("completed", "*Done*"),
+        ] {
+            let thread = delivery(&m, state).await?;
+            calls.lock().unwrap().clear();
+            link(&m, &[thread]).await?;
+            link(&m, &[thread]).await?;
+            let cards = shown(&calls, "/chat.postMessage", "Add export");
+            assert_eq!(cards.len(), 1, "{state}: {:?}", calls.lock().unwrap());
+            assert!(cards[0].contains(stage), "{state}: {cards:?}");
+        }
+        Ok(())
+    })
+}
+
+/// A later reply names every delivery its conversation started. The Slack thread stays with the
+/// newest and its card, wherever the reply lists it.
+#[test]
+#[ignore = "requires TEST_DATABASE_URL"]
+fn postgres_a_later_reply_keeps_the_newest_deliverys_card() -> anyhow::Result<()> {
+    let (router, calls) = slack();
+    run("delivery_card_newest", router, move |m| async move {
+        let older = delivery(&m, "completed").await?;
+        let newer = delivery(&m, "running").await?;
+        link(&m, &[newer, older]).await?;
+        assert_eq!(shown(&calls, "/chat.postMessage", "*Working*").len(), 1);
         calls.lock().unwrap().clear();
-        link(&m, running).await?;
+        link(&m, &[older, newer]).await?;
         assert!(shown(&calls, "/chat.postMessage", "").is_empty());
+        let (followed, carded): (Uuid, bool) = sqlx::query_as(
+            "SELECT resource_id,notice_card->>'ts' IS NOT NULL FROM intelligence_channel_threads",
+        )
+        .fetch_one(&m.pool)
+        .await?;
+        assert_eq!((followed, carded), (newer, true));
         Ok(())
     })
 }
@@ -121,7 +195,7 @@ fn postgres_a_stop_pressed_on_the_card_names_who_stopped_it() -> anyhow::Result<
             .execute(&m.pool)
             .await?;
         let thread = delivery(&m, "running").await?;
-        link(&m, thread).await?;
+        link(&m, &[thread]).await?;
         let token = Uuid::new_v4();
         sqlx::query("UPDATE intelligence_channel_threads SET notice_card=$2 WHERE resource_id=$1")
             .bind(thread)

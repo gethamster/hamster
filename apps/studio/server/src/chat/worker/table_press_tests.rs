@@ -794,3 +794,39 @@ fn postgres_the_single_cards_answer_as_before() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+/// A delivery that finished before Chief's reply linked it to the Slack thread still gets its
+/// card there: where its change stands, with the link to that change.
+#[test]
+#[ignore = "requires TEST_DATABASE_URL and knowledge storage; local Slack and Our Git fixtures"]
+fn postgres_a_delivery_finished_before_the_link_shows_its_change() -> anyhow::Result<()> {
+    use super::delivery_card_tests::{link, work};
+    with_table("finished_delivery_card", 0, 1, |w| async move {
+        let thread: Uuid =
+            sqlx::query_scalar("SELECT thread_id FROM source_submissions WHERE id=$1")
+                .bind(w.changes[0])
+                .fetch_one(&w.member.pool)
+                .await?;
+        work(&w.member, thread, "change 0", "completed").await?;
+        link(&w.member, &[thread]).await?;
+        link(&w.member, &[thread]).await?;
+        let cards: Vec<String> = w
+            .slack
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path == "/chat.postMessage")
+            .map(|(_, sent)| sent["blocks"].to_string())
+            .filter(|blocks| blocks.contains("*In review*"))
+            .collect();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        assert!(
+            cards[0].contains("change 0")
+                && cards[0].contains("Full change")
+                && cards[0].contains(&w.changes[0].to_string()),
+            "{cards:?}"
+        );
+        Ok(())
+    })
+}

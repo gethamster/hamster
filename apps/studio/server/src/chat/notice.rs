@@ -507,25 +507,18 @@ pub(super) async fn settle(state: &AppState, delivery: Uuid) -> AppResult<()> {
     show_in_origins(state, delivery, &change, &key, &data, Some(&from)).await
 }
 
-/// Shows the wait of a delivery that was already in line for a sandbox when its chat thread was
-/// linked to it: that news came before the link, and no event brings it again.
-pub(super) async fn show_wait(state: &AppState, delivery: Uuid) -> AppResult<()> {
-    let waiting: Option<(String, String)> = sqlx::query_as(
-        "SELECT t.title,e.sandbox_wait FROM workspace_threads t \
-         JOIN team_delivery_environments e ON e.thread_id=t.id \
-         WHERE t.id=$1 AND e.sandbox_wait IS NOT NULL \
-           AND (e.phase='requested' OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL))",
-    )
-    .bind(delivery)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some((title, wait)) = waiting else {
-        return Ok(());
-    };
-    let data = serde_json::json!({"threadId": delivery, "title": title, "change": "progress",
-        "progress": wait, "sandboxQueue": true});
-    let key = notice_key("progress", &data);
-    show_in_origins(state, delivery, "progress", &key, &data, None).await
+/// Shows where `delivery` stands now, as `connection` reads it: for a delivery whose news came
+/// before its chat thread was linked to it, and no event brings that again.
+pub(super) async fn show_now(
+    state: &AppState,
+    connection: Uuid,
+    project: Uuid,
+    delivery: Uuid,
+) -> AppResult<()> {
+    match crate::system_mcp::events::thread_now(state, connection, project, delivery).await? {
+        Some(data) => show_update(state, &data).await,
+        None => Ok(()),
+    }
 }
 
 // Ordinary progress edits share a key for a whole stage. A changed queue
@@ -544,7 +537,10 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
     if event["name"] != "thread.updated" {
         return Ok(());
     }
-    let data = &event["data"];
+    show_update(state, &event["data"]).await
+}
+
+async fn show_update(state: &AppState, data: &Value) -> AppResult<()> {
     let change = notice_change(data);
     if !is_notice(change) {
         return Ok(());

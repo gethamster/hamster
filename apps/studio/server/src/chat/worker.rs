@@ -7590,7 +7590,8 @@ fn answer(result: &Value) -> String {
 /// `<channel>:<thread>`). A second delivery or record-only thread in that same Slack thread
 /// updates `resource_id` and `last_notice` so comments on the newer thread still mirror back.
 /// A new delivery gets a new card. Replaying the same ask keeps its message and buttons.
-/// The phase already on the thread is the baseline: the answer itself says it started.
+/// What happened before the link reached no card, and no event says it again: a delivery without
+/// a card is shown where it stands now.
 pub(super) async fn remember_deliveries(
     state: &AppState,
     install: &Install,
@@ -7598,71 +7599,81 @@ pub(super) async fn remember_deliveries(
     link: Uuid,
     result: &Value,
 ) -> AppResult<()> {
-    let Some(threads) = result["startedThreads"].as_array() else {
-        return Ok(());
-    };
-    if threads.is_empty() {
+    let started: Vec<Uuid> = result["startedThreads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| Uuid::parse_str(thread["threadId"].as_str()?).ok())
+        .collect();
+    if started.is_empty() {
         return Ok(());
     }
+    // An ask names every thread its conversation ever started, and the Slack thread follows the
+    // newest. Linking an older one again would drop the newest one's card.
+    let newest: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resources WHERE id=ANY($1) ORDER BY created_at DESC,id DESC LIMIT 1",
+    )
+    .bind(&started)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(delivery) = newest else {
+        return Ok(());
+    };
     let external = super::audience::conversation_is_external(install, &ask.conversation).await;
-    for thread in threads {
-        let Some(delivery) = thread["threadId"]
-            .as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-        else {
-            continue;
-        };
-        let current = sqlx::query("SELECT phase, revision FROM workspace_threads WHERE id=$1")
-            .bind(delivery)
-            .fetch_optional(&state.pool)
-            .await?;
-        let noticed = current.map(|row| {
-            format!(
-                "{}:{}",
-                row.get::<String, _>("phase"),
-                row.get::<i32, _>("revision")
-            )
-        });
-        // The install id is the channel connection. The member who asked is the audience
-        // this row records; a missing resource is not an origin yet, so the answer still posts.
-        sqlx::query(
-            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET
-               resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice,
-               notice_card = CASE WHEN intelligence_channel_threads.resource_id = EXCLUDED.resource_id
-                                  THEN intelligence_channel_threads.notice_card END",
-        )
-        .bind(ask.install)
-        .bind(&ask.conversation)
-        .bind(&ask.thread)
-        .bind(delivery)
-        .bind(noticed.as_deref())
-        .bind(link)
-        .bind(external)
-        .execute(&state.pool)
-        .await?;
-        let starter = sqlx::query(
-            "SELECT l.actor_id, r.project_id FROM chat_links l JOIN resources r ON r.id=$2 WHERE l.id=$1",
-        )
-        .bind(link)
+    let current = sqlx::query("SELECT phase, revision FROM workspace_threads WHERE id=$1")
         .bind(delivery)
         .fetch_optional(&state.pool)
         .await?;
-        if let Some(row) = starter
-            && let Some(project) = row.get::<Option<Uuid>, _>("project_id")
-            && let Err(error) = super::thread_list::ensure_origin_feed(
-                state,
-                ask.install,
-                row.get("actor_id"),
-                project,
-            )
+    let noticed = current.map(|row| {
+        format!(
+            "{}:{}",
+            row.get::<String, _>("phase"),
+            row.get::<i32, _>("revision")
+        )
+    });
+    // The install id is the channel connection. The member who asked is the audience
+    // this row records; a missing resource is not an origin yet, so the answer still posts.
+    let uncarded: Option<bool> = sqlx::query_scalar(
+        "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET
+           resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice,
+           notice_card = CASE WHEN intelligence_channel_threads.resource_id = EXCLUDED.resource_id
+                              THEN intelligence_channel_threads.notice_card END
+         RETURNING notice_card->>'ts' IS NULL",
+    )
+    .bind(ask.install)
+    .bind(&ask.conversation)
+    .bind(&ask.thread)
+    .bind(delivery)
+    .bind(noticed.as_deref())
+    .bind(link)
+    .bind(external)
+    .fetch_optional(&state.pool)
+    .await?;
+    let starter = sqlx::query(
+        "SELECT l.actor_id, l.connection_id, r.project_id FROM chat_links l JOIN resources r ON r.id=$2 WHERE l.id=$1",
+    )
+    .bind(link)
+    .bind(delivery)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((row, project)) = starter.and_then(|row| {
+        let project = row.get::<Option<Uuid>, _>("project_id")?;
+        Some((row, project))
+    }) else {
+        return Ok(());
+    };
+    if let Err(error) =
+        super::thread_list::ensure_origin_feed(state, ask.install, row.get("actor_id"), project)
             .await
-        {
-            tracing::warn!(%error, "origin conversation feed not started yet");
-        }
-        // The answer still posts when the card cannot.
-        if let Err(error) = super::notice::show_wait(state, delivery).await {
-            tracing::warn!(%error, %delivery, "waiting delivery's card not shown");
-        }
+    {
+        tracing::warn!(%error, "origin conversation feed not started yet");
+    }
+    // The answer still posts when the card cannot.
+    if uncarded == Some(true)
+        && let Err(error) =
+            super::notice::show_now(state, row.get("connection_id"), project, delivery).await
+    {
+        tracing::warn!(%error, %delivery, "linked delivery's card not shown");
     }
     Ok(())
 }
@@ -13160,6 +13171,7 @@ pub(in crate::chat) mod tests {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod delivery_card_tests;
 #[cfg(test)]
 mod followup_tests;

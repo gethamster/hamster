@@ -30,12 +30,14 @@ pub(crate) mod chat;
 pub(crate) mod message;
 pub mod observe;
 pub mod settings;
+mod standing;
 pub(crate) mod store;
 mod sweep;
 pub(crate) mod thread_list_feed;
 pub mod updates;
 
 pub(crate) use activity::record_activity_observed;
+pub(crate) use standing::thread_now;
 pub(crate) use sweep::{Direct, current_chat_proposal, deliver_activity_now, sweep};
 pub use sweep::{INTERVAL, run};
 
