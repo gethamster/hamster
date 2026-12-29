@@ -104,12 +104,12 @@ pub(super) fn closed(asked: &Asked, change: &str) -> CardElement {
             "rejected" => "Closed without merging.",
             _ => "No longer waiting on a review.",
         };
-        let line = format!("{} · {state}", asked.text);
-        return super::review_ask::one_line(&match change {
-            "approved" | "merged" => Status::Done.label(&line),
-            "rejected" | "stopped" | "closed" => Status::Ended.label(&line),
-            _ => line,
-        });
+        let state = match change {
+            "approved" | "merged" => Status::Done.label(state),
+            "rejected" | "stopped" | "closed" => Status::Ended.label(state),
+            _ => state.to_owned(),
+        };
+        return super::review_ask::one_line(&format!("{} · {state}", asked.text));
     }
     let state = if change == "answered" {
         Status::Done.label("Answered.")

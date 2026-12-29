@@ -104,8 +104,7 @@ async fn blocked(
 /// The direct message sent when the delivery could not start. `receipt` sends Markdown.
 fn start_failed(origin: &str, media_id: Uuid, thread_url: &str) -> String {
     format!(
-        "{} {PRODUCT_NAME} could not start the cloud sandbox build. Click Build prototype again to retry. Meanwhile, [open the prototype in {PRODUCT_NAME}]({}) or [open its thread]({thread_url}).",
-        Status::Attention.icon(),
+        "{PRODUCT_NAME} could not start the cloud sandbox build. Click Build prototype again to retry. Meanwhile, [open the prototype in {PRODUCT_NAME}]({}) or [open its thread]({thread_url}).",
         prototype_url(origin, media_id)
     )
 }

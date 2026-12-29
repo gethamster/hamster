@@ -446,7 +446,7 @@ fn receipt_blocks(
         .map(|url| format!(" · <{url}|Follow in Slack>"))
         .unwrap_or_default();
     vec![mrkdwn_section(&format!(
-        "{} *{escaped_title}* {done}.\n{verb}: <{url}|Open thread in Hamster>{follow}",
+        "*{escaped_title}* {} {done}.\n{verb}: <{url}|Open thread in Hamster>{follow}",
         status.icon()
     ))]
 }
@@ -993,8 +993,7 @@ fn local_failed(origin: &str, title: &str, thread: Uuid) -> String {
         .collect();
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     format!(
-        "{} Your local agent did not get “{title}”. Make sure your agent is running and connected in [Settings → Agents]({agents}). Then click Build prototype again to retry, or choose the cloud sandbox. The prototype is on [its thread in {PRODUCT_NAME}]({thread}).",
-        Status::Attention.icon(),
+        "Your local agent did not get “{title}”. Make sure your agent is running and connected in [Settings → Agents]({agents}). Then click Build prototype again to retry, or choose the cloud sandbox. The prototype is on [its thread in {PRODUCT_NAME}]({thread}).",
         agents = agents_url(origin),
         thread = thread_url(origin, thread),
     )
@@ -1470,7 +1469,7 @@ mod tests {
         let thread = Uuid::new_v4();
         let message = local_failed(ORIGIN, "Pricing [x](https://evil)\n> *Sim*", thread);
         assert!(
-            message.starts_with("⚠️ Your local agent did not get “Pricing xhttps://evil Sim”."),
+            message.starts_with("Your local agent did not get “Pricing xhttps://evil Sim”."),
             "{message}"
         );
         assert!(

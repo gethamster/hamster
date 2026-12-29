@@ -935,7 +935,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         assert_eq!(param(5, "thread_ts"), shared_origin.thread);
         let ask: Vec<Value> = serde_json::from_str(&param(5, "blocks"))?;
         let ask_json = serde_json::to_string(&ask)?;
-        assert!(ask[0]["text"]["text"].as_str().unwrap().starts_with("💬 <@U01MEMBER> *Load the soundfont first* is ready for your review.\nLoad the soundfont"), "{ask_json}");
+        assert!(ask[0]["text"]["text"].as_str().unwrap().starts_with("<@U01MEMBER> *Load the soundfont first* is ready for your review.\nLoad the soundfont"), "{ask_json}");
         assert!(ask_json.contains("Evidence attached. 2 files, +12 −3."), "{ask_json}");
         assert!(ask_json.contains("Approve and merge") && ask_json.contains("Request changes"), "{ask_json}");
         assert!(ask_json.contains("Open change in Hamster") && ask_json.contains("https://example.test/change"), "{ask_json}");
@@ -959,7 +959,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         let method = calls.lock().unwrap()[8].0.clone();
         assert_eq!((method.as_str(), param(8, "ts").as_str()), ("chat.update", "6.000100"));
         let closed = param(8, "blocks");
-        assert!(closed.contains("*Load the soundfont first* · Merged.") && !closed.contains("Approve"), "{closed}");
+        assert!(closed.contains("*Load the soundfont first* · ✓ Merged.") && !closed.contains("Approve"), "{closed}");
         assert!(stored(&pool, &shared_origin).await?.0.asked.is_none());
 
         // In a second conversation, the review is asked there too.
@@ -982,7 +982,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         assert_eq!(calls.lock().unwrap().len(), 12);
         assert_eq!(param(11, "ts"), "11.000100");
         let decided = param(11, "blocks");
-        assert!(decided.contains("*Load the soundfont first* · Changes requested by <@U01MEMBER>.") && !decided.contains("Approve"), "{decided}");
+        assert!(decided.contains("*Load the soundfont first* · 💬 Changes requested by <@U01MEMBER>.") && !decided.contains("Approve"), "{decided}");
         assert!(stored(&pool, &dm_origin).await?.0.asked.is_none());
 
         Ok(())
@@ -1159,7 +1159,7 @@ async fn postgres_question_is_its_own_message_naming_who_it_waits_on_and_closes_
         assert_eq!(method(6),"chat.postMessage");
         let first:Value=serde_json::from_str::<Vec<Value>>(&blocks(6))?.remove(0);
         assert_eq!((first["type"].as_str(),first["text"]["type"].as_str()),(Some("section"),Some("mrkdwn")),"{first}");
-        assert!(first["text"]["text"].as_str().unwrap().starts_with("💬 <@UEYAL> *Add CSV export*\nWhich account?"),"{first}");
+        assert!(first["text"]["text"].as_str().unwrap().starts_with("<@UEYAL> *Add CSV export*\nWhich account?"),"{first}");
         assert!(param(6,"text").starts_with("<@UEYAL> "),"{}",param(6,"text"));
         // Waiting for a reply after its turn names who it waits on, and the open question closes.
         assert!(send("ready",data.clone(),90,copy(&origin,None)).await?);

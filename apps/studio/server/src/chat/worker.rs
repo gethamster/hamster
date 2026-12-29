@@ -7140,10 +7140,10 @@ async fn post_ask(
         }
         // Chief's steps stay above the answer that replaces the streamed text.
         let mut steps = streaming::cards(install, conversation, thread, edit.ts).await;
-        if let Some((status, title)) = edit.outcome {
-            streaming::summarize(&mut steps, status, title);
+        if let Some((status, label)) = edit.outcome {
+            streaming::summarize(&mut steps, status, &status.label(label));
             if status != Status::Done {
-                fallback = format!("{title}\n{fallback}");
+                fallback = format!("{label}\n{fallback}");
                 use_fallback = true;
             }
         }
@@ -7383,7 +7383,7 @@ impl Ask {
             } else {
                 let mut body = format!("{}{}", text, media.map_or("", |m| &m.text));
                 if outcome != Status::Done {
-                    body = format!("{title}\n{body}");
+                    body = format!("{label}\n{body}");
                 }
                 if to == "answered" {
                     bounded_answer(&body, origin, invocation)
@@ -7396,7 +7396,7 @@ impl Ask {
                 install,
                 stream.as_deref().map(|ts| streaming::Edit {
                     ts,
-                    outcome: Some((outcome, &title)),
+                    outcome: Some((outcome, label)),
                     conversation_url: (!overflow.is_empty()
                         || continuation_media.is_some_and(|m| {
                             !m.text.is_empty()

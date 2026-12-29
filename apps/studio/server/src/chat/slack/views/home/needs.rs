@@ -4,7 +4,6 @@ use super::super::{cut, plain};
 use super::blocks::{Item, LINE, MORE, REVIEW, ROW, Room, escape, layouts, line};
 use super::charts::Kind;
 use super::model::{Group, Primary, Row, age};
-use crate::chat::status::Status;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -136,12 +135,7 @@ fn meta(row: &Row, now: chrono::DateTime<chrono::Utc>) -> String {
     if let Some(at) = row.at {
         words.push(age(at, now));
     }
-    let byline = words.join("  ·  ");
-    if row.kind == Kind::Message && !is_access(row) {
-        byline
-    } else {
-        row.status.unwrap_or(Status::Waiting).label(&byline)
-    }
+    words.join("  ·  ")
 }
 
 fn item(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Item {
@@ -160,12 +154,7 @@ fn item(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Item {
 /// The top line: how many wait, and Mark all seen while any teammate message waits.
 fn top(waiting: usize, messages: usize, default: bool) -> Value {
     let scope = if default { "  ·  your DM project" } else { "" };
-    let label = format!("{waiting} waiting on you{scope}");
-    let text = if waiting > 0 {
-        mrkdwn(&Status::Waiting.label(&label))
-    } else {
-        mrkdwn(&label)
-    };
+    let text = mrkdwn(&format!("{waiting} waiting on you{scope}"));
     if messages == 0 {
         return json!({"type":"section","text":text});
     }
@@ -325,7 +314,7 @@ mod tests {
             "between groups only"
         );
         let top = drawn(&blocks[..1]);
-        assert_eq!(top[0]["text"]["text"], "💬 4 waiting on you");
+        assert_eq!(top[0]["text"]["text"], "4 waiting on you");
         assert_eq!(top[1]["elements"][0]["action_id"], SEEN);
         assert!(top[1]["elements"][0]["confirm"].is_object());
         let labels: Vec<&str> = drawn(&blocks)

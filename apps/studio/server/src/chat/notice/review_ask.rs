@@ -74,7 +74,7 @@ pub(super) fn message(install: &Install, review: &Review, user: &str) -> (CardEl
     }
     let mut children = vec![
         CardChild::Text {
-            content: Status::Waiting.label(&lead),
+            content: lead,
             style: TextStyle::Plain,
         },
         CardChild::Text {
@@ -144,9 +144,9 @@ pub(super) fn decided(provider: Provider, asked: &Asked, approve: bool, user: &s
         Status::Waiting
     };
     one_line(&format!(
-        "{} {} · {verb} by {}.",
-        status.icon(),
+        "{} · {} {verb} by {}.",
         asked.text,
+        status.icon(),
         provider.mention(user)
     ))
 }

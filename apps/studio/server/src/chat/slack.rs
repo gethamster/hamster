@@ -2499,28 +2499,18 @@ fn plain(text: &str) -> Value {
 
 /// A card's grey first line: what it is, who and where (with clickable thread link when known),
 /// then when. Who and where are people's words, so they are a `plain_text` element of their own.
-fn card_context(card: &Value, waiting: bool) -> Option<Value> {
+fn card_context(card: &Value) -> Option<Value> {
     let mut elements = Vec::new();
     // A bold label first, so a code change to merge never reads as a decision proposal.
     if let Some(tag) = super::prompts::card_tag(card) {
-        let label = format!("*{}*", tag.to_uppercase());
-        let text = if waiting {
-            Status::Waiting.label(&label)
-        } else {
-            label
-        };
-        elements.push(json!({"type": "mrkdwn", "text": text}));
+        elements.push(json!({"type": "mrkdwn", "text": format!("*{}*", tag.to_uppercase())}));
     }
     if let Some(words) = card["context"]
         .as_str()
         .map(str::trim)
         .filter(|w| !w.is_empty())
     {
-        if waiting && (card["kind"] == "discovery_input" || words.starts_with("Question for you")) {
-            elements.push(plain(&Status::Waiting.label(words)));
-        } else {
-            elements.push(plain(words));
-        }
+        elements.push(plain(words));
     }
     let mut rest = Vec::new();
     if let Some(thread_title) = card["thread"]["title"]
@@ -2570,10 +2560,10 @@ fn format_bold_statement(statement: &str, cap: usize) -> Option<String> {
 /// header (with clickable thread link and timestamp when present), full bold statement (preferring
 /// `body` over truncated `title` so it is shown once without truncation), optional quoted message
 /// or reviewer note, optional rationale, and optional grey source/stats line.
-fn card_top_blocks(card: &Value, waiting: bool) -> Vec<Value> {
+fn card_top_blocks(card: &Value) -> Vec<Value> {
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
     let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
-        .chain(card_context(card, waiting))
+        .chain(card_context(card))
         .collect();
     // Prefer `body` over `title` when both exist (e.g. `headline()` truncated `title` at 80 chars
     // and kept the full text in `body`), so the full statement is shown once and never duplicated.
@@ -2658,7 +2648,7 @@ pub(crate) fn prompt_card_blocks(
         return Vec::new();
     };
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
-    let mut blocks = card_top_blocks(card, true);
+    let mut blocks = card_top_blocks(card);
     if let Some(descriptions) = option_descriptions_mrkdwn(options) {
         blocks.push(json!({
             "type": "section",
@@ -2757,7 +2747,7 @@ pub(crate) fn alignment_card_blocks(
     link: &str,
     thread_url: Option<&str>,
 ) -> Vec<Value> {
-    let mut blocks = card_top_blocks(card, true);
+    let mut blocks = card_top_blocks(card);
     let mut elements = Vec::new();
     if !revises {
         elements.push(json!({
@@ -2831,14 +2821,16 @@ pub(crate) fn alignment_progress_blocks(
         "reject" => "Reject",
         other => other,
     };
-    let status = format!("{} Recording {label}…", Status::InProgress.icon());
-    let mut blocks = card_top_blocks(card, false);
+    let status = format!("Recording {label}…");
+    let mut blocks = card_top_blocks(card);
     let open = if link.is_empty() {
         String::new()
     } else {
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
-    blocks.push(context(format!("{status}{open}")));
+    blocks.push(context(
+        Status::InProgress.label(&format!("{status}{open}")),
+    ));
     (status, blocks)
 }
 
@@ -2926,8 +2918,7 @@ pub(crate) fn prompt_set_blocks(questions: &[SetQuestion<'_>], link: &str) -> Ve
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
-            "{} {PRODUCT_NAME} needs your input · {} question{}",
-            Status::Waiting.icon(),
+            "{PRODUCT_NAME} needs your input · {} question{}",
             questions.len(),
             if questions.len() == 1 { "" } else { "s" }
         )),
@@ -3011,7 +3002,7 @@ pub(crate) fn prompt_set_progress_blocks(
     } else {
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
-    let status = format!("{} {status_line}{open}", Status::InProgress.icon());
+    let status = format!("{status_line}{open}");
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
@@ -3029,7 +3020,7 @@ pub(crate) fn prompt_set_progress_blocks(
             "text": {"type": "mrkdwn", "text": api::bounded_section(&format!("*{}. {}*", idx + 1, escaped(&q_cut)))},
         }));
     }
-    blocks.push(context(status.clone()));
+    blocks.push(context(Status::InProgress.label(&status)));
     fallback_lines.push(api::plain(&status));
     (fallback_lines.join("\n"), blocks)
 }
@@ -3065,11 +3056,10 @@ pub(crate) fn prompt_set_outcome_blocks(
             people.push(by);
         }
     }
-    let check = Status::Done.icon();
     let footer = if people.is_empty() {
-        format!("{check} Answered in {supabuild}{when}")
+        format!("Answered in {supabuild}{when}")
     } else {
-        format!("{check} Answered by {}{when}{open}", people.join(", "))
+        format!("Answered by {}{when}{open}", people.join(", "))
     };
     let mut blocks = vec![
         json!({"type": "divider"}),
@@ -3106,7 +3096,7 @@ pub(crate) fn prompt_set_outcome_blocks(
             "text": {"type": "mrkdwn", "text": api::bounded_section(&summary_lines.join("\n\n"))},
         }));
     }
-    blocks.push(context(footer.clone()));
+    blocks.push(context(Status::Done.label(&footer)));
     fallback_lines.push(api::plain(&footer));
     (fallback_lines.join("\n"), blocks)
 }
@@ -3177,18 +3167,17 @@ pub(crate) fn progress_blocks(
     } else {
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
-    let working = Status::InProgress.icon();
     let status = match progress {
         PromptProgress::Recording { choice } => {
             let label = escaped(&cut(choice.trim(), 120));
-            format!("{working} Recording *{label}*…{open}")
+            format!("Recording *{label}*…{open}")
         }
         PromptProgress::WakingChief { choice } => {
             let label = escaped(&cut(choice.trim(), 120));
-            format!("{working} Waking {PRODUCT_NAME} to deliver *{label}*…{open}")
+            format!("Waking {PRODUCT_NAME} to deliver *{label}*…{open}")
         }
         PromptProgress::LoadingItems => {
-            format!("{working} Loading waiting items…{open}")
+            format!("Loading waiting items…{open}")
         }
     };
     let card = &detail["card"];
@@ -3198,8 +3187,8 @@ pub(crate) fn progress_blocks(
             card_fallback_text(question, card),
             api::plain(&status)
         );
-        let mut blocks = card_top_blocks(card, false);
-        blocks.push(context(status));
+        let mut blocks = card_top_blocks(card);
+        blocks.push(context(Status::InProgress.label(&status)));
         return (text, blocks);
     }
     let plain_status = api::plain(&status);
@@ -3213,7 +3202,7 @@ pub(crate) fn progress_blocks(
         }));
         format!("{question}\n{plain_status}")
     };
-    blocks.push(context(status));
+    blocks.push(context(Status::InProgress.label(&status)));
     (text, blocks)
 }
 
@@ -3523,10 +3512,9 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     } else {
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
-    let check = Status::Done.icon();
     let said = outcome["answer"].as_str().map(str::trim);
-    let line = if let Some(note) = note {
-        format!("{}{when}{open}", escaped(&cut(note, 300)))
+    let (status, line) = if let Some(note) = note {
+        (None, format!("{}{when}{open}", escaped(&cut(note, 300))))
     } else if detail["decide"] == true {
         // Normalize Decision footer actor display consistently across Slack and Studio outcomes:
         // prefer the member's display name (`name`, matching Studio-settled decisions and the
@@ -3588,27 +3576,29 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             }
             None => (String::new(), open),
         };
-        format!(
-            "{} *{done}*{who}{when}{reason}{build}{sync_links}{trailing_open}",
-            mark.icon()
+        (
+            Some(mark),
+            format!("*{done}*{who}{when}{reason}{build}{sync_links}{trailing_open}"),
         )
     } else if detail["card"]["kind"] == "approval" {
         let done = said.unwrap_or("Settled");
         let label = format!("*{}*{when}{open}", escaped(done));
-        if done.starts_with("Approved") {
-            Status::Done.label(&label)
+        let status = if done.starts_with("Approved") {
+            Some(Status::Done)
         } else if done.starts_with("Rejected") {
-            Status::Ended.label(&label)
+            Some(Status::Ended)
         } else {
-            label
-        }
+            None
+        };
+        (status, label)
     } else if detail["from"].is_string() && outcome["by"].is_null() {
         // A teammate's message (or several on one card) settled away from this card: what the
         // member did, and where, when no reply was recorded here.
-        match answer {
-            Some(answer) => format!("{check} {answer}{when}"),
-            None => format!("{check} Answered in {supabuild}{when}"),
-        }
+        let line = match answer {
+            Some(answer) => format!("{answer}{when}"),
+            None => format!("Answered in {supabuild}{when}"),
+        };
+        (Some(Status::Done), line)
     } else if detail["card"]["kind"] == "discovery_input" {
         let thread_url = detail["card"]["thread"]["url"]
             .as_str()
@@ -3617,9 +3607,9 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             Some(url) => format!(" · <{url}|Open thread>"),
             None => open.clone(),
         };
-        match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+        let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
             (Some(answer), Some(user), _) => {
-                format!("{check} {answer} — answered by <@{user}>{when}{open_target}")
+                format!("{answer} — answered by <@{user}>{when}{open_target}")
             }
             (Some(answer), None, Some(name)) => {
                 let extra = thread_url
@@ -3627,55 +3617,58 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
                     .map(|url| format!(" · <{url}|Open thread>"))
                     .unwrap_or_default();
                 format!(
-                    "{check} Answered: {answer} by {} in {supabuild}{when}{extra}",
+                    "Answered: {answer} by {} in {supabuild}{when}{extra}",
                     escaped(name)
                 )
             }
             (Some(answer), None, None) => {
                 if open_target.is_empty() {
-                    format!("{check} Answered: {answer} in {supabuild}{when}")
+                    format!("Answered: {answer} in {supabuild}{when}")
                 } else {
-                    format!("{check} Answered: {answer}{when}{open_target}")
+                    format!("Answered: {answer}{when}{open_target}")
                 }
             }
             (None, Some(user), _) => {
-                format!("{check} Answered by <@{user}>{when}{open_target}")
+                format!("Answered by <@{user}>{when}{open_target}")
             }
             (None, None, _) => {
                 let extra = thread_url
                     .filter(|url| *url != link)
                     .map(|url| format!(" · <{url}|Open thread>"))
                     .unwrap_or_default();
-                format!("{check} Answered in {supabuild}{when}{extra}")
+                format!("Answered in {supabuild}{when}{extra}")
             }
-        }
+        };
+        (Some(Status::Done), line)
     } else {
-        match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+        let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
             (Some(answer), Some(user), _) => {
-                format!("{check} {answer} — answered by <@{user}>{when}")
+                format!("{answer} — answered by <@{user}>{when}")
             }
             (Some(answer), None, Some(name)) => {
-                format!("{check} {answer} by {} in {supabuild}{when}", escaped(name))
+                format!("{answer} by {} in {supabuild}{when}", escaped(name))
             }
             (Some(answer), None, None) => {
-                format!("{check} {answer} in {supabuild}{when}")
+                format!("{answer} in {supabuild}{when}")
             }
-            (None, Some(user), _) => format!("{check} Answered by <@{user}>{when}"),
-            (None, None, _) => format!("{check} Answered in {supabuild}{when}"),
-        }
+            (None, Some(user), _) => format!("Answered by <@{user}>{when}"),
+            (None, None, _) => format!("Answered in {supabuild}{when}"),
+        };
+        (Some(Status::Done), line)
+    };
+    let notice = api::plain(&line);
+    let line = match status {
+        Some(status) => status.label(&line),
+        None => line,
     };
     let card = &detail["card"];
     if card.is_object() {
-        let text = format!(
-            "{}\n{}",
-            card_fallback_text(question, card),
-            api::plain(&line)
-        );
-        let mut blocks = card_top_blocks(card, false);
+        let text = format!("{}\n{notice}", card_fallback_text(question, card));
+        let mut blocks = card_top_blocks(card);
         blocks.push(context(line));
         return (text, blocks);
     }
-    let text = format!("{question}\n{}", api::plain(&line));
+    let text = format!("{question}\n{notice}");
     // Legacy prompt row with no card object (or teammate message fallback when unreadable):
     // keeps its question/lead line.
     let blocks = vec![
@@ -6417,7 +6410,7 @@ mod tests {
             "context": "*Mallory* _x_ ~y~ `z` <!here> · repo",
             "thread": {"title": "*Big* _plan_", "url": "https://studio.example/threads/t"},
             "source": "*2 files* · _Evidence_"});
-        let blocks = card_top_blocks(&card, false);
+        let blocks = card_top_blocks(&card);
         let contexts: Vec<&Value> = blocks
             .iter()
             .filter(|block| block["type"] == "context")

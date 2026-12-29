@@ -1458,7 +1458,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
 
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
-        assert!(text.starts_with("💬 **3 messages wait for you**\n"), "{text}");
+        assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
         // A message on no thread opens nowhere in particular, so its time carries no link.
         assert!(text.contains("• Ana · 3 messages, newest just now: “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
@@ -1469,12 +1469,12 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
             detail: json!({"card": {"title": "Use Postgres for carts"}}) }).await?;
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 5);
-        assert!(text.starts_with("💬 **3 messages · 1 question · 1 decision wait for you**\n"), "{text}");
+        assert!(text.starts_with("**3 messages · 1 question · 1 decision wait for you**\n"), "{text}");
         assert!(text.contains("• Decision: “Use Postgres for carts”"), "{text}");
         // Bob answers one message: it leaves the summary.
         worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[2]})).await?;
         let Waiting { text, .. } = waiting(&state, install, "UBOB", &bob).await?;
-        assert!(text.starts_with("💬 **2 messages · "), "{text}");
+        assert!(text.starts_with("**2 messages · "), "{text}");
         assert!(!text.contains("missing"), "{text}");
         // Carol, with nothing asked of her in this DM, sees her own message only.
         let Waiting { text, total, .. } = waiting(&state, install, "UCAROL", &carol).await?;
@@ -1818,7 +1818,7 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
     );
     assert_eq!(
         context_line(&blocks[1]),
-        "💬 *DECISION* For you · proposed by Max"
+        "*DECISION* For you · proposed by Max"
     );
     let statement_block = blocks[2]["text"]["text"].as_str().expect("statement block");
     assert!(
@@ -2045,7 +2045,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let ctx = &context_line(&pending_blocks[1]);
     assert!(
         ctx.starts_with(&format!(
-            "💬 *DECISION* For you · proposed by Max · on <{thread_url}|"
+            "*DECISION* For you · proposed by Max · on <{thread_url}|"
         )),
         "expected clickable thread link in context: {ctx}"
     );
@@ -2089,11 +2089,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
     let (_, resolved_blocks) = outcome_blocks(&lead(&detail), &detail);
     let resolved_ctx = &context_line(&resolved_blocks[1]);
-    assert_eq!(
-        resolved_ctx,
-        ctx.trim_start_matches("💬 "),
-        "resolved card must keep thread link"
-    );
+    assert_eq!(resolved_ctx, ctx, "resolved card must keep thread link");
     let outcome_line = resolved_blocks
         .last()
         .and_then(|b| b["elements"][0]["text"].as_str())
@@ -2134,7 +2130,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     );
     assert_eq!(
         context_line(&fallback_blocks[1]),
-        "💬 *DECISION* For you · proposed by Max"
+        "*DECISION* For you · proposed by Max"
     );
     let fallback_els = fallback_blocks
         .iter()
@@ -2963,7 +2959,10 @@ fn a_closed_message_card_links_to_supabuild() {
                 concat!("✓ Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},
         ])
     );
-    assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
+    assert!(
+        text.starts_with("Ana sent you a message.\nAnswered in "),
+        "{text}"
+    );
 }
 
 #[test]
@@ -3905,6 +3904,13 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
             "title": "Which queue design should we use?",
         }
     });
+    let (notice, progress) =
+        super::super::slack::alignment_progress_blocks(&discovery_detail["card"], "accept", "");
+    assert_eq!(notice, "Recording Accept…");
+    assert_eq!(
+        progress.last().unwrap()["elements"][0]["text"],
+        "● Recording Accept…"
+    );
     let (rec_text, rec_blocks) = progress_blocks(
         &lead(&discovery_detail),
         &discovery_detail,
@@ -3920,7 +3926,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
         .as_str()
         .unwrap();
     assert!(
-        rec_status.contains("Recording *Option A: Single queue*…"),
+        rec_status.starts_with("● Recording *Option A: Single queue*…"),
         "{rec_status}"
     );
     assert!(rec_status.contains("Open in Hamster"), "{rec_status}");
@@ -3929,7 +3935,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
         "{rec_status}"
     );
     assert!(
-        rec_text.contains("Recording *Option A: Single queue*"),
+        rec_text.contains("\nRecording *Option A: Single queue*"),
         "{rec_text}"
     );
 
@@ -6434,6 +6440,20 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
     ];
     let blocks = prompt_set_blocks(&qs, "https://s/#ask");
     assert!(blocks.len() <= 50);
+    assert_eq!(
+        blocks[1]["elements"][0]["text"],
+        format!("{PRODUCT_NAME} needs your input · 2 questions")
+    );
+    let (notice, progress) = super::super::slack::prompt_set_progress_blocks(
+        &["Which rollout?"],
+        "",
+        "Recording answers…",
+    );
+    assert_eq!(notice, "1. Which rollout?\nRecording answers…");
+    assert_eq!(
+        progress.last().unwrap()["elements"][0]["text"],
+        "● Recording answers…"
+    );
 
     // Q1 section shows the question only — option descriptions are on radio options, not duplicated.
     let q1_section = blocks
@@ -6514,9 +6534,10 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
     let (fallback, out_blocks) =
         prompt_set_outcome_blocks(&outcomes, Some(1_700_000_000), "https://s/#ask");
     assert!(fallback.contains("Staged canary"));
+    assert!(fallback.contains("\nAnswered by <@U1>"), "{fallback}");
     let shown = serde_json::to_string(&out_blocks).unwrap();
     assert!(
-        shown.contains("Answered by <@U1> ·") && !shown.contains("canary* ·"),
+        shown.contains("✓ Answered by <@U1> ·") && !shown.contains("canary* ·"),
         "{shown}"
     );
     assert!(!out_blocks.iter().any(|b| b["type"] == "actions"));

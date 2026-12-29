@@ -837,11 +837,10 @@ fn mentions(provider: Provider, respondents: &[String]) -> String {
 /// them. The first child is the card's mrkdwn section (its title and status), where a mention
 /// renders as the person's name, as the footer's "Started by" does.
 fn address(provider: Provider, respondents: &[String], card: &mut CardElement) {
-    if let Some(CardChild::Text { content, .. }) = card.children.first_mut() {
-        if !respondents.is_empty() {
-            *content = format!("{} {content}", mentions(provider, respondents));
-        }
-        *content = Status::Waiting.label(content);
+    if !respondents.is_empty()
+        && let Some(CardChild::Text { content, .. }) = card.children.first_mut()
+    {
+        *content = format!("{} {content}", mentions(provider, respondents));
     }
 }
 

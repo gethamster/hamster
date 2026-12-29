@@ -195,8 +195,7 @@ async fn settle(
 /// Slack mrkdwn: the time shows in each reader's own time zone, with a UTC fallback.
 pub(crate) fn first_batch(name: &str, at: &str, link: &str) -> String {
     format!(
-        "{} *{name}* sent its first batch (last received {}). Signals now watches it for repeated errors. <{link}|Settings → Telemetry> shows it.",
-        crate::chat::status::Status::Done.icon(),
+        "*{name}* sent its first batch (last received {}). Signals now watches it for repeated errors. <{link}|Settings → Telemetry> shows it.",
         received(at),
         name = escaped(name),
     )

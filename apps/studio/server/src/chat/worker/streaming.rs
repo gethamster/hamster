@@ -313,7 +313,7 @@ pub(super) async fn stop(
 /// gets a small link below the actions in case Slack refuses a following message.
 pub(super) struct Edit<'a> {
     pub ts: &'a str,
-    /// The turn summary survives the edit that replaces the draft.
+    /// The turn status and plain label. Only the visible card gets the mark.
     pub outcome: Option<(Status, &'a str)>,
     pub conversation_url: Option<String>,
 }
@@ -397,7 +397,8 @@ fn card_blocks(response: &Value, ts: &str) -> Vec<Value> {
 /// Chief stopped to ask something. The questions post next with their own preface, so the
 /// stream keeps only its cards; with none, the stream message goes.
 pub(super) async fn settle_for_questions(install: &Install, channel: &str, thread: &str, ts: &str) {
-    let title = Status::Waiting.label("Waiting for your reply");
+    let label = "Waiting for your reply";
+    let title = Status::Waiting.label(label);
     let mut kept = cards(install, channel, thread, ts).await;
     summarize(&mut kept, Status::Waiting, &title);
     let outcome = if kept.is_empty() {
@@ -405,7 +406,7 @@ pub(super) async fn settle_for_questions(install: &Install, channel: &str, threa
             .await
             .map(drop)
     } else {
-        api::update_blocks(&install.token, channel, ts, &title, kept)
+        api::update_blocks(&install.token, channel, ts, label, kept)
             .await
             .map(drop)
     };
@@ -2467,6 +2468,12 @@ mod tests {
             sent("/chat.stopStream", "chunks"),
             json!([task("Waiting for your reply", "complete")])
         );
+        let update = &calls
+            .iter()
+            .find(|(path, _)| path == "/chat.update")
+            .unwrap()
+            .1;
+        assert_eq!(update["text"], "Waiting for your reply");
         assert_eq!(
             sent("/chat.update", "blocks"),
             json!([{"type":"plan","title":"💬 Waiting for your reply","tasks":[
@@ -2886,6 +2893,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|(method, fields)| method == "/chat.update"
+                    && fields["text"].starts_with("Stopped by you\n")
                     && fields["blocks"].contains("■ Stopped by you")
                     && !fields["blocks"].contains("Answer incomplete"))
         );
@@ -3012,6 +3020,7 @@ mod tests {
             assert!(log.iter().any(|(m, f)| m == "/chat.update"
                 && f["ts"] == "1700.2"
                 && f["blocks"].contains(expected)
+                && f["text"].starts_with("Answer incomplete\n")
                 && f["blocks"].contains("⚠️ Answer incomplete")
                 && f["blocks"].contains("Reply in this thread")));
             log.clear();

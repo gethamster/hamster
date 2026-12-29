@@ -3684,8 +3684,10 @@ const SUMMARY_REFRESH_MINUTES: i32 = 5;
 const SUMMARY_LINES: usize = 5;
 /// A summary line quotes this much of the newest message, or three lines, cut at a word.
 const SUMMARY_QUOTE_CHARS: usize = 280;
+pub(super) const CAUGHT_UP: &str = "All caught up";
+
 pub(crate) fn caught_up() -> String {
-    format!("All caught up {}", Status::Done.icon())
+    format!("{CAUGHT_UP} {}", Status::Done.icon())
 }
 
 /// The words a member types in the DM to see what waits. Anything else goes to the agent.
@@ -4284,11 +4286,7 @@ impl PreparedWaiting {
         .flatten()
         .collect();
         let verb = if total == 1 { "waits" } else { "wait" };
-        let mut lines = vec![format!(
-            "{} **{} {verb} for you**",
-            Status::Waiting.icon(),
-            counts.join(" · ")
-        )];
+        let mut lines = vec![format!("**{} {verb} for you**", counts.join(" · "))];
         for (kind, detail) in rows.iter().take(SUMMARY_LINES - sender_slots) {
             let what = match kind.as_str() {
                 "notice" => "Production incident",
