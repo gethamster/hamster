@@ -158,6 +158,11 @@ async function run(theme) {
     await open();
     await slack.getByText('No one linked').waitFor();
     assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 1, 'the next step is to message the app');
+    const padding = await slack.getByText(/message Hamster Fixture/).evaluate(text => {
+      const { paddingTop, paddingBottom } = getComputedStyle(text.closest('.divided-list-card > *'));
+      return [paddingTop, paddingBottom];
+    });
+    assert.ok(parseFloat(padding[0]) > 0 && padding[0] === padding[1], `The next step keeps clear of the line above it: ${padding}`);
     assert.equal(await slack.getByText(/verify/i).count(), 0, 'no Verify step for an app Studio made');
     await shot('connected');
     // Manage shows neither the Request URL nor the manifest for an app Studio made: Studio set them and keeps them current.
