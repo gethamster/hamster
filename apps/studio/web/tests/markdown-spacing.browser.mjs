@@ -50,12 +50,26 @@ try {
   assert.ok(metrics.liGap <= 4, `expected compact list-item gap <= 4px (no extra newline gap), got ${metrics.liGap}px`);
   assert.ok(metrics.codeHeight >= metrics.codeLineHeight * 2.5, `expected multi-line code block to preserve line breaks, got height ${metrics.codeHeight}px`);
   // A table wider than its column scrolls from the keyboard, with a ring to show it has focus.
-  const table = page.getByRole('region', { name: 'Table', exact: true });
+  const table = page.getByRole('region', { name: Array.from({ length: 12 }, (_, i) => `environment-${i + 1}`).join(', '), exact: true });
   await page.keyboard.press('Tab');
   assert.equal(await table.evaluate(element => element === document.activeElement), true, 'Tab reaches a wide table');
   assert.notEqual(await table.evaluate(element => getComputedStyle(element).boxShadow), 'none', 'A focused table shows a ring');
   await page.keyboard.press('ArrowRight');
   await page.waitForFunction(element => element.scrollLeft > 0, await table.elementHandle());
+  // A table that fits is no Tab stop and has no name; it becomes both when the window narrows, and stops when it widens.
+  const after = page.getByRole('button', { name: 'After the tables' });
+  const narrow = page.getByRole('region', { name: 'Table', exact: true });
+  const focused = locator => locator.evaluate(element => element === document.activeElement);
+  assert.equal(await page.getByRole('region').count(), 1, 'Only the wide table is a named region');
+  await page.keyboard.press('Tab');
+  assert.equal(await focused(after), true, 'Tab skips tables that fit');
+  await page.setViewportSize({ width: 390, height: 800 });
+  await narrow.waitFor();
+  assert.equal(await page.getByRole('region').count(), 2, 'A small table still fits a phone');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await focused(narrow), true, 'Tab reaches a table that no longer fits');
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await narrow.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
   console.log('MarkdownView resets white-space: normal inside MessageBubble while preserving <pre> and plain-text user bubbles.');
 } finally {
