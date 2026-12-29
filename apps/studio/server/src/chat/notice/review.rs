@@ -1189,7 +1189,8 @@ async fn execute_lifecycle(
                 }),
             )
             .await?;
-            let data = lifecycle.to_event_data("stopped", None);
+            let mut data = lifecycle.to_event_data("stopped", None);
+            data["stoppedBy"] = json!(request.user);
             origin.controls =
                 load_controls_for_grant(state, &grant, thread, "stopped", &data).await?;
             let key = worker::bridge_key("stopped", &data);

@@ -107,3 +107,45 @@ fn postgres_a_delivery_already_in_line_when_it_is_linked_shows_its_wait() -> any
         Ok(())
     })
 }
+
+/// A stop pressed on the card names who pressed it, as one from Hamster does. The stop's own event
+/// finds the card already drawn, so it adds no name later.
+#[test]
+#[ignore = "requires TEST_DATABASE_URL"]
+fn postgres_a_stop_pressed_on_the_card_names_who_stopped_it() -> anyhow::Result<()> {
+    let (router, calls) = slack();
+    run("delivery_card_stop", router, move |m| async move {
+        // Slack's answer about a member is remembered, so this one is no other test's.
+        sqlx::query("UPDATE chat_links SET external_user_id='U_STOPPER' WHERE id=$1")
+            .bind(m.link)
+            .execute(&m.pool)
+            .await?;
+        let thread = delivery(&m, "running").await?;
+        link(&m, thread).await?;
+        let token = Uuid::new_v4();
+        sqlx::query("UPDATE intelligence_channel_threads SET notice_card=$2 WHERE resource_id=$1")
+            .bind(thread)
+            .bind(json!({"ts":"1850.2","lifecycle":{"token":token,"stage":"started","title":"Add export"}}))
+            .execute(&m.pool).await?;
+        let install = super::super::install(&m.state, m.install)
+            .await?
+            .expect("install");
+        let press = json!({"team":"T_TEST","lifecycle":{
+            "user":"U_STOPPER","channel":"C_TEST","ts":"1850.2","thread_ts":"1850.1",
+            "token":token,"action":"stop","operation":Uuid::new_v4()}});
+        assert!(super::super::notice::review::handle(&m.state, &install, &press).await?);
+        let state: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&m.pool)
+            .await?;
+        assert_eq!(state, "stopped");
+        let named = "Stopped by <@U_STOPPER>.";
+        assert_eq!(
+            shown(&calls, "/chat.update", named).len(),
+            1,
+            "{:?}",
+            calls.lock().unwrap()
+        );
+        Ok(())
+    })
+}
