@@ -98,8 +98,8 @@ function Obligation({ check, model, project, focus, suffix, ask }: {
       <span className="min-w-0 flex-1 text-sm wrap-anywhere">{check.displayName || check.name}</span>
       {['Fixing', 'Running'].includes(label) && <HamsterLogo size={11} className="shrink-0 text-muted-foreground motion-safe:animate-spin" />}
     </CollapsibleTrigger>
-    {source?.kind==='decision' && !details && <a className="mb-2 inline-flex max-w-full items-center gap-1 text-xs underline decoration-border underline-offset-2"
-      href={knowledgeUrl({project,doc:source.id,version:source.revision})}><Gavel size={13} aria-hidden />
+    {source?.kind==='decision' && !details && <a className="mb-2 inline-flex max-w-full items-center gap-1 text-xs underline decoration-border underline-offset-2" title={title}
+      href={knowledgeUrl({project,doc:source.id,version:source.revision})}><Gavel size={13} className="shrink-0" aria-hidden />
       <span className="truncate">{title}</span>{source.revision && <span className="shrink-0">· {source.revision.slice(0,7)}</span>}
     </a>}
     <CollapsibleContent className="mb-2.5 ml-1.5 grid min-w-0 gap-1 border-l pl-3 text-xs text-muted-foreground wrap-anywhere">
