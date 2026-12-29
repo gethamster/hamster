@@ -190,9 +190,9 @@ project, never from the request.
 
 ### Limits today
 
-- Holds work on Foundry only. Installs outside Foundry do not receive them yet, so a
-  `rollout` hold does not stop their updates. Sending them has to wait until the Rust
-  host updater accepts `holds` in the control document.
+- Holds work on Foundry only. A `rollout` hold does not reach any installed
+  Hamster yet, this one included. Sending them has to wait until the Rust host updater
+  accepts `holds` in the control document.
 - A hold placed through a repository that the controller is not set up for stops
   nothing.
 - A hold placed while its repository cannot be read is not seen until the read works
