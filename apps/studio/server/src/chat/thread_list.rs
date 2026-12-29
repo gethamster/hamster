@@ -7343,7 +7343,7 @@ pub(crate) mod tests {
                 let elems = blocks[1]["elements"].as_array().unwrap();
                 assert_eq!(elems.len(), 1);
                 assert_eq!(elems[0]["type"], "mrkdwn");
-                assert_eq!(elems[0]["text"], "⚪ *Working* · Started by Max Tuzzolino");
+                assert_eq!(elems[0]["text"], "● *Working* · Started by Max Tuzzolino");
                 assert_eq!(posted[1].0, "chat.postMessage");
                 assert_eq!(posted[1].1.get("thread_ts").map(String::as_str), Some("1.1"));
                 assert_eq!(
@@ -7425,7 +7425,7 @@ pub(crate) mod tests {
                 let elems = blocks[1]["elements"].as_array().unwrap();
                 assert_eq!(elems.len(), 1);
                 assert_eq!(elems[0]["type"], "mrkdwn");
-                assert_eq!(elems[0]["text"], "🟢 Done · Started by Max Tuzzolino");
+                assert_eq!(elems[0]["text"], "✓ Done · Started by Max Tuzzolino");
             }
 
             // Two linked members, only one can read: the real parent.

@@ -782,7 +782,7 @@ fn postgres_the_single_cards_answer_as_before() -> anyhow::Result<()> {
         let settled = w.edited();
         assert_eq!(
             settled[0]["text"]["text"],
-            "*Show the tax* · *Accepted* by <@U_MEMBER>"
+            "*Show the tax* · ✓ *Accepted* by <@U_MEMBER>"
         );
         w.press_on(&blocks, press).await?;
         let (tables, replies) = w.slack.since();

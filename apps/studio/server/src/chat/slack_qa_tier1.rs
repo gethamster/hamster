@@ -405,7 +405,7 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
     match &live_dm.children[0] {
         CardChild::Text { content, .. } => {
             assert!(content.contains("*Fix Slack delivery card*"), "{content}");
-            assert!(content.contains("⚪ *Working*"), "{content}");
+            assert!(content.contains("● *Working*"), "{content}");
             assert!(
                 !content.contains("https://internal.example"),
                 "raw URL must be stripped from progress: {content}"
@@ -457,7 +457,7 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
     assert_eq!(live_question.children.len(), 3);
     if let CardChild::Text { content, .. } = &live_question.children[0] {
         assert!(
-            content.contains("🔵 *Question* — Waiting for an answer."),
+            content.contains("💬 *Question* — Waiting for an answer."),
             "{content}"
         );
         assert!(

@@ -398,7 +398,7 @@ fn hash_rows(h: &mut Sha256, rows: &[Row]) {
             }
             None => h.update([0]),
         }
-        hash_bool(h, row.stalled);
+        hash_str(h, row.status.map_or("", |status| status.icon()));
         match row.closable {
             Some(closed) => {
                 h.update([1]);
@@ -477,7 +477,7 @@ mod tests {
             name: "Ava".to_owned(),
         });
         row.stage = Some(1);
-        row.facts = vec!["checks ✅ 3/3".to_owned()];
+        row.facts = vec!["checks ✓ 3/3".to_owned()];
         row.at = Some(at);
         row.evidence = 1;
         row
@@ -693,7 +693,7 @@ mod tests {
         let mut r_facts = base.read.clone();
         r_facts.snapshot.building[0]
             .facts
-            .push("checks ❌ 1 failing".to_owned());
+            .push("checks ⚠️ 1 failing".to_owned());
         assert_ne!(
             fp_base,
             fingerprint(

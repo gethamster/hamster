@@ -2,10 +2,11 @@
 //!
 //! Layout contract (2-line footprint):
 //! - Line 1: bold hyperlinked thread title (`section` mrkdwn in Slack).
-//! - Line 2: inline tone-matched status dot emoji + state label (bold when active, muted when
+//! - Line 2: inline status mark + state label (bold when active, muted when
 //!   terminal) + optional project/waiting/starter metadata (`context` block with a single `mrkdwn`
 //!   element in Slack, avoiding inline `image` elements that Slack vertically misaligns).
 
+use crate::chat::status::Status;
 use crate::{AppState, chat::thread_list, team_work::status::CloseReason};
 use axum::{
     Router,
@@ -45,57 +46,13 @@ pub(crate) enum StateEmphasis {
     Muted,
 }
 
-/// Semantic visual tone for a thread state, aligned with Studio web UI's Threads list
-/// status palette (`apps/studio/web/src/ThreadTable.tsx`, `components/StatusPill.tsx`,
-/// `components/LoadingPulse.tsx`, and `index.css`):
-/// - `InProgress`: neutral `--muted-foreground` (`#74716E`) for active work in progress.
-/// - `Waiting`: `--info` (`oklch(0.55 0.2 255)` / `#006DE2`) for work a person still has to move.
-/// - `Attention`: `--warning` (`oklch(0.75 0.18 55)` / `#FF8918`) for stuck/failed/blocked work.
-/// - `Done`: `--success` (`oklch(0.62 0.19 145)` / `#11A22F`) for work that landed or was finished.
-/// - `Ended`: `--muted-foreground` (`#74716E`) for work that stopped or closed without landing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StateTone {
-    InProgress,
-    Waiting,
-    Attention,
-    Done,
-    Ended,
-}
-
-impl StateTone {
-    /// Hex left-accent bar color for Slack `chat.unfurl` cards, matching Studio web UI's
-    /// Threads list status palette.
-    #[must_use]
-    pub(crate) const fn accent_hex(self) -> &'static str {
-        match self {
-            Self::InProgress | Self::Ended => "#74716E",
-            Self::Waiting => "#006DE2",
-            Self::Attention => "#FF8918",
-            Self::Done => "#11A22F",
-        }
-    }
-
-    /// Colored dot emoji matching Studio web UI's `StatusPill` palette (`--success`, `--info`,
-    /// `--warning`, `--muted-foreground`), used inline in Slack context blocks and Work Objects.
-    #[must_use]
-    pub(crate) const fn dot_emoji(self) -> &'static str {
-        match self {
-            Self::Done => "🟢",
-            Self::Waiting => "🔵",
-            Self::Attention => "🟠",
-            Self::InProgress | Self::Ended => "⚪",
-        }
-    }
-}
-
 /// Platform-agnostic visual metadata for a [`ThreadCardState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StateDescriptor {
     pub state: ThreadCardState,
     pub label: &'static str,
     pub emphasis: StateEmphasis,
-    pub tone: StateTone,
-    pub emoji: &'static str,
+    pub tone: Status,
 }
 
 impl ThreadCardState {
@@ -164,69 +121,60 @@ impl ThreadCardState {
                 state: self,
                 label: "Working",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::InProgress,
-                emoji: StateTone::InProgress.dot_emoji(),
+                tone: Status::InProgress,
             },
             Self::InReview => StateDescriptor {
                 state: self,
                 label: "In review",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Waiting,
-                emoji: StateTone::Waiting.dot_emoji(),
+                tone: Status::Waiting,
             },
             Self::ChangeReady => StateDescriptor {
                 state: self,
                 label: "Change ready",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Waiting,
-                emoji: StateTone::Waiting.dot_emoji(),
+                tone: Status::Waiting,
             },
             Self::Paused => StateDescriptor {
                 state: self,
                 label: "Paused",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Waiting,
-                emoji: StateTone::Waiting.dot_emoji(),
+                tone: Status::Waiting,
             },
             Self::Held => StateDescriptor {
                 state: self,
                 label: "Held",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Attention,
-                emoji: StateTone::Attention.dot_emoji(),
+                tone: Status::Attention,
             },
             Self::Blocked => StateDescriptor {
                 state: self,
                 label: "Blocked",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Attention,
-                emoji: StateTone::Attention.dot_emoji(),
+                tone: Status::Attention,
             },
             Self::Failed => StateDescriptor {
                 state: self,
                 label: "Failed",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Attention,
-                emoji: StateTone::Attention.dot_emoji(),
+                tone: Status::Attention,
             },
             Self::Done => StateDescriptor {
                 state: self,
                 label: "Done",
                 emphasis: StateEmphasis::Muted,
-                tone: StateTone::Done,
-                emoji: StateTone::Done.dot_emoji(),
+                tone: Status::Done,
             },
             Self::Stopped => StateDescriptor {
                 state: self,
                 label: "Stopped",
                 emphasis: StateEmphasis::Muted,
-                tone: StateTone::Ended,
-                emoji: StateTone::Ended.dot_emoji(),
+                tone: Status::Ended,
             },
             Self::Closed(reason) => {
                 let tone = match reason {
-                    Some(CloseReason::Finished) => StateTone::Done,
-                    _ => StateTone::Ended,
+                    Some(CloseReason::Finished) => Status::Done,
+                    _ => Status::Ended,
                 };
                 StateDescriptor {
                     state: self,
@@ -236,7 +184,6 @@ impl ThreadCardState {
                     },
                     emphasis: StateEmphasis::Muted,
                     tone,
-                    emoji: tone.dot_emoji(),
                 }
             }
         }
@@ -380,6 +327,7 @@ impl ThreadCard {
         let mut descriptor = self.state.descriptor();
         if matches!(self.state, ThreadCardState::Working) && self.sandbox_wait.is_some() {
             descriptor.label = "Queued";
+            descriptor.tone = Status::Queued;
         }
         descriptor
     }
@@ -458,7 +406,7 @@ impl ThreadCard {
     }
 
     /// Renders Line 2's mrkdwn for Slack's `context` block:
-    /// inline tone-matched dot emoji + bold state label when [`StateEmphasis::Active`] or plain
+    /// inline status mark + bold state label when [`StateEmphasis::Active`] or plain
     /// muted text when [`StateEmphasis::Muted`].
     #[must_use]
     fn slack_context_mrkdwn(&self) -> String {
@@ -469,7 +417,7 @@ impl ThreadCard {
         };
         let mut parts = vec![styled_label];
         parts.extend(self.metadata_parts(true));
-        let line = format!("{} {}", desc.emoji, parts.join(" · "));
+        let line = format!("{} {}", desc.tone.icon(), parts.join(" · "));
         fit_chars(&line, SLACK_BLOCK_TEXT_MAX)
     }
 
@@ -573,8 +521,7 @@ mod tests {
             assert!(desc.tone.accent_hex().starts_with('#'));
             assert_eq!(desc.tone.accent_hex().len(), 7);
             assert!(!desc.label.is_empty());
-            assert_eq!(desc.emoji, desc.tone.dot_emoji());
-            assert!(!desc.emoji.is_empty());
+            assert!(!desc.tone.icon().is_empty());
 
             let card = ThreadCard {
                 sandbox_wait: None,
@@ -597,7 +544,7 @@ mod tests {
                 elems[0]["text"]
                     .as_str()
                     .unwrap()
-                    .starts_with(&format!("{} ", desc.emoji)),
+                    .starts_with(&format!("{} ", desc.tone.icon())),
                 "context text for {state:?} must start with its emoji"
             );
 
@@ -641,30 +588,30 @@ mod tests {
     fn tones_match_studio_web_threads_list_status_palette() {
         assert_eq!(
             ThreadCardState::Working.descriptor().tone,
-            StateTone::InProgress
+            Status::InProgress
         );
-        assert_eq!(ThreadCardState::Working.descriptor().emoji, "⚪");
+        assert_eq!(ThreadCardState::Working.descriptor().tone.icon(), "●");
         for waiting in [
             ThreadCardState::Paused,
             ThreadCardState::InReview,
             ThreadCardState::ChangeReady,
         ] {
-            assert_eq!(waiting.descriptor().tone, StateTone::Waiting);
-            assert_eq!(waiting.descriptor().emoji, "🔵");
+            assert_eq!(waiting.descriptor().tone, Status::Waiting);
+            assert_eq!(waiting.descriptor().tone.icon(), "💬");
         }
         for attention in [
             ThreadCardState::Held,
             ThreadCardState::Blocked,
             ThreadCardState::Failed,
         ] {
-            assert_eq!(attention.descriptor().tone, StateTone::Attention);
-            assert_eq!(attention.descriptor().emoji, "🟠");
+            assert_eq!(attention.descriptor().tone, Status::Attention);
+            assert_eq!(attention.descriptor().tone.icon(), "⚠️");
         }
-        assert_eq!(ThreadCardState::Done.descriptor().tone, StateTone::Done);
-        assert_eq!(ThreadCardState::Done.descriptor().emoji, "🟢");
+        assert_eq!(ThreadCardState::Done.descriptor().tone, Status::Done);
+        assert_eq!(ThreadCardState::Done.descriptor().tone.icon(), "✓");
         for ended in [ThreadCardState::Stopped, ThreadCardState::Closed(None)] {
-            assert_eq!(ended.descriptor().tone, StateTone::Ended);
-            assert_eq!(ended.descriptor().emoji, "⚪");
+            assert_eq!(ended.descriptor().tone, Status::Ended);
+            assert_eq!(ended.descriptor().tone.icon(), "■");
         }
     }
 
@@ -691,7 +638,14 @@ mod tests {
         };
         let card = ThreadCard::from_thread("Start", "building", "", &meta);
         assert_eq!(card.plain_status_line(), format!("Queued · {message}"));
-        assert!(json!(card.slack_blocks()).to_string().contains(message));
+        assert_eq!(
+            card.notification_text(),
+            format!("Start — Queued · {message}")
+        );
+        assert_eq!(
+            card.slack_blocks()[1]["elements"][0]["text"],
+            format!("● *Queued* · {message}")
+        );
         let closed = ThreadCard::from_thread("Start", "closed", "", &meta);
         assert!(!closed.plain_status_line().contains(message));
     }
@@ -700,7 +654,7 @@ mod tests {
     fn slack_blocks_render_inline_emoji_and_active_vs_muted_emphasis() {
         let url = "https://foundry.tryhamster.com/#thread=1";
 
-        // Active state: Working -> white dot emoji + bold state label
+        // Active state: Working -> status mark + bold state label
         let working_meta = thread_list::ParentMeta {
             starter: Some("Max Tuzzolino".into()),
             ..Default::default()
@@ -717,9 +671,9 @@ mod tests {
         let elems = blocks[1]["elements"].as_array().unwrap();
         assert_eq!(elems.len(), 1);
         assert_eq!(elems[0]["type"], "mrkdwn");
-        assert_eq!(elems[0]["text"], "⚪ *Working* · Started by Max Tuzzolino");
+        assert_eq!(elems[0]["text"], "● *Working* · Started by Max Tuzzolino");
 
-        // Active state with waiting_on: Paused -> blue dot emoji + bold label + first name dedup
+        // Active state with waiting_on: Paused -> status mark + bold label + first name dedup
         let paused_meta = thread_list::ParentMeta {
             starter: Some("Max Tuzzolino".into()),
             waiting_on: Some("Max Tuzzolino".into()),
@@ -734,10 +688,10 @@ mod tests {
         assert_eq!(paused_elems.len(), 1);
         assert_eq!(
             paused_elems[0]["text"],
-            "🔵 *Paused* · Waiting on Max Tuzzolino · Started by Max"
+            "💬 *Paused* · Waiting on Max Tuzzolino · Started by Max"
         );
 
-        // Active state: In review -> blue dot emoji + bold label
+        // Active state: In review -> status mark + bold label
         let review_meta = thread_list::ParentMeta {
             starter: Some("Edwin Chow".into()),
             change: Some("submitted".into()),
@@ -751,10 +705,10 @@ mod tests {
         assert_eq!(review_elems.len(), 1);
         assert_eq!(
             review_elems[0]["text"],
-            "🔵 *In review* · Started by Edwin Chow"
+            "💬 *In review* · Started by Edwin Chow"
         );
 
-        // Active state: Held -> orange dot emoji + bold label
+        // Active state: Held -> status mark + bold label
         let held_meta = thread_list::ParentMeta {
             starter: Some("Edwin Chow".into()),
             change: Some("held".into()),
@@ -763,10 +717,10 @@ mod tests {
         let held = ThreadCard::from_thread("Fix OAuth", "building", url, &held_meta);
         assert_eq!(
             held.slack_blocks()[1]["elements"][0]["text"],
-            "🟠 *Held* · Started by Edwin Chow"
+            "⚠️ *Held* · Started by Edwin Chow"
         );
 
-        // Active state: Blocked -> orange dot emoji + bold label
+        // Active state: Blocked -> status mark + bold label
         let blocked_meta = thread_list::ParentMeta {
             starter: Some("Edwin Chow".into()),
             state: Some("blocked".into()),
@@ -775,19 +729,19 @@ mod tests {
         let blocked = ThreadCard::from_thread("Fix OAuth", "building", url, &blocked_meta);
         assert_eq!(
             blocked.slack_blocks()[1]["elements"][0]["text"],
-            "🟠 *Blocked* · Started by Edwin Chow"
+            "⚠️ *Blocked* · Started by Edwin Chow"
         );
 
-        // Terminal state: Done -> green dot emoji + unbolded/muted label
+        // Terminal state: Done -> status mark + unbolded/muted label
         let done = ThreadCard::from_thread("Emit change events", "released", url, &working_meta);
         let done_elems = done.slack_blocks()[1]["elements"]
             .as_array()
             .unwrap()
             .clone();
         assert_eq!(done_elems.len(), 1);
-        assert_eq!(done_elems[0]["text"], "🟢 Done · Started by Max Tuzzolino");
+        assert_eq!(done_elems[0]["text"], "✓ Done · Started by Max Tuzzolino");
 
-        // Terminal state: Stopped -> white dot emoji + unbolded/muted label
+        // Terminal state: Stopped -> status mark + unbolded/muted label
         let stopped_meta = thread_list::ParentMeta {
             starter: Some("Edwin Chow".into()),
             state: Some("stopped".into()),
@@ -796,10 +750,10 @@ mod tests {
         let stopped = ThreadCard::from_thread("Emit change events", "building", url, &stopped_meta);
         assert_eq!(
             stopped.slack_blocks()[1]["elements"][0]["text"],
-            "⚪ Stopped · Started by Edwin Chow"
+            "■ Stopped · Started by Edwin Chow"
         );
 
-        // Terminal state: Closed -> white dot emoji + unbolded/muted label
+        // Terminal state: Closed -> status mark + unbolded/muted label
         let closed_meta = thread_list::ParentMeta {
             starter: Some("Max Tuzzolino".into()),
             closed: true,
@@ -813,16 +767,16 @@ mod tests {
         assert_eq!(closed_elems.len(), 1);
         assert_eq!(
             closed_elems[0]["text"],
-            "⚪ Closed · Started by Max Tuzzolino"
+            "■ Closed · Started by Max Tuzzolino"
         );
     }
 
     #[test]
     fn each_close_reason_reads_in_its_own_words_and_only_finished_has_the_done_mark() {
         for (reason, line) in [
-            ("finished", "🟢 Closed"),
-            ("replaced", "⚪ Replaced"),
-            ("dropped", "⚪ Dropped"),
+            ("finished", "✓ Closed"),
+            ("replaced", "■ Replaced"),
+            ("dropped", "■ Dropped"),
         ] {
             let meta = thread_list::ParentMeta {
                 closed: true,
@@ -965,7 +919,7 @@ mod tests {
         let blocks = multi.slack_blocks();
         assert_eq!(
             blocks[1]["elements"][0]["text"],
-            "⚪ *Working* · Platform · Started by Edwin Chow"
+            "● *Working* · Platform · Started by Edwin Chow"
         );
         assert_ne!(single.render_hash(), multi.render_hash());
     }

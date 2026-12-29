@@ -54,7 +54,7 @@ async fn postgres_two_claims_of_one_ask_post_the_answer_and_card_once() -> anyho
 }
 
 /// Studio restarted while the reply streamed, so nothing in memory can close its steps. A finished
-/// answer closes them in its last edit; a reply that failed keeps them as Slack has them.
+/// answer closes them in its last edit; a reply that failed changes the title and keeps the steps as Slack has them.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
 async fn postgres_an_answer_after_a_restart_no_longer_looks_busy() -> anyhow::Result<()> {
@@ -83,8 +83,8 @@ async fn postgres_an_answer_after_a_restart_no_longer_looks_busy() -> anyhow::Re
     with_linked_member("post_once_after_restart", router, move |m: Member| async move {
         let install = super::super::install(&m.state, m.install).await?.expect("install");
         for (thread, to, expected) in [
-            ("1840.1", "answered", plan("Answer ready", ["complete"; 3])),
-            ("1841.1", "failed", left),
+            ("1840.1", "answered", plan("✓ Answer ready", ["complete"; 3])),
+            ("1841.1", "failed", plan("⚠️ Answer incomplete", ["complete", "in_progress", "error"])),
         ] {
             sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,slack_stream_ts) VALUES($1,'C_TEST',$2,$3,$4,$2,'working','1840.2')")
                 .bind(m.install).bind(thread).bind(m.link).bind(Uuid::new_v4()).execute(&m.pool).await?;
@@ -164,12 +164,12 @@ async fn postgres_an_answer_after_a_refused_failure_keeps_the_stopped_step() -> 
         };
         assert_eq!(
             sent("/chat.stopStream", "chunks")[0],
-            json!([{"type":"task_update","id":"chief","title":"Hamster stopped","status":"error"}])
+            json!([{"type":"task_update","id":"chief","title":"⚠️ Answer incomplete","status":"error"}])
         );
         let edits = sent("/chat.update", "blocks");
         assert_eq!(edits.len(), 2);
-        assert_eq!(edits[0][0], plan("Writing the answer · 1 step", "error"));
-        assert_eq!(edits[1][0], plan("Answer ready", "complete"));
+        assert_eq!(edits[0][0], plan("⚠️ Answer incomplete", "error"));
+        assert_eq!(edits[1][0], plan("✓ Answer ready", "complete"));
         assert!(edits[1][1].to_string().contains("The reply."));
         Ok(())
     })

@@ -4,7 +4,7 @@
 use super::super::{AppState, Install, Member, cut, grant, id, plain, word};
 use super::blocks::{escape, strip};
 use super::images;
-use super::model::{age, freshness, thread_step};
+use super::model::{age, freshness, thread_status, thread_step};
 use crate::{
     chat::worker,
     error::{AppError, AppResult},
@@ -352,7 +352,7 @@ async fn thread_review(
     let (stage, stalled) = thread_step(&summary);
     let mut blocks = vec![
         json!({"type":"header","text":plain(&cut(title, 150))}),
-        json!({"type":"context","elements":[mrkdwn(&strip(stage, stalled))]}),
+        json!({"type":"context","elements":[mrkdwn(&strip(stage, thread_status(&summary, stage, stalled)))]}),
     ];
     let mut facts = vec![format!("*{}*", escape(stage_words))];
     if let Some(label) = crate::team_work::status::closed_label(&summary["teamWork"]["attention"]) {

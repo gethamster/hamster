@@ -9,6 +9,7 @@ pub mod verify;
 pub(crate) mod views;
 
 use super::{AppAddress, Connected, Created, Credentials, Inbound, Message, SharedFile};
+use crate::chat::status::Status;
 use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
@@ -1954,8 +1955,13 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     }
     // A verified button press and Slack's session Stop use the same authorization
     // and replay checks. The timestamp comes from Slack's message, never the value.
-    if action_id == STOP_ANSWER_ACTION_ID && action_type == "button" {
-        let thread = action.value.as_deref()?.trim();
+    if action_id == STOP_ANSWER_ACTION_ID {
+        let thread = match action_type {
+            "button" => action.value.as_deref()?,
+            "static_select" => action.selected_option_value.as_deref()?,
+            _ => return None,
+        }
+        .trim();
         if thread.is_empty() || thread.len() > 64 {
             return None;
         }
@@ -2269,6 +2275,21 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             "team": click.team_id,
         }),
     ))
+}
+
+/// Keep Stop behind one secondary menu on installations without a native control.
+pub(super) fn stop_menu(
+    id: &str,
+    label: &str,
+    value: &str,
+) -> adam_channel_slack::card::ActionsChild {
+    use adam_channel_slack::card::{ActionsChild, SelectElement, select_option};
+    ActionsChild::Select(SelectElement {
+        id: id.into(),
+        label: "More actions".into(),
+        options: vec![select_option(label, value)],
+        initial_option: None,
+    })
 }
 
 /// A card as Block Kit. An app made before interactivity was on (or by hand) shows link buttons
@@ -2802,7 +2823,9 @@ pub(crate) fn alignment_progress_blocks(
     } else {
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
-    blocks.push(context(format!("{status}{open}")));
+    blocks.push(context(
+        Status::InProgress.label(&format!("{status}{open}")),
+    ));
     (status, blocks)
 }
 
@@ -2974,7 +2997,7 @@ pub(crate) fn prompt_set_progress_blocks(
     } else {
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
-    let status = format!(":hourglass_flowing_sand: {status_line}{open}");
+    let status = format!("{status_line}{open}");
     let mut blocks = vec![
         json!({"type": "divider"}),
         context(format!(
@@ -2992,7 +3015,7 @@ pub(crate) fn prompt_set_progress_blocks(
             "text": {"type": "mrkdwn", "text": api::bounded_section(&format!("*{}. {}*", idx + 1, escaped(&q_cut)))},
         }));
     }
-    blocks.push(context(status.clone()));
+    blocks.push(context(Status::InProgress.label(&status)));
     fallback_lines.push(api::plain(&status));
     (fallback_lines.join("\n"), blocks)
 }
@@ -3029,12 +3052,9 @@ pub(crate) fn prompt_set_outcome_blocks(
         }
     }
     let footer = if people.is_empty() {
-        format!(":white_check_mark: Answered in {supabuild}{when}")
+        format!("Answered in {supabuild}{when}")
     } else {
-        format!(
-            ":white_check_mark: Answered by {}{when}{open}",
-            people.join(", ")
-        )
+        format!("Answered by {}{when}{open}", people.join(", "))
     };
     let mut blocks = vec![
         json!({"type": "divider"}),
@@ -3071,7 +3091,7 @@ pub(crate) fn prompt_set_outcome_blocks(
             "text": {"type": "mrkdwn", "text": api::bounded_section(&summary_lines.join("\n\n"))},
         }));
     }
-    blocks.push(context(footer.clone()));
+    blocks.push(context(Status::Done.label(&footer)));
     fallback_lines.push(api::plain(&footer));
     (fallback_lines.join("\n"), blocks)
 }
@@ -3145,14 +3165,14 @@ pub(crate) fn progress_blocks(
     let status = match progress {
         PromptProgress::Recording { choice } => {
             let label = escaped(&cut(choice.trim(), 120));
-            format!(":hourglass_flowing_sand: Recording *{label}*…{open}")
+            format!("Recording *{label}*…{open}")
         }
         PromptProgress::WakingChief { choice } => {
             let label = escaped(&cut(choice.trim(), 120));
-            format!(":hourglass_flowing_sand: Waking {PRODUCT_NAME} to deliver *{label}*…{open}")
+            format!("Waking {PRODUCT_NAME} to deliver *{label}*…{open}")
         }
         PromptProgress::LoadingItems => {
-            format!(":hourglass_flowing_sand: Loading waiting items…{open}")
+            format!("Loading waiting items…{open}")
         }
     };
     let card = &detail["card"];
@@ -3163,7 +3183,7 @@ pub(crate) fn progress_blocks(
             api::plain(&status)
         );
         let mut blocks = card_top_blocks(card);
-        blocks.push(context(status));
+        blocks.push(context(Status::InProgress.label(&status)));
         return (text, blocks);
     }
     let plain_status = api::plain(&status);
@@ -3177,7 +3197,7 @@ pub(crate) fn progress_blocks(
         }));
         format!("{question}\n{plain_status}")
     };
-    blocks.push(context(status));
+    blocks.push(context(Status::InProgress.label(&status)));
     (text, blocks)
 }
 
@@ -3325,7 +3345,10 @@ pub(crate) fn offer_card_started_blocks(
         body.push_str(&format!("\nLooped in: {names}"));
     }
     vec![
-        context(format!("Thread started in {PRODUCT_NAME}")),
+        context(format!(
+            "{} Thread started in {PRODUCT_NAME}",
+            Status::Done.icon()
+        )),
         json!({
             "type": "section",
             "text": {"type": "mrkdwn", "text": api::bounded_section(&body)},
@@ -3345,7 +3368,8 @@ pub(crate) fn offer_card_started_blocks(
 /// In-place updated offer card after a participant clicks **Not now**.
 pub(crate) fn offer_card_dismissed_blocks(title: &str) -> Vec<Value> {
     vec![context(format!(
-        "Not started · {} · Dismissed",
+        "{} Not started · {} · Dismissed",
+        Status::Ended.icon(),
         escaped(&cut(title, 120))
     ))]
 }
@@ -3484,8 +3508,8 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
     let said = outcome["answer"].as_str().map(str::trim);
-    let line = if let Some(note) = note {
-        format!("{}{when}{open}", escaped(&cut(note, 300)))
+    let (status, line) = if let Some(note) = note {
+        (None, format!("{}{when}{open}", escaped(&cut(note, 300))))
     } else if detail["decide"] == true {
         // Normalize Decision footer actor display consistently across Slack and Studio outcomes:
         // prefer the member's display name (`name`, matching Studio-settled decisions and the
@@ -3511,10 +3535,10 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             .split_once(": ")
             .unwrap_or((said.unwrap_or_default(), ""));
         let (mark, done) = match action {
-            "Accept" | "Accepted" => (":white_check_mark: ", "Accepted"),
-            "Reject" | "Rejected" => ("", "Rejected"),
-            "retire" | "Retire" | "Retired" => ("", "Retired"),
-            _ => ("", "Withdrawn"),
+            "Accept" | "Accepted" => (Status::Done, "Accepted"),
+            "Reject" | "Rejected" => (Status::Ended, "Rejected"),
+            "retire" | "Retire" | "Retired" => (Status::Ended, "Retired"),
+            _ => (Status::Ended, "Withdrawn"),
         };
         let reason = if reason.is_empty() {
             String::new()
@@ -3547,22 +3571,29 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             }
             None => (String::new(), open),
         };
-        format!("{mark}*{done}*{who}{when}{reason}{build}{sync_links}{trailing_open}")
+        (
+            Some(mark),
+            format!("*{done}*{who}{when}{reason}{build}{sync_links}{trailing_open}"),
+        )
     } else if detail["card"]["kind"] == "approval" {
         let done = said.unwrap_or("Settled");
-        let mark = if done.starts_with("Approved") {
-            ":white_check_mark: "
+        let label = format!("*{}*{when}{open}", escaped(done));
+        let status = if done.starts_with("Approved") {
+            Some(Status::Done)
+        } else if done.starts_with("Rejected") {
+            Some(Status::Ended)
         } else {
-            ""
+            None
         };
-        format!("{mark}*{}*{when}{open}", escaped(done))
+        (status, label)
     } else if detail["from"].is_string() && outcome["by"].is_null() {
         // A teammate's message (or several on one card) settled away from this card: what the
         // member did, and where, when no reply was recorded here.
-        match answer {
-            Some(answer) => format!(":white_check_mark: {answer}{when}"),
-            None => format!(":white_check_mark: Answered in {supabuild}{when}"),
-        }
+        let line = match answer {
+            Some(answer) => format!("{answer}{when}"),
+            None => format!("Answered in {supabuild}{when}"),
+        };
+        (Some(Status::Done), line)
     } else if detail["card"]["kind"] == "discovery_input" {
         let thread_url = detail["card"]["thread"]["url"]
             .as_str()
@@ -3571,9 +3602,9 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             Some(url) => format!(" · <{url}|Open thread>"),
             None => open.clone(),
         };
-        match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+        let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
             (Some(answer), Some(user), _) => {
-                format!(":white_check_mark: {answer} — answered by <@{user}>{when}{open_target}")
+                format!("{answer} — answered by <@{user}>{when}{open_target}")
             }
             (Some(answer), None, Some(name)) => {
                 let extra = thread_url
@@ -3581,56 +3612,58 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
                     .map(|url| format!(" · <{url}|Open thread>"))
                     .unwrap_or_default();
                 format!(
-                    ":white_check_mark: Answered: {answer} by {} in {supabuild}{when}{extra}",
+                    "Answered: {answer} by {} in {supabuild}{when}{extra}",
                     escaped(name)
                 )
             }
             (Some(answer), None, None) => {
                 if open_target.is_empty() {
-                    format!(":white_check_mark: Answered: {answer} in {supabuild}{when}")
+                    format!("Answered: {answer} in {supabuild}{when}")
                 } else {
-                    format!(":white_check_mark: Answered: {answer}{when}{open_target}")
+                    format!("Answered: {answer}{when}{open_target}")
                 }
             }
             (None, Some(user), _) => {
-                format!(":white_check_mark: Answered by <@{user}>{when}{open_target}")
+                format!("Answered by <@{user}>{when}{open_target}")
             }
             (None, None, _) => {
                 let extra = thread_url
                     .filter(|url| *url != link)
                     .map(|url| format!(" · <{url}|Open thread>"))
                     .unwrap_or_default();
-                format!(":white_check_mark: Answered in {supabuild}{when}{extra}")
+                format!("Answered in {supabuild}{when}{extra}")
             }
-        }
+        };
+        (Some(Status::Done), line)
     } else {
-        match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+        let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
             (Some(answer), Some(user), _) => {
-                format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+                format!("{answer} — answered by <@{user}>{when}")
             }
-            (Some(answer), None, Some(name)) => format!(
-                ":white_check_mark: {answer} by {} in {supabuild}{when}",
-                escaped(name)
-            ),
+            (Some(answer), None, Some(name)) => {
+                format!("{answer} by {} in {supabuild}{when}", escaped(name))
+            }
             (Some(answer), None, None) => {
-                format!(":white_check_mark: {answer} in {supabuild}{when}")
+                format!("{answer} in {supabuild}{when}")
             }
-            (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
-            (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
-        }
+            (None, Some(user), _) => format!("Answered by <@{user}>{when}"),
+            (None, None, _) => format!("Answered in {supabuild}{when}"),
+        };
+        (Some(Status::Done), line)
+    };
+    let notice = api::plain(&line);
+    let line = match status {
+        Some(status) => status.label(&line),
+        None => line,
     };
     let card = &detail["card"];
     if card.is_object() {
-        let text = format!(
-            "{}\n{}",
-            card_fallback_text(question, card),
-            api::plain(&line)
-        );
+        let text = format!("{}\n{notice}", card_fallback_text(question, card));
         let mut blocks = card_top_blocks(card);
         blocks.push(context(line));
         return (text, blocks);
     }
-    let text = format!("{question}\n{}", api::plain(&line));
+    let text = format!("{question}\n{notice}");
     // Legacy prompt row with no card object (or teammate message fallback when unreadable):
     // keeps its question/lead line.
     let blocks = vec![
