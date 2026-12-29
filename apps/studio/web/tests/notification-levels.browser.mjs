@@ -11,7 +11,7 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
 page.setDefaultTimeout(15000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
-const reply = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 // Wording that exists only in this fixture, so the page can only have read it from the API.
 const levels = [
   { value: 'all', label: 'All', meaning: 'Fixture: everything.' },
@@ -119,18 +119,28 @@ try {
     await form.waitFor({ state: 'detached' });
   }
   assert.doesNotMatch(await card.innerText(), /The last delivery failed/, 'the card adds nothing about a failure its rows explain');
-  // A test that arrives does not touch the stored error, so it shows beside the error and never in place of it.
-  await page.route('**/api/v1/agent-connections/*/webhook/test', route => reply(route, { delivered: true, host: 'hooks.example.test' }));
-  for (const state of states.filter(state => state.id === 'failed' || state.id === 'delivered')) {
-    const row = card.getByRole('listitem').filter({ has: page.getByText(`Webhook ${state.id}`, { exact: true }) });
-    const refreshed = page.waitForResponse('**/api/v1/organizations/org-1/updates');
+  // A test does not touch the stored error, so its result shows beside the error and never in place of it. The same
+  // sentence from both shows once.
+  const sent = 'Test delivered to hooks.example.test.', refused = 'The webhook could not be reached.';
+  const tests = [
+    { id: 'delivered', test: { delivered: true }, lines: [sent], dot: ['active', 'Test delivered', sent] },
+    { id: 'failed', test: { delivered: true }, lines: [sent, failed], dot: ['error', failed, failed] },
+    { id: 'failed', test: { delivered: false, error: refused }, lines: [refused, failed], dot: ['error', failed, failed] },
+    { id: 'lost-delivered', status: 400, test: { error: lost }, lines: [lost], dot: ['error', lost, lost] },
+  ];
+  let testResult, testStatus;
+  await page.route('**/api/v1/agent-connections/*/webhook/test', route => reply(route, { host: 'hooks.example.test', ...testResult }, testStatus));
+  for (const { id, status = 200, test, lines, dot } of tests) {
+    [testResult, testStatus] = [test, status];
+    const row = card.getByRole('listitem').filter({ has: page.getByText(`Webhook ${id}`, { exact: true }) });
+    const refreshed = status === 200 && page.waitForResponse('**/api/v1/organizations/org-1/updates');
     await row.getByRole('button', { name: /^Test/ }).click();
     await refreshed;
-    await row.getByTestId('webhook-row-feedback').filter({ hasText: 'Test delivered to hooks.example.test.' }).waitFor();
-    const dot = row.getByTestId('webhook-status-dot');
-    assert.equal(await row.getByText(failed, { exact: true }).count(), state.error ? 1 : 0, `${state.id}: the stored error after a test`);
-    assert.deepEqual([await dot.getAttribute('data-status'), await dot.getAttribute('aria-label'), await dot.getAttribute('title')],
-      state.error ? ['error', failed, failed] : ['active', 'Test delivered', 'Test delivered to hooks.example.test.'], state.id);
+    await row.getByTestId('webhook-row-feedback').filter({ hasText: lines[0] }).waitFor();
+    const said = await row.innerText();
+    assert.deepEqual([sent, refused, failed, lost].flatMap(line => Array(said.split(line).length - 1).fill(line)), lines, `${id}: each sentence once after a test`);
+    const mark = row.getByTestId('webhook-status-dot');
+    assert.deepEqual(await Promise.all(['data-status', 'aria-label', 'title'].map(name => mark.getAttribute(name))), dot, id);
   }
 
   assert.deepEqual(errors, []);

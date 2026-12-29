@@ -500,7 +500,7 @@ export function AgentUpdates({
                         {feedback.text}
                       </span>
                     )}
-                    {problem && <span className="text-destructive">{problem}</span>}
+                    {problem && problem !== feedback?.text && <span className="text-destructive">{problem}</span>}
                     <span>
                       {[
                         eventsSummary,
