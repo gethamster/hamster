@@ -6153,7 +6153,7 @@ pub(super) async fn route_reply(
             && !prompt_options(&p.detail).is_empty()
             && presence_check(&message.text)
     }) && let Some(asked) = &prompt
-        && !ended::is_over(state, asked, message).await?
+        && !ended::is_over(state, asked).await?
     {
         return Ok(Some(
             "Yes, I'm here. The choices above are still open.".into(),
@@ -6375,7 +6375,7 @@ pub(super) async fn route_reply(
                 for row in open_rows {
                     if ended::is_ended(state, &row).await? {
                         over.push(row);
-                    } else if !ended::is_over(state, &row, message).await? {
+                    } else if !ended::is_over(state, &row).await? {
                         asking.push(row);
                     }
                 }
@@ -7160,6 +7160,11 @@ pub(crate) async fn click(
         if !sentence.is_empty() {
             worker::tell(install, &message, &sentence).await?;
         }
+        return Ok(true);
+    }
+    if ended::is_over(state, &prompt).await? {
+        let sentence = ended::refuse_click(state, install, &prompt, event_id).await?;
+        worker::tell(install, &message, sentence).await?;
         return Ok(true);
     }
     if prompt.kind == "overflow" && click.option == SHOW {

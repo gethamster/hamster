@@ -28,6 +28,8 @@ pub(super) enum Case {
     Old,
     /// As `Old`, and the next message is one of the choices the question offered.
     OldChoice,
+    /// As `Old`, and the person presses a choice on the old card.
+    OldPress,
 }
 
 #[test]
@@ -106,6 +108,12 @@ fn postgres_the_next_message_after_an_old_open_question_is_answered() -> anyhow:
 #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
 fn postgres_a_choice_typed_after_an_old_open_question_is_a_message() -> anyhow::Result<()> {
     shared_question(Scenario::Ended(Case::OldChoice))
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_a_click_on_an_old_open_question_says_how_to_carry_on() -> anyhow::Result<()> {
+    shared_question(Scenario::Ended(Case::OldPress))
 }
 
 /// The thread once Chief's question "Which color?" waits there: `U_OTHER` led to it, and
@@ -520,6 +528,27 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             assert_eq!(asked.card().await?.0, "open");
             asked
                 .runs_as_a_message("later", "blue", "The later answer")
+                .await?;
+        }
+        Case::OldPress => {
+            asked.grow_old().await?;
+            let before = asked.harness.messages.lock().unwrap().len();
+            asked.press("press").await?;
+            asked.done("press").await?;
+            assert_eq!(
+                asked.posts("This question ended, so your answer was not sent. Send it as a message in this thread to carry on."),
+                1,
+                "{}",
+                asked.said()
+            );
+            let (state, note) = asked.card().await?;
+            assert_eq!(state, "closed");
+            assert!(note.unwrap().contains("can no longer be answered here"));
+            assert_eq!(asked.marked().await?, None, "no answer is recorded");
+            assert_eq!(asked.harness.messages.lock().unwrap().len(), before);
+            // The step the person was told works.
+            asked
+                .runs_as_a_message("next", "green", "The next answer")
                 .await?;
         }
         Case::SavedPress => {
