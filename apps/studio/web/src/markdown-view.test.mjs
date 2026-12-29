@@ -9,7 +9,8 @@ async function loadMarkdownView() {
   const markdownUrl = new URL("./markdown.mjs", import.meta.url).href;
   const source = readFileSync(sourceUrl, "utf8")
     .replace(/^import\s+["']\.\/[^"']+\.css["'];?\s*$/gm, "")
-    .replace("./markdown.mjs", markdownUrl);
+    .replace("./markdown.mjs", markdownUrl)
+    .replace("./hooks/useOverflows", new URL("./hooks/useOverflows.ts", import.meta.url).href);
   const { code } = await transformWithOxc(source, "MarkdownView.tsx", {
     lang: "tsx",
     jsx: { runtime: "automatic" },

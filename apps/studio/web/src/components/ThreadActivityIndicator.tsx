@@ -1,8 +1,9 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useOverflows } from "../hooks/useOverflows";
 import { statusCard } from "../status-card.mjs";
 import { threadPullRequest } from "../work-summary-text.mjs";
 import type { TeamWorkStatus } from "../thread-shapes";
@@ -98,18 +99,9 @@ export function ThreadActivityIndicator({ animate, label, labelVisibility = "vis
   const collapsible = surface === "conversation" && labelVisibility === "visible";
   const card = collapsible ? statusCard(label, work) : null;
   const [expanded, setExpanded] = useState(false);
-  const [overflows, setOverflows] = useState(false);
   const textRef = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const element = textRef.current;
-    // Measure only while collapsed: the expanded label never overflows, and the chevron must stay.
-    if (!collapsible || card || expanded || !element) return;
-    const measure = () => setOverflows(element.scrollWidth > element.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [collapsible, Boolean(card), expanded, label]);
+  // Measure only while collapsed: the expanded label never overflows, and the chevron must stay.
+  const overflows = useOverflows(textRef, label, collapsible && !card && !expanded);
   if (!label) return null;
   const live = surface === "conversation" || surface === "chief-response";
   const hidden = labelVisibility === "sr-only" || card ? "sr-only" : undefined;
