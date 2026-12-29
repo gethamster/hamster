@@ -76,7 +76,7 @@ export function InviteAccessFields({ value, onChange, projects, project, project
       <div className="grid items-center gap-2 sm:grid-cols-2">
         {projects.map(item => <label key={item.id} className="flex min-w-0 items-start gap-2">
           <Checkbox className="mt-0.5" checked={value.projects.includes(item.id)} onCheckedChange={checked => toggle(item.id, checked === true)}
-            disabled={disabled || value.role === 'Admin'} aria-label={`Invite to ${item.name}${item.archived ? ', archived' : ''}`} />
+            disabled={disabled || value.role === 'Admin'} aria-label={`Invite to ${item.name}`} />
           <span className="min-w-0 wrap-anywhere">{item.name}{item.archived && ' · Archived'}</span>
         </label>)}
       </div>

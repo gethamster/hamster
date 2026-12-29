@@ -168,7 +168,7 @@ try {
     assert.equal(await dialog.getByRole('region', { name: 'Edit access for Ines', exact: true }).getByText('Old storefront').count(), 0, 'an archived project the invitation does not name is not offered');
     await dialog.getByRole('button', { name: 'Edit access for Noa' }).click();
     const archived = dialog.getByRole('region', { name: 'Edit access for Noa', exact: true });
-    const old = archived.getByRole('checkbox', { name: 'Invite to Old storefront, archived' });
+    const old = archived.getByRole('checkbox', { name: 'Invite to Old storefront Old storefront · Archived', exact: true });
     const save = archived.getByRole('button', { name: 'Save access' });
     const reason = 'Remove archived projects from this invitation or restore them in Projects.';
     await archived.getByText('Old storefront · Archived', { exact: true }).waitFor();
@@ -184,7 +184,7 @@ try {
     await old.click();
     assert.equal(await save.isDisabled(), true, 'it can be ticked again');
     await old.click();
-    await archived.getByRole('checkbox', { name: 'Invite to Atlas' }).click();
+    await archived.getByRole('checkbox', { name: 'Invite to Atlas Atlas', exact: true }).click();
     await save.click();
     await page.getByText('Access updated for Noa.', { exact: true }).waitFor();
     assert.deepEqual(writes.filter(write => write.method === 'PATCH').at(-1).body.projects, ['p2']);
