@@ -77,7 +77,7 @@ export function InviteAccessFields({ value, onChange, projects, project, disable
         {projects.map(item => <label key={item.id} className="flex min-w-0 items-center gap-2">
           <Checkbox checked={value.projects.includes(item.id)} onCheckedChange={checked => toggle(item.id, checked === true)}
             disabled={disabled || value.role === 'Admin'} aria-label={`Invite to ${item.name}`} />
-          <span className="min-w-0 truncate">{item.name}</span>
+          <span className="min-w-0 wrap-anywhere">{item.name}</span>
         </label>)}
       </div>
     </fieldset>}

@@ -114,7 +114,7 @@ function SearchablePillPicker({value,defaultValue,onChange,options,ariaLabel,dis
     value={value === "" ? null : value}
     itemToStringLabel={label} filter={matches} disabled={disabled} name={name} form={form} id={id} required={required}
     onValueChange={next=>{if(next!==null)onChange?.(next);}}>
-    <Combobox.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}`} aria-label={ariaLabel} autoFocus={autoFocus}
+    <Combobox.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}`} aria-label={ariaLabel} title={value ? label(value) : undefined} autoFocus={autoFocus}
       render={<Button type="button" size="sm" variant={field ? "outline" : "secondary"} />}>
       <span className="pill-picker-value"><Combobox.Value placeholder={placeholder}/></span><Combobox.Icon className="pill-picker-icon"><ChevronDown size={14}/></Combobox.Icon>
     </Combobox.Trigger>

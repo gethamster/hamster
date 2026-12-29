@@ -18,7 +18,9 @@ const errors = [], writes = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
-const projects = [{ id: 'p1', name: 'Descubre' }, { id: 'p2', name: 'Atlas' }, { id: 'p3', name: 'Old storefront', archived: true }];
+const projects = [{ id: 'p1', name: 'Descubre' }, { id: 'p2', name: 'Atlas' }, { id: 'p3', name: 'Old storefront', archived: true },
+  { id: 'p4', name: 'Customer onboarding and support portal for Europe, the Middle East and Africa 2026' }, { id: 'p5', name: 'Customer onboarding and support portal for Europe, the Middle East and Africa 2027' }];
+let policyError = null;
 const tiers = [
   { id: 'admin', name: 'Admin', tier: 3, actions: ['read', 'manage_org'], canGrant: true },
   { id: 'contributor', name: 'Contributor', tier: 2, actions: ['read', 'edit'], canGrant: true },
@@ -45,7 +47,7 @@ await page.route('**/api/**', route => {
   if (path === '/api/v1/admin/organizations/org-1') return reply(route, { members, tiers, projects, units: [], groups: [], roles: [], resources: [{ id: 'org-1', name: 'Descubre team', kind: 'organization' }, ...projects.map(project => ({ ...project, kind: 'project', parentId: 'org-1', projectId: project.id }))], actions: [], audit: [] });
   if (path === '/api/v1/admin/organizations/org-1/projects/p1/access-options') return reply(route, { project: projects[0], members, groups: [], roles: [], tiers });
   if (path === '/api/v1/admin/organizations/org-1/resources/p1/access') return reply(route, { resource: { id: 'p1', name: 'Descubre', kind: 'project', parentId: 'org-1', projectId: 'p1', private: false }, grants: [{ id: 'g-lucia', resource_id: 'p1', subject_type: 'user', subject_id: 'lucia', subjectName: 'Lucía', roleName: 'Contributor', effect: 'allow', actions: [], depth: 0, delegable: false, canRevoke: true }], effectiveActions: ['read', 'manage_access'], canChangeInheritance: true });
-  if (path === '/api/v1/identity/org-1') return reply(route, { issuer: 'https://identity.example.test', mode: 'hosted', users: [], invitations, providers: [], capabilities: { manageIdentity: true, inviteMembers: true, inviteNewIdentity: true, emailInvitations: true }, invitationPolicyError: null });
+  if (path === '/api/v1/identity/org-1') return reply(route, { issuer: 'https://identity.example.test', mode: 'hosted', users: [], invitations, providers: [], capabilities: { manageIdentity: true, inviteMembers: true, inviteNewIdentity: true, emailInvitations: true }, invitationPolicyError: policyError });
   if (path === '/api/v1/identity/org-1/invitations' && method === 'POST') {
     const body = route.request().postDataJSON();
     const id = `inv-${invitations.length + 1}`;
@@ -97,6 +99,30 @@ try {
     // Pending invitations say what each grants.
     await dialog.getByText('Descubre · Contributor · With a note', { exact: true }).waitFor();
     await dialog.getByText('Every project · Contributor', { exact: true }).waitFor();
+
+    // Two long names that differ only at the end can be told apart.
+    const form = dialog.getByRole('form', { name: 'Invite a member', exact: true });
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const cut = await form.locator('label').filter({ hasText: 'Customer onboarding' }).locator('span').last().evaluate(name => name.scrollWidth - name.clientWidth);
+      assert.ok(cut <= 1, `A project's whole name shows at ${width}px`);
+    }
+    await page.setViewportSize({ width: 1280, height: 1000 });
+
+    // A page message sits evenly between the tabs and the page.
+    policyError = 'Studio could not check the sign-in policy.';
+    await page.reload();
+    await dialog.getByRole('tab', { name: 'Invitations', exact: true }).click();
+    const gaps = await dialog.getByRole('alert').filter({ hasText: policyError }).evaluate(message => {
+      const box = message.getBoundingClientRect(), root = message.closest('[data-orientation]');
+      const panel = [...root.querySelectorAll('[role="tabpanel"]')].find(item => item.offsetHeight);
+      return [box.top - root.querySelector('.panel-content-header').getBoundingClientRect().bottom, panel.firstElementChild.getBoundingClientRect().top - box.bottom];
+    });
+    assert.ok(gaps[0] >= 16 && Math.abs(gaps[0] - gaps[1]) <= 1, `The message has the same gap above and below: ${gaps}`);
+    policyError = null;
+    await openPeople();
+    await page.reload();
+    await dialog.getByRole('tab', { name: 'Invitations', exact: true }).click();
 
     // A pasted list, Read only, Descubre only, with a note: one invitation per address.
     const invite = dialog.getByRole('form', { name: 'Invite a member', exact: true });
