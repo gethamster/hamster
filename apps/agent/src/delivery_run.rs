@@ -2639,7 +2639,9 @@ async fn after<E: Effects>(
         return Ok(step);
     }
     let state = settled["state"].as_str().unwrap_or("unknown");
-    if matches!(state, "idle" | "failed")
+    // A background process can die just as the session finishes. Its report
+    // and checks still decide the outcome, even after an earlier process retry.
+    if state == "failed"
         && let Some(reason) = settled["memoryStop"].as_str()
     {
         if progress.process_retries >= PROCESS_RETRIES {

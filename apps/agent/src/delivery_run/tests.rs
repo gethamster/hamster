@@ -1306,6 +1306,30 @@ async fn memory_stop_continues_the_same_session_once_without_switching_agents() 
 }
 
 #[tokio::test]
+async fn memory_stop_at_idle_keeps_the_finished_report_with_or_without_a_retry_left() {
+    // In the second case an unrelated crash has already used the one retry.
+    for states in [&["idle"][..], &["failed", "idle"][..]] {
+        let fake = Fake {
+            offered: one_repository(),
+            ..Fake::default()
+        }
+        .with_sessions(states)
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+        fake.sessions.lock().unwrap().back_mut().unwrap()["memoryStop"] =
+            json!(crate::coding::memory::notice(Some(16 << 30), ""));
+        let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "completed", "{result}");
+        assert_eq!(fake.count("start:"), 1);
+        assert_eq!(fake.count("steer:"), states.len() - 1);
+        assert_eq!(fake.count("validate:"), 1);
+        assert_eq!(fake.completions.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn memory_stop_in_a_check_does_not_repeat_the_unchanged_command() {
     let fake = Fake {
         offered: one_repository(),
