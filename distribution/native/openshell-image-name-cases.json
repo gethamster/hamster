@@ -1,0 +1,43 @@
+{
+  "accepted": [
+    "{name}@{digest}",
+    "registry.example.com/{name}@{digest}",
+    "registry.example.com/team/open-shell_1/{name}@{digest}",
+    "registry.example.com:5000/team/{name}@{digest}",
+    "localhost:5000/{name}@{digest}"
+  ],
+  "refused": [
+    "",
+    "untrusted:latest",
+    "{name}",
+    "{name}:latest",
+    "{name}:latest@{digest}",
+    "registry.example.com/{name}:1.2@{digest}",
+    "registry.example.com/team:latest/{name}@{digest}",
+    "evil-{name}@{digest}",
+    "registry.example.com/evil-{name}@{digest}",
+    "registry.example.com/evil.{name}@{digest}",
+    "registry.example.com{name}@{digest}",
+    "{name}-other@{digest}",
+    "registry.example.com/{name}/other@{digest}",
+    "{other}@{digest}",
+    "registry.example.com/{other}@{digest}",
+    "{name}@sha256:77",
+    "{name}@{digest}7",
+    "{name}@sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "{name}@sha256:gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+    "{name}@sha512:7777777777777777777777777777777777777777777777777777777777777777",
+    " {name}@{digest}",
+    "{name}@{digest} ",
+    "registry.example.com/my team/{name}@{digest}",
+    "{name}@{digest}\n",
+    "\n{name}@{digest}",
+    "registry.example.com/\t{name}@{digest}",
+    "registry.example.com/\u0000/{name}@{digest}",
+    "/{name}@{digest}",
+    "registry.example.com//{name}@{digest}",
+    "../{name}@{digest}",
+    "https://registry.example.com/{name}@{digest}",
+    "user@registry.example.com/{name}@{digest}"
+  ]
+}

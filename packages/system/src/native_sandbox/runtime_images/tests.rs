@@ -23,8 +23,32 @@ fn sha(character: char) -> String {
     format!("sha256:{}", character.to_string().repeat(64))
 }
 
-fn release_image(name: &str, digest: &str) -> String {
-    format!("{REPOSITORY}{name}@{digest}")
+fn image(name: &str, digest: &str) -> String {
+    format!("registry.example.com/releases/{name}@{digest}")
+}
+
+fn other(name: &str) -> &'static str {
+    NAMES.into_iter().find(|other| *other != name).unwrap()
+}
+
+/// The names the start program and the packaging must both accept, or both refuse.
+fn cases(kind: &str, name: &str) -> Vec<String> {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../../distribution/native/openshell-image-name-cases.json"
+    ))
+    .unwrap();
+    let cases = cases[kind].as_array().unwrap();
+    assert!(!cases.is_empty());
+    cases
+        .iter()
+        .map(|case| {
+            case.as_str()
+                .unwrap()
+                .replace("{name}", name)
+                .replace("{other}", other(name))
+                .replace("{digest}", &sha('7'))
+        })
+        .collect()
 }
 
 struct Package {
@@ -46,12 +70,7 @@ impl Package {
             .status()
             .unwrap();
         assert!(written.success());
-        let platform = if cfg!(target_arch = "aarch64") {
-            "linux/arm64"
-        } else {
-            "linux/amd64"
-        };
-        let mut index = json!({"schema_version": 1, "platform": platform, "images": {}});
+        let mut index = json!({"schema_version": 1, "platform": PLATFORM, "images": {}});
         for (name, id, manifest) in [
             (NAMES[0], sha('1'), sha('2')),
             (NAMES[1], sha('3'), sha('4')),
@@ -122,44 +141,27 @@ fn the_names_we_package_today_are_accepted() {
 }
 
 #[test]
-fn new_names_with_a_new_digest_are_accepted() {
-    for digest in [sha('7'), sha('e')] {
-        let package = Package::new(|name| release_image(name, &digest));
-        assert_eq!(package.load().unwrap(), (sha('1'), sha('3')));
-        // The name only identifies the image: nothing is fetched from a registry.
-        assert!(!package.docker_calls().contains("pull"));
-        assert!(!package.docker_calls().contains(REPOSITORY));
+fn new_names_are_accepted_from_any_registry_or_none() {
+    for reference in cases("accepted", NAMES[0]) {
+        let package = Package::new(|name| reference.replace(NAMES[0], name));
+        assert_eq!(package.load().unwrap(), (sha('1'), sha('3')), "{reference}");
+        // The name is only a label: Docker is never asked for it, and nothing is fetched.
+        let calls = package.docker_calls();
+        assert!(!calls.contains("pull"), "{calls}");
+        assert!(!calls.contains(&sha('7')), "{calls}");
     }
 }
 
 #[test]
-fn an_unknown_name_is_refused_before_docker_runs() {
+fn an_unknown_name_is_refused_before_its_image_is_loaded() {
     for name in NAMES {
-        let digest = sha('7');
-        for reference in [
-            "untrusted:latest".to_owned(),
-            // Another repository.
-            format!("docker.io/library/{name}@{digest}"),
-            format!("us-central1-docker.pkg.dev/oss-foundry/other/{name}@{digest}"),
-            format!("registry.example/{REPOSITORY}{name}@{digest}"),
-            format!("{REPOSITORY}nested/{name}@{digest}"),
-            // Another image.
-            format!("{REPOSITORY}{name}-other@{digest}"),
-            // No full digest.
-            format!("{REPOSITORY}{name}"),
-            format!("{REPOSITORY}{name}:latest"),
-            format!("{REPOSITORY}{name}:latest@{digest}"),
-            format!("{REPOSITORY}{name}@sha256:77"),
-            format!("{REPOSITORY}{name}@{digest}7"),
-            format!("{REPOSITORY}{name}@{}", digest.replace('7', "g")),
-            String::new(),
-        ] {
-            let mut package = Package::new(|name| release_image(name, &digest));
+        for reference in cases("refused", name) {
+            let mut package = Package::new(|name| image(name, &sha('7')));
             package.index["images"][name]["reference"] = json!(reference);
             let error = package.load().unwrap_err().to_string();
             assert!(
-                error.contains(&format!("does not name a release image for {name}")),
-                "{reference}: {error}"
+                error.contains(&format!("does not name {name} with a full sha256 digest")),
+                "{reference:?}: {error}"
             );
             assert!(!package.docker_calls().contains(&format!("{name}.oci.tar")));
         }
@@ -168,19 +170,37 @@ fn an_unknown_name_is_refused_before_docker_runs() {
 
 #[test]
 fn exchanged_images_are_refused() {
-    let package = Package::new(|name| {
-        let other = NAMES.into_iter().find(|other| *other != name).unwrap();
-        release_image(other, &sha('7'))
-    });
+    let package = Package::new(|name| image(other(name), &sha('7')));
     let error = package.load().unwrap_err().to_string();
-    assert!(error.contains("does not name a release image for openshell-sandbox"));
+    assert!(
+        error.contains("does not name openshell-sandbox with"),
+        "{error}"
+    );
     assert_eq!(package.docker_calls(), "");
+}
+
+/// Each processor can have its own digests. The packaging picks them; this program takes the
+/// package for its own processor and refuses the other one.
+#[test]
+fn each_processor_takes_only_the_package_with_its_own_digests() {
+    for (platform, digest) in [("linux/amd64", sha('a')), ("linux/arm64", sha('b'))] {
+        let mut package = Package::new(|name| format!("{name}@{digest}"));
+        package.index["platform"] = json!(platform);
+        let loaded = package.load();
+        if platform == PLATFORM {
+            assert_eq!(loaded.unwrap(), (sha('1'), sha('3')));
+        } else {
+            let error = loaded.unwrap_err().to_string();
+            assert!(error.contains("architecture differs"), "{error}");
+            assert_eq!(package.docker_calls(), "");
+        }
+    }
 }
 
 #[test]
 fn docker_must_report_an_identity_from_the_list() {
     for name in NAMES {
-        let package = Package::new(|name| release_image(name, &sha('7')));
+        let package = Package::new(|name| image(name, &sha('7')));
         let listed = package.index["images"][name]["id"].as_str().unwrap();
         // The archive holds another image; or Docker answers with another image.
         for (asked, answered) in [(sha('9'), sha('9')), (listed.to_owned(), sha('9'))] {
@@ -198,7 +218,7 @@ fn docker_must_report_an_identity_from_the_list() {
 #[test]
 fn a_list_without_a_full_identity_is_refused_before_docker_runs() {
     for field in ["id", "manifest"] {
-        let mut package = Package::new(|name| release_image(name, &sha('7')));
+        let mut package = Package::new(|name| image(name, &sha('7')));
         package.index["images"][NAMES[0]][field] = json!("sha256:77");
         let error = package.load().unwrap_err().to_string();
         assert!(error.contains("runtime identity is missing"), "{error}");

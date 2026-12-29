@@ -8,15 +8,22 @@
 //!    (`native_install/runtime.rs`). On a managed host it is compared before it is unpacked, and
 //!    each start checks that only the administrator could have changed it since
 //!    (`native_install/host.rs`). `cargo dev` compares it before it unpacks it (`dev/tools.rs`).
-//! 2. Only then does [`load`] read the names. A name must be one of our release images.
-//! 3. Docker must report an identity from the same bundle for the loaded image.
+//! 2. Only then does [`load`] read the names. A name is a label: nothing is fetched by it. It must
+//!    be the right one of the two images, with a full digest.
+//! 3. Docker must report an identity from the same bundle for the loaded image. The gateway gets
+//!    that local identity, not the name.
 use super::{docker, tag_image};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{fs, path::Path};
 
-/// Where our release images are published.
-const REPOSITORY: &str = "us-central1-docker.pkg.dev/oss-foundry/oss-releases/";
+/// The processor whose images this installation runs. The packaging puts one processor's images
+/// and names into each package.
+const PLATFORM: &str = if cfg!(target_arch = "aarch64") {
+    "linux/arm64"
+} else {
+    "linux/amd64"
+};
 
 fn is_digest(value: &str) -> bool {
     value.strip_prefix("sha256:").is_some_and(|hex| {
@@ -34,21 +41,25 @@ fn digest(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether `reference` is our release image `name`, fixed to one digest.
-fn is_release_image(reference: &Value, name: &str) -> bool {
-    reference
+/// Whether `reference` names the image `name`, fixed to one digest, with or without a registry and
+/// path in front. The registry does not matter: the image comes from the package, never from
+/// there. `scripts/native-runtime-images.py` has the same rule, and both are tested with
+/// `distribution/native/openshell-image-name-cases.json`.
+fn names_image(reference: &Value, name: &str) -> Result<bool> {
+    let part = "[a-z0-9]+(?:[._-]+[a-z0-9]+)*";
+    let rule = regex::Regex::new(&format!(
+        "^(?:{part}(?::[0-9]+)?/)?(?:{part}/)*{name}@sha256:[0-9a-f]{{64}}$"
+    ))?;
+    Ok(reference
         .as_str()
-        .and_then(|reference| reference.strip_prefix(REPOSITORY))
-        .and_then(|image| image.strip_prefix(name))
-        .and_then(|rest| rest.strip_prefix('@'))
-        .is_some_and(is_digest)
+        .is_some_and(|reference| rule.is_match(reference)))
 }
 
 fn load_one(cli: &Path, directory: &Path, index: &Value, name: &str) -> Result<String> {
     let row = &index["images"][name];
     ensure!(
-        is_release_image(&row["reference"], name),
-        "the OpenShell package does not name a release image for {name}"
+        names_image(&row["reference"], name)?,
+        "the OpenShell package does not name {name} with a full sha256 digest"
     );
     let filename = format!("{name}.oci.tar");
     ensure!(
@@ -95,13 +106,8 @@ pub(crate) fn load(cli: &Path, openshell: &Path) -> Result<(String, String)> {
         &fs::read(directory.join("images.json"))
             .context("the OpenShell component must include its verified local runtime images")?,
     )?;
-    let platform = if cfg!(target_arch = "aarch64") {
-        "linux/arm64"
-    } else {
-        "linux/amd64"
-    };
     ensure!(
-        index["schema_version"] == 1 && index["platform"] == platform,
+        index["schema_version"] == 1 && index["platform"] == PLATFORM,
         "local runtime bundle architecture differs from this installation"
     );
     Ok((
