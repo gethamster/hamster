@@ -3434,10 +3434,11 @@ async fn prepare_chief_message(
     }
     let mut chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
     chat[super::telemetry_guess::EVENT] = json!(event_id);
-    // The person's own words, apart from what Chief also gets with them.
+    // The person's own words, apart from what Chief also gets with them. A mention under a
+    // decision's card has the line about that decision in its text (`route_message`).
     chat[crate::integrations::conversations::own_words::WORDS] = json!(super::addressee::said(
         chat["speaker"].as_str().unwrap_or_default(),
-        &effective.text,
+        super::alignment::without_context_prefix(&effective.text).unwrap_or_default(),
         &[],
     ));
     super::incident_thread::mark(&mut chat, install, message);
@@ -9027,6 +9028,41 @@ pub(in crate::chat) mod tests {
             assert!(!text.contains("Bot chatter excluded"), "bot chatter excluded");
             assert!(text.contains("what happened here?"));
             assert_eq!(chat["words"], "Edwin: what happened here?");
+
+            // Under a decision's card Chief also gets the line about that decision.
+            let under_card = crate::chat::Message {
+                text: format!(
+                    "{}why this one?",
+                    crate::chat::alignment::chief_context_prefix(
+                        &crate::chat::alignment::AlignmentThreadCard {
+                            id: Uuid::nil(),
+                            project_id: project,
+                            document_id: Uuid::nil(),
+                            state: "open".into(),
+                            title: "Use one queue".into(),
+                            link: String::new(),
+                        }
+                    )
+                ),
+                direct: true,
+                files: Vec::new(),
+                ..top_level.clone()
+            };
+            let super::PreparedChief::Send { text: card_text, chat, .. } =
+                super::prepare_chief_message(
+                    &state,
+                    &install,
+                    &under_card,
+                    &grant,
+                    "EvCard1",
+                    Some(Uuid::new_v4()),
+                )
+                .await?
+            else {
+                anyhow::bail!("expected PreparedChief::Send under the card");
+            };
+            assert!(card_text.contains("Team decision proposal \"Use one queue\""), "{card_text}");
+            assert_eq!(chat["words"], "Edwin: why this one?");
 
             println!("=== PREPARED CHIEF MESSAGE (TOP-LEVEL @HAMSTER) ===\n{text}\n=== MEDIA IDS ({}) ===\n{media_ids:?}", media_ids.len());
 

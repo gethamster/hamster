@@ -4,6 +4,7 @@ use super::super::fake_harness::{Environment, Harness};
 use super::super::host_context::fence_as_data;
 use super::super::*;
 use super::{NOTE, Sent, Shown, WORDING, WORDS, cut, dressed, event_dressed};
+use crate::chat::alignment::{AlignmentThreadCard, chief_context_prefix};
 use crate::chat::channel_context::CONTEXT_LABEL;
 use crate::config::Config;
 use std::sync::{Arc, atomic::Ordering};
@@ -37,6 +38,18 @@ fn asked(words: &str) -> String {
         "{}\n\nEdwin: {words}",
         fence_as_data(CONTEXT_LABEL, &format!("Ana: {EARLIER}"))
     )
+}
+
+/// The line Chief gets before the words of a mention under a team decision's card.
+fn decision() -> String {
+    chief_context_prefix(&AlignmentThreadCard {
+        id: Uuid::nil(),
+        project_id: Uuid::nil(),
+        document_id: Uuid::nil(),
+        state: "open".into(),
+        title: format!("Decide: {EARLIER} (again)"),
+        link: "http://localhost/#document=1".into(),
+    })
 }
 
 /// Every wording Studio has stored, each with Edwin's words in it.
@@ -87,6 +100,13 @@ fn wordings(words: &str) -> Vec<String> {
         ),
         format!(
             "Edwin: {words}\n\nThis message came directly from the member in a Slack direct message via the app."
+        ),
+        // Under the card of a team decision.
+        format!("Edwin: {}{words}", decision()),
+        format!("{thread}\n\nEdwin: {}{words}", decision()),
+        format!(
+            "{story}\nAna: {EARLIER}\n(new) Edwin: {}/ {words}\n\n{answer}",
+            decision().replace('\n', " ")
         ),
     ]
 }
@@ -154,8 +174,28 @@ fn saved_words_win_over_the_text() {
     assert_eq!(json!(shown.message(&text)), chat[WORDS]);
 
     chat[WORDS] = json!("Edwin: ");
-    let shown = Shown::of(vec![sent(&text, Some(chat), "external_agent")]);
+    let shown = Shown::of(vec![sent(&text, Some(chat.clone()), "external_agent")]);
     assert_eq!(shown.message(&text), format!("Edwin: {NOTE}"));
+
+    // The first saved words held the line about a decision too.
+    for (words, seen) in [("Why?", "Edwin: Why?"), ("", NOTE)] {
+        chat[WORDS] = json!(format!("Edwin: {}{words}", decision()));
+        let shown = Shown::of(vec![sent(&text, Some(chat.clone()), "external_agent")]);
+        assert_eq!(shown.message(&text), seen);
+    }
+}
+
+#[test]
+fn a_line_about_a_decision_without_an_end_shows_a_note() {
+    for text in [
+        format!("Edwin: [Context: Team decision proposal \"{EARLIER}\nHi"),
+        format!("Edwin: {}", decision()),
+    ] {
+        assert_eq!(cut(&text), None, "{text}");
+    }
+    // Words that only speak of such a line stay.
+    let text = "Edwin: What does [Context: Team decision proposal \"x\"] mean?";
+    assert_eq!(cut(text).as_deref(), Some(text));
 }
 
 #[test]

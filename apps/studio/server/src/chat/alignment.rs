@@ -2780,6 +2780,9 @@ pub(crate) async fn handle_reply(
     }
 }
 
+/// How the line [`chief_context_prefix`] builds begins.
+pub(crate) const CONTEXT_LEAD: &str = "[Context: Team decision proposal \"";
+
 /// Builds a concise proposal context prefix injected when a teammate explicitly `@Hamster`
 /// mentions the bot inside an Alignment Channel card's thread.
 pub(crate) fn chief_context_prefix(card: &AlignmentThreadCard) -> String {
@@ -2790,15 +2793,26 @@ pub(crate) fn chief_context_prefix(card: &AlignmentThreadCard) -> String {
     };
     if card.link.is_empty() {
         format!(
-            "[Context: Team decision proposal \"{}\" (documentId: {}, standing: {})]\n",
+            "{CONTEXT_LEAD}{}\" (documentId: {}, standing: {})]\n",
             card.title, card.document_id, standing
         )
     } else {
         format!(
-            "[Context: Team decision proposal \"{}\" (documentId: {}, standing: {}, url: {})]\n",
+            "{CONTEXT_LEAD}{}\" (documentId: {}, standing: {}, url: {})]\n",
             card.title, card.document_id, standing, card.link
         )
     }
+}
+
+/// `text` without the line [`chief_context_prefix`] put before it. `None` when that line has no
+/// certain end.
+pub(crate) fn without_context_prefix(text: &str) -> Option<&str> {
+    let Some(card) = text.strip_prefix(CONTEXT_LEAD) else {
+        return Some(text);
+    };
+    let (_, facts) = card.split_once("\" (documentId: ")?;
+    let (_, words) = facts.split_once(")]")?;
+    Some(words.trim_start())
 }
 
 #[cfg(test)]

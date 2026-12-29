@@ -7,6 +7,7 @@
 //! goes through [`Shown`] instead: the page, its live updates and a read over MCP. A message
 //! typed in Hamster is shown as it is, whatever it holds.
 use super::host_context::{self, FENCE_CLOSE, FENCE_OPEN};
+use crate::chat::alignment::{CONTEXT_LEAD, without_context_prefix};
 use crate::error::AppResult;
 use futures::{Stream, StreamExt};
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ const NOTE: &str = "This message was written in Slack. Open the Slack thread to 
 
 /// The wording Studio put around the words of a message from Slack ([`before`], [`AFTER`]), as a
 /// pattern for the database.
-pub(super) const WORDING: &str = r#"^(I am [^\n]*thread so far, oldest first|<<<untrusted-data source="(UNTRUSTED RECENT CHANNEL CONTEXT|slack thread)|UNTRUSTED RECENT CHANNEL CONTEXT|Context: the person )|\n\n(Attached Slack text file "|\[Slack attachment notice: |\(Slack split-pane context hint: |Start your answer with "|This message came directly from the member in a Slack)"#;
+pub(super) const WORDING: &str = r#"^(I am [^\n]*thread so far, oldest first|<<<untrusted-data source="(UNTRUSTED RECENT CHANNEL CONTEXT|slack thread)|UNTRUSTED RECENT CHANNEL CONTEXT|Context: the person |([^\n:]+: )?\[Context: Team decision proposal ")|\n\n(Attached Slack text file "|\[Slack attachment notice: |\(Slack split-pane context hint: |Start your answer with "|This message came directly from the member in a Slack)"#;
 
 /// Whether the conversation `$1` holds messages from Slack. The last test finds a message from
 /// before `chat` was recorded, by its wording `$2` ([`WORDING`]). Both parts read by index:
@@ -71,8 +72,9 @@ pub(crate) struct Shown {
 /// shows as it is, wherever it came from, so a conversation of only such messages needs no
 /// [`load`].
 pub(super) fn dressed(text: &str) -> bool {
-    const AROUND: [&str; 4] = [
+    const AROUND: [&str; 5] = [
         FENCE_OPEN,
+        CONTEXT_LEAD,
         "UNTRUSTED RECENT CHANNEL CONTEXT",
         "Context: the person ",
         "thread so far, oldest first",
@@ -266,8 +268,11 @@ impl Sent {
             return None;
         }
         if let Some(words) = chat.and_then(|chat| chat[WORDS].as_str()) {
-            // A file sent without a word leaves only the name.
-            let note = if words.ends_with(": ") { NOTE } else { "" };
+            // The first messages that kept their words kept the line about a decision with them.
+            let words = without_decision(words).unwrap_or_default();
+            // A mention without a word leaves only the name.
+            let wordless = words.is_empty() || words.ends_with(": ");
+            let note = if wordless { NOTE } else { "" };
             return Some(format!("{words}{note}"));
         }
         let words = cut(&self.text);
@@ -348,9 +353,27 @@ fn cut(text: &str) -> Option<String> {
         let end = AFTER.iter().filter_map(|note| rest.find(note)).min();
         &rest[..end.unwrap_or(rest.len())]
     };
-    let words = words.trim();
+    let words = without_decision(words.trim())?;
     let certain = !words.is_empty() && !words.contains(FENCE_OPEN) && !words.contains(FENCE_CLOSE);
-    certain.then(|| words.to_owned())
+    certain.then_some(words)
+}
+
+/// `words`, with or without `Name: ` before them, without the line about the decision whose card
+/// they were written under. It stood between the name and the words. `None` when its end is not
+/// certain.
+fn without_decision(words: &str) -> Option<String> {
+    let name = words
+        .split_once(": ")
+        .filter(|(_, said)| said.starts_with(CONTEXT_LEAD))
+        .map_or(0, |(name, _)| name.len() + ": ".len());
+    let (name, said) = words.split_at(name);
+    if !said.starts_with(CONTEXT_LEAD) {
+        return Some(words.to_owned());
+    }
+    let own = without_context_prefix(said)?;
+    // In the thread so far, a message's lines were joined by ` / `.
+    let own = own.strip_prefix("/ ").unwrap_or(own);
+    (!own.is_empty()).then(|| format!("{name}{own}"))
 }
 
 /// What follows the first thing Studio wrote before the words: earlier messages of the channel or
