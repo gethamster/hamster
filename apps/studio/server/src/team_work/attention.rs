@@ -221,15 +221,40 @@ pub(crate) async fn completed_with_open_change(
     .await?)
 }
 
-/// Attention and activity share a stored snapshot, but neither is derived from the other.
+/// The attention and the activity of each thread.
+type Projections = (
+    std::collections::HashMap<Uuid, Value>,
+    std::collections::HashMap<Uuid, Value>,
+);
+
+/// Attention and activity of `threads` as Studio itself needs them, with every open proposal.
+/// A person or their agent gets `projections_for_reader_in_tx`.
 pub(crate) async fn projections_in_tx(
     conn: &mut sqlx::PgConnection,
     threads: &[Uuid],
     viewer: Uuid,
-) -> AppResult<(
-    std::collections::HashMap<Uuid, Value>,
-    std::collections::HashMap<Uuid, Value>,
-)> {
+) -> AppResult<Projections> {
+    project(conn, None, threads, viewer).await
+}
+
+/// Attention and activity of `threads` as `reader` gets them: a proposal they may not read
+/// neither counts nor holds the thread.
+pub(crate) async fn projections_for_reader_in_tx(
+    conn: &mut sqlx::PgConnection,
+    authz: &crate::authz::Authorization,
+    threads: &[Uuid],
+    reader: Uuid,
+) -> AppResult<Projections> {
+    project(conn, Some(authz), threads, reader).await
+}
+
+/// Attention and activity share a stored snapshot, but neither is derived from the other.
+async fn project(
+    conn: &mut sqlx::PgConnection,
+    authz: Option<&crate::authz::Authorization>,
+    threads: &[Uuid],
+    viewer: Uuid,
+) -> AppResult<Projections> {
     let mut facts = signals(conn, threads).await?;
     let now = chrono::Utc::now();
     let outside_threads: Vec<Uuid> = threads
@@ -238,6 +263,23 @@ pub(crate) async fn projections_in_tx(
         .filter(|thread| facts.get(thread).is_none_or(|s| s.reopened_stop))
         .collect();
     let mut outside = outside_attention::outside(conn, &outside_threads).await?;
+    if let Some(authz) = authz {
+        let open: Vec<(Uuid, Uuid)> = facts
+            .iter()
+            .map(|(thread, s)| (*thread, &s.proposals))
+            .chain(outside.iter().map(|(thread, o)| (*thread, &o.proposals)))
+            .flat_map(|(thread, files)| files.iter().map(move |file| (thread, *file)))
+            .collect();
+        let readable = readable_proposals::among(conn, authz, viewer, &open).await?;
+        for (thread, s) in facts.iter_mut() {
+            s.proposals
+                .retain(|file| readable.contains(&(*thread, *file)));
+        }
+        for (thread, o) in outside.iter_mut() {
+            o.proposals
+                .retain(|file| readable.contains(&(*thread, *file)));
+        }
+    }
     let pending_changes: std::collections::HashMap<Uuid, Vec<(String, Uuid)>> = facts
         .iter()
         .filter(|(_, s)| s.state == "completed")
@@ -655,9 +697,11 @@ fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
 mod asked;
 #[path = "outside_attention.rs"]
 mod outside_attention;
+#[path = "readable_proposals.rs"]
+pub(super) mod readable_proposals;
 pub(crate) use asked::owner_and_participants;
 /// The timeline entries that show work on a thread.
-pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS, open_work};
+pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS, open_question, open_work};
 pub(crate) use outside_attention::{asks_for_review, checks_wait, raisers};
 
 #[cfg(test)]

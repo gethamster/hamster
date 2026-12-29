@@ -8404,4 +8404,5 @@ async fn a_replaced_workspace_is_deleted_after_its_retention() {
 }
 
 include!("keep_workspace_tests.rs");
+include!("changed_connection_tests.rs");
 include!("proof_rotation_tests.rs");

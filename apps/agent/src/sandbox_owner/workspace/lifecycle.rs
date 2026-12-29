@@ -2,6 +2,7 @@
 use crate::sandbox_owner::{
     Owner, Record,
     placement::{Phase, Placement},
+    providers::Connections,
     state::workspace_key,
     text,
 };
@@ -38,6 +39,7 @@ impl Pending {
         record: Record,
         action: Action,
         step: Step,
+        changed: Option<Connections>,
         placement: Arc<dyn Placement>,
     ) -> Result<Self> {
         let authority = record
@@ -51,6 +53,11 @@ impl Pending {
                 Step::Start => {
                     super::placement::start(placement.as_ref(), &authority, &name, &sandbox)
                         .await?;
+                    if let Some(connections) = changed {
+                        connections
+                            .attach_before_boot(placement.as_ref(), &authority, &name, &sandbox)
+                            .await;
+                    }
                     Ok(None)
                 }
                 Step::Stop => match placement.stop(&authority, &name, &sandbox).await {
@@ -111,7 +118,17 @@ impl Owner {
         } else {
             Step::Start
         };
-        let pending = Pending::new(work.clone(), record, action, step, self.placement.clone())?;
+        let changed = (action == Action::Wake)
+            .then(|| self.changed_while_asleep(work, &key))
+            .flatten();
+        let pending = Pending::new(
+            work.clone(),
+            record,
+            action,
+            step,
+            changed,
+            self.placement.clone(),
+        )?;
         self.workspace_steps.insert(key, pending);
         Ok(())
     }
@@ -159,6 +176,7 @@ impl Owner {
                 pending.record,
                 pending.action,
                 Step::Start,
+                None,
                 self.placement.clone(),
             )?;
             self.workspace_steps.insert(key, next);

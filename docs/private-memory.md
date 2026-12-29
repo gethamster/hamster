@@ -94,7 +94,14 @@ the restore, no row is lost yet: one message to a teammate is enough.
 
 Dreaming runs inside the existing Studio background loop. Defaults: 10-minute lease,
 20 evidence items per run, 2 concurrent runs, 3 attempts, 6-hour cadence, 14-day
-evidence retention and 200 pending items per owner; a person's first run is one
+evidence retention and 200 pending items per owner. A run takes only as many items as it can
+read whole (about 14 of the longest), and its snapshot always reaches the model whole: a
+person with many facts has those that share words with the texts in it in full and the others
+by title, which a second read with `facts` gives in full. An answer counts only after the run
+got its snapshot, so no item is settled that the agent did not get. A sentence worded too
+freely for the item it cites is left out alone: the rest is stored, its item waits for a later
+run, and the log and the run's `leftOut` say how many and why, without the text. Any other
+refusal still rejects the whole answer. A person's first run is one
 cadence after their first captured message. `memory.dreaming status` (Studio) reports
 these limits, evidence counts by state, overflow, expiry, capture failures, the last
 ten runs with errors, and lesson offers. Dispatch uses the organization execution

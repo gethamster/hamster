@@ -95,7 +95,7 @@ async fn change(
     }
     match args.action.as_str() {
         "select" if row.get::<String, _>("state") == "active" => {
-            mutations::select(&state, id).await?
+            mutations::select(&state, &user, &row).await?
         }
         "revoke" => {
             drop(guard);

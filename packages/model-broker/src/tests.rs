@@ -708,10 +708,13 @@ async fn endpoint_models_are_bounded_and_redirects_never_forward_the_key() {
     Mock::given(method("GET"))
         .and(path("/v1/models"))
         .and(header("authorization", "Bearer endpoint-key"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"data":[{"id":"local/model:1"},{"id":"bad model"}]})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[
+            {"id":"local/model:1"},
+            {"id":"bad model"},
+            {"id":"llama","meta":{"n_ctx":40960,"n_ctx_train":131072}},
+            {"id":"vllm","max_model_len":131072},
+            {"id":"absurd","max_model_len":0},
+        ]})))
         .expect(1)
         .mount(&f.upstream)
         .await;
@@ -750,7 +753,12 @@ async fn endpoint_models_are_bounded_and_redirects_never_forward_the_key() {
                     .unwrap();
             assert_eq!(
                 value,
-                json!({"models":[{"id":"local/model:1","name":"local/model:1"}]})
+                json!({"models":[
+                    {"id":"local/model:1","name":"local/model:1"},
+                    {"id":"llama","name":"llama","contextWindowTokens":40960},
+                    {"id":"vllm","name":"vllm","contextWindowTokens":131072},
+                    {"id":"absurd","name":"absurd"},
+                ]})
             );
         }
     }

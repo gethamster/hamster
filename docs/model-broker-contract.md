@@ -21,6 +21,12 @@ provider publication; this expansion leaves current consumer levels unchanged.
 Direct installations retain existing Chat Completions connections; the new
 Responses choice is hidden until the same operator switch is enabled.
 
+Studio refuses a compatible connection to a host that the shipped sandbox policies name
+(OpenRouter, Tuara, Anthropic, ChatGPT, Cursor and the global Vertex AI address), because
+OpenShell starts no sandbox when two rules for one host differ. It refuses one to Bedrock or
+a regional Vertex AI address only beside a connection that uses the same host, in either
+order. Connections that are already stored are not changed.
+
 Studio's model-selection expansion accepts `endpointCapable` and returns optional
 `transport`. An agent without that capability cannot receive hosted endpoints or
 Responses selections. The broker's claim expansion accepts `endpoint_capable`;
@@ -77,7 +83,10 @@ the broker creates no platform inference charge.
 advertises `openaiCompatible.transports` and `publicAddressesOnly`. The same
 authority may `POST /endpoints/models` with `base_url` and `api_key`; the broker
 returns up to 500 model IDs from the endpoint's `/models`, with an eight-second
-deadline and a one-MiB response limit. No key is returned.
+deadline and a one-MiB response limit. A model whose size the server states also
+carries `contextWindowTokens`: llama.cpp's `meta.n_ctx`, which is the context of one
+slot and so of one request, or vLLM's `max_model_len`. A missing, zero or absurd
+value (under 4,096 or over 2,000,000) is left out. No key is returned.
 
 For a selected connection, a new caller marks its Responses request with
 `x-model-endpoint-capable: 1`; Chat Completions uses `/openai/v1/chat/completions`.

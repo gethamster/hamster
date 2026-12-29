@@ -37,7 +37,7 @@ pub(crate) fn cap(text: &str, limit: usize) -> String {
     )
 }
 
-fn size(messages: &[ModelMessage]) -> usize {
+pub(crate) fn size(messages: &[ModelMessage]) -> usize {
     messages
         .iter()
         .map(|message| serde_json::to_vec(message).map_or(0, |bytes| bytes.len()))
@@ -72,6 +72,32 @@ pub(crate) fn compact(
     target: usize,
     removed_before: usize,
 ) -> (Vec<ModelMessage>, usize) {
+    compact_to(messages, target, removed_before, KEEP_RECENT)
+}
+
+/// [`compact`] for a model that reads little: when the last [`KEEP_RECENT`] tool messages do
+/// not fit, fewer are kept whole, down to the last one.
+pub(crate) fn shorten(
+    messages: &[ModelMessage],
+    target: usize,
+    removed_before: usize,
+) -> (Vec<ModelMessage>, usize) {
+    let mut keep = KEEP_RECENT;
+    loop {
+        let (kept, removed) = compact_to(messages.to_vec(), target, removed_before, keep);
+        if keep == 1 || size(&kept) <= target {
+            return (kept, removed);
+        }
+        keep /= 2;
+    }
+}
+
+fn compact_to(
+    messages: Vec<ModelMessage>,
+    target: usize,
+    removed_before: usize,
+    keep_recent: usize,
+) -> (Vec<ModelMessage>, usize) {
     if size(&messages) <= target {
         return (messages, removed_before);
     }
@@ -86,7 +112,7 @@ pub(crate) fn compact(
         .filter(|(_, message)| matches!(message, ModelMessage::Tool { .. }))
         .map(|(index, _)| index)
         .collect();
-    let recent = tools.len().saturating_sub(KEEP_RECENT);
+    let recent = tools.len().saturating_sub(keep_recent);
     let old: std::collections::HashSet<usize> = tools[..recent].iter().copied().collect();
     let mut messages: Vec<ModelMessage> = messages
         .into_iter()
@@ -104,7 +130,7 @@ pub(crate) fn compact(
         .collect();
     let mut removed = removed_before;
     while size(&messages) > target {
-        let keep_from = messages.len().saturating_sub(KEEP_RECENT * 2);
+        let keep_from = messages.len().saturating_sub(keep_recent * 2);
         let Some(start) =
             (0..keep_from).find(|index| matches!(messages[*index], ModelMessage::Assistant { .. }))
         else {

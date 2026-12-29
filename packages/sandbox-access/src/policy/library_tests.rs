@@ -442,3 +442,55 @@ fn a_loopback_model_endpoint_is_accepted_only_off_hosted_installations() {
         );
     }
 }
+
+/// OpenShell starts no sandbox when two rules for one host differ in their address list. Studio
+/// refuses a compatible connection to exactly the model hosts that a shipped policy names.
+#[test]
+fn the_shipped_policies_name_each_policy_model_host_without_an_address_list() {
+    use std::collections::BTreeSet;
+    use system_sandbox_placement_policy::SandboxPolicy;
+    let named = |policy: &str| -> BTreeSet<String> {
+        let policy = SandboxPolicy::parse(policy).expect("shipped policy");
+        let models = [
+            "tuara",
+            "openrouter",
+            "google_vertex",
+            "claude_code",
+            "codex",
+            "cursor",
+        ];
+        policy
+            .network_policies
+            .values()
+            .filter(|rule| models.contains(&rule.name.as_str()))
+            .flat_map(|rule| &rule.endpoints)
+            .map(|endpoint| {
+                assert_eq!(endpoint.port, 443, "{}", endpoint.host);
+                assert!(endpoint.allowed_ips.is_empty(), "{}", endpoint.host);
+                endpoint.host.clone()
+            })
+            .collect()
+    };
+    let team = named(include_str!(
+        "../../../../apps/studio/server/examples/team-workspace/policy.yaml"
+    ));
+    let thread = named(include_str!(
+        "../../../../apps/studio/server/examples/thread-minion/policy.yaml"
+    ));
+    let hosts: BTreeSet<String> = system_provider_library::POLICY_MODEL_HOSTS
+        .iter()
+        .map(|(host, _)| (*host).to_owned())
+        .collect();
+    assert_eq!(thread, hosts);
+    assert!(team.is_subset(&hosts));
+    for host in hosts {
+        let public = [("endpoint".to_owned(), format!("https://{host}/v1"))].into();
+        let profile = system_provider_library::resolve("openai-compatible", "api-key", ID, &public)
+            .expect("compatible recipe")
+            .profile;
+        assert!(profile["endpoints"][0]["allowedIps"].is_array(), "{host}");
+        assert!(system_provider_library::built_in_host(&profile).is_some());
+        // An older Studio can still save it, and a stored one keeps its key and its rule.
+        import(profile).expect("sandbox access accepts the rule");
+    }
+}

@@ -531,6 +531,7 @@ async fn postgres_s3_forget_survives_restore_blocks_relearning_and_allows_rememb
         assert_eq!(receipt, json!({}), "earlier receipts lose forgotten content");
         let source: Uuid = sqlx::query_scalar("SELECT id FROM memory_evidence WHERE source_operation_id=$1").bind(&message).fetch_one(&w.state.pool).await?;
         let run = w.claim(w.alice).await?;
+        w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run})).await?;
         let relearn = w.direct(w.alice, "memory.dream_propose", json!({"runId":run,"changes":[{"action":"create","title":"Issues","body":"Tracks issues in Linear","evidence":[source]}]})).await?;
         assert_eq!(relearn["outcome"], "rejected", "{relearn}");
         // Documented limit: independent new evidence of a synonym is new learning, not erasure failure.
@@ -701,6 +702,7 @@ async fn postgres_s3_dreaming_verifies_batches_and_settles_once() -> anyhow::Res
         // A legitimate no-change outcome settles evidence too, distinct from rejection.
         w.say(w.alice, conversation, "Thanks, that's all for today.").await?;
         let run = w.claim(w.alice).await?;
+        w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run})).await?;
         let none = w.direct(w.alice, "memory.dream_propose", json!({"runId":run,"noChange":{"reason":"pleasantry only"}})).await?;
         assert_eq!(none["outcome"], "no_change");
         let status = w.browser(w.alice, "memory.dreaming", json!({"action":"status"})).await?;
@@ -892,6 +894,7 @@ async fn postgres_s3_memory_evidence_outlives_runs_that_gave_no_answer() -> anyh
             due().await?;
             let run = dreaming::claim(&w.state).await?.context("a due run")?;
             let cited: Uuid = sqlx::query_scalar("SELECT id FROM memory_evidence").fetch_one(&pool).await?;
+            w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run.id})).await?;
             let refused = w.direct(w.alice, "memory.dream_propose", json!({"runId":run.id,"changes":[{"action":"create","title":"DB","body":"Favourite database is Postgres","evidence":[cited]}]})).await?;
             assert_eq!(refused["outcome"], "rejected", "{refused}");
             let left = evidence().await?;
@@ -994,6 +997,7 @@ async fn postgres_s3_memory_set_aside_comes_back_after_an_answer_and_is_bounded(
         let answer = || async {
             let run = claim().await?;
             let read: i64 = sqlx::query_scalar("SELECT cardinality(evidence_ids)::bigint FROM memory_dream_runs WHERE id=$1").bind(run.id).fetch_one(&pool).await?;
+            w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run.id})).await?;
             let answered = w.direct(w.alice, "memory.dream_propose", json!({"runId":run.id,"noChange":{"reason":"Nothing durable."}})).await?;
             assert_eq!(answered["outcome"], "no_change", "{answered}");
             anyhow::Ok(read)
@@ -1135,6 +1139,7 @@ async fn postgres_s3_memory_set_aside_is_taken_up_once_runs_are_answered() -> an
             .bind(w.alice).execute(&pool).await?;
         sqlx::query("UPDATE memory_dream_owners SET next_due_at=now()").execute(&pool).await?;
         let run = dreaming::claim(&w.state).await?.context("the tried item")?;
+        w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run.id})).await?;
         let refused = w.direct(w.alice, "memory.dream_propose", json!({"runId":run.id,"noChange":{"reason":"Nothing durable."}})).await?;
         assert_ne!(refused["outcome"], "stale", "{refused}");
         assert_eq!((aside(w.alice).await?, aside(w.bob).await?), (0, 1), "only the owner's own items come back");
@@ -1210,4 +1215,229 @@ fn only_run((first, second): (ClaimResult, ClaimResult)) -> anyhow::Result<dream
         (Some(_), Some(_)) => anyhow::bail!("both claims started a run"),
         (None, None) => anyhow::bail!("neither claim started a run"),
     }
+}
+
+impl World {
+    /// Saves `count` more facts of about 200 characters, numbered after the `saved` ones.
+    async fn save_facts(&self, user: Uuid, saved: usize, count: usize) -> anyhow::Result<()> {
+        let scope = store::Scope {
+            org: self.org,
+            owner: user,
+        };
+        let now = chrono::Utc::now();
+        let facts = (saved..saved + count)
+            .map(|n| {
+                store::Change::Put(document::Fact {
+                    meta: document::Meta {
+                        schema: document::SCHEMA,
+                        fact: Uuid::new_v4(),
+                        version: 1,
+                        organization: self.org,
+                        owner: user,
+                        origin: document::Origin::Inferred,
+                        protected: false,
+                        attestation: document::Attestation::Dreaming,
+                        evidence: vec![],
+                        supersedes: vec![],
+                        created: now,
+                        updated: now,
+                        valid_until: None,
+                    },
+                    title: format!("Garden bed {n}"),
+                    body: format!(
+                        "Garden bed {n}{}",
+                        " gets its water from the northern barrel.".repeat(5)
+                    ),
+                })
+            })
+            .collect();
+        let mut tx = self.state.pool.begin().await?;
+        let head = store::lock(&mut tx, scope).await?;
+        let operation = format!("test-facts-{saved}");
+        store::publish(
+            &mut tx,
+            &self.storage,
+            scope,
+            user,
+            &head,
+            &operation,
+            "test",
+            facts,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn dream(&self, op: &str, args: Value) -> AppResult<Value> {
+        self.direct(self.alice, op, args).await
+    }
+    /// The run's texts the model is not given, however many facts come with them.
+    async fn not_given(&self, run: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let snapshot = self
+            .dream("memory.dream_snapshot", json!({"runId":run}))
+            .await?;
+        let given = crate::evidence_support::as_the_model_gets_it(&snapshot);
+        let texts: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM memory_evidence WHERE run_id=$1")
+            .bind(run)
+            .fetch_all(&self.state.pool)
+            .await?;
+        Ok(texts
+            .into_iter()
+            .filter(|id| !given.contains(&format!("\"evidenceId\":\"{id}\"")))
+            .collect())
+    }
+}
+
+/// However many facts a person has, a run is given every text it is to learn from: its answer
+/// deletes them all.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_memory_of_500_facts_still_learns_from_every_text() -> anyhow::Result<()> {
+    isolated("memory_large", |w| async move {
+        let conversation = w.conversation(w.alice).await?;
+        for at in 0..5 {
+            w.say(
+                w.alice,
+                conversation,
+                &format!("I prefer short update number {at}."),
+            )
+            .await?;
+        }
+        let run = w.claim(w.alice).await?;
+        let mut first = None;
+        let mut saved = 0;
+        while first.is_none() && saved < store::MAX_FACTS as usize {
+            w.save_facts(w.alice, saved, 10).await?;
+            saved += 10;
+            first = (!w.not_given(run).await?.is_empty()).then_some(saved);
+        }
+
+        // The facts moved on under that run, so its texts go to the next one, which answers.
+        let nothing = |run: Uuid| json!({"runId":run,"noChange":{"reason":"nothing durable"}});
+        let stale = w.dream("memory.dream_propose", nothing(run)).await?;
+        assert_eq!(stale["outcome"], "stale", "{stale}");
+        let run = w.claim(w.alice).await?;
+        let unread = w.not_given(run).await?;
+        w.dream("memory.dream_propose", nothing(run)).await?;
+        let deleted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memory_evidence WHERE id=ANY($1) AND excerpt IS NULL",
+        )
+        .bind(&unread)
+        .fetch_one(&w.state.pool)
+        .await?;
+        assert_eq!(
+            (first, deleted),
+            (None, 0),
+            "(saved facts from which the model is not given every text, texts deleted unread)"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// An answer deletes the run's texts, so Studio takes none from a run that never got them.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_memory_answer_without_its_snapshot_settles_no_text() -> anyhow::Result<()> {
+    isolated("memory_not_read", |w| async move {
+        let text = || async {
+            sqlx::query_as::<_, (String, bool)>(
+                "SELECT state,excerpt IS NOT NULL FROM memory_evidence",
+            )
+            .fetch_one(&w.state.pool)
+            .await
+        };
+        let conversation = w.conversation(w.alice).await?;
+        w.say(w.alice, conversation, "I prefer short updates.")
+            .await?;
+        let run = w.claim(w.alice).await?;
+        let nothing = json!({"runId":run,"noChange":{"reason":"nothing durable"}});
+
+        // It answers at once, and again after it read only some facts.
+        let skipped = w.dream("memory.dream_propose", nothing.clone()).await;
+        assert!(
+            matches!(&skipped, Err(AppError::Invalid(why)) if why.contains("memory_dream_snapshot")),
+            "{skipped:?}"
+        );
+        w.dream(
+            "memory.dream_snapshot",
+            json!({"runId":run,"facts":["Updates"]}),
+        )
+        .await?;
+        let facts_only = w.dream("memory.dream_propose", nothing.clone()).await;
+        assert!(
+            matches!(&facts_only, Err(AppError::Invalid(_))),
+            "{facts_only:?}"
+        );
+        assert_eq!(text().await?, ("claimed".into(), true));
+
+        // The refusal ends nothing: once the run reads its snapshot, its answer counts.
+        w.dream("memory.dream_snapshot", json!({"runId":run}))
+            .await?;
+        let answered = w.dream("memory.dream_propose", nothing).await?;
+        assert_eq!(answered["outcome"], "no_change", "{answered}");
+        assert_eq!(text().await?, ("settled".into(), false));
+        Ok(())
+    })
+    .await
+}
+
+/// A sentence worded too freely for the text it cites costs only itself: the others are stored,
+/// its text waits for the next run, and the fact it was to replace stays until then.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_memory_one_loose_sentence_costs_only_itself() -> anyhow::Result<()> {
+    isolated("memory_loose", |w| async move {
+        let greeting = "I am learning Portuguese this year, so greet me in Portuguese when we start.";
+        let office = "I work from the harbour office every Tuesday and Thursday.";
+        let spanish = "Greet me in Spanish when we start.";
+        let conversation = w.conversation(w.alice).await?;
+        w.say(w.alice, conversation, spanish).await?;
+        let round = || async {
+            let run = w.claim(w.alice).await?;
+            let snapshot = w.dream("memory.dream_snapshot", json!({"runId":run})).await?;
+            anyhow::Ok((run, snapshot["evidence"].clone()))
+        };
+        let cite = |texts: &Value, text: &str| -> Value {
+            texts.as_array().into_iter().flatten().find(|e| e["text"] == text).map_or(Value::Null, |e| e["evidenceId"].clone())
+        };
+        let (run, texts) = round().await?;
+        let old = w.dream("memory.dream_propose", json!({"runId":run,"changes":[
+            {"action":"create","title":"Greeting","body":spanish,"evidence":[cite(&texts, spanish)]}]})).await?;
+        assert_eq!(old["outcome"], "applied", "{old}");
+        let old = old["changes"][0]["factId"].clone();
+
+        w.say(w.alice, conversation, office).await?;
+        w.say(w.alice, conversation, greeting).await?;
+        let (run, texts) = round().await?;
+        let retire = |texts: &Value| json!({"action":"retire","factId":old,"expectedVersion":1,"reason":"another language","evidence":[cite(texts, greeting)]});
+        let outcome = w.dream("memory.dream_propose", json!({"runId":run,"changes":[
+            retire(&texts),
+            {"action":"create","title":"Office days","body":"Works from the harbour office every Tuesday and Thursday.","evidence":[cite(&texts, office)]},
+            {"action":"create","title":"Greeting","body":"Is learning Portuguese during 2026 and asked to be greeted in Portuguese at the start of a conversation.","evidence":[cite(&texts, greeting)],"supersedes":[old]}]})).await?;
+        assert_eq!(outcome["outcome"], "applied", "{outcome}");
+        assert_eq!(outcome["changes"].as_array().map(Vec::len), Some(1), "{outcome}");
+        assert_eq!(outcome["leftOut"], json!([{"at":"changes[2]","reason":"the cited evidence does not support this"}]));
+        assert_eq!(outcome["summary"]["leftOut"], 1, "{outcome}");
+        let mut known = bodies(&w.recall(w.alice, "").await?);
+        known.sort();
+        assert_eq!(known, [spanish, "Works from the harbour office every Tuesday and Thursday."]);
+        let waiting: Vec<(String, i64)> = sqlx::query_as("SELECT excerpt,attempts FROM memory_evidence WHERE owner_id=$1 AND state='pending'")
+            .bind(w.alice).fetch_all(&w.state.pool).await?;
+        assert_eq!(waiting, [(greeting.to_owned(), 1)]);
+
+        // The next run words it closer to the text, and now the old fact goes.
+        let (run, texts) = round().await?;
+        let outcome = w.dream("memory.dream_propose", json!({"runId":run,"changes":[
+            retire(&texts),
+            {"action":"create","title":"Greeting","body":"Greet me in Portuguese when we start.","evidence":[cite(&texts, greeting)],"supersedes":[old]}]})).await?;
+        assert_eq!(outcome["outcome"], "applied", "{outcome}");
+        assert_eq!(outcome["leftOut"], json!([]));
+        let mut known = bodies(&w.recall(w.alice, "").await?);
+        known.sort();
+        assert_eq!(known, ["Greet me in Portuguese when we start.", "Works from the harbour office every Tuesday and Thursday."]);
+        assert!(w.pending(w.alice).await?.is_empty());
+        Ok(())
+    })
+    .await
 }

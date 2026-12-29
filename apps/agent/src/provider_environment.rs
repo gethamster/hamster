@@ -235,6 +235,13 @@ pub(crate) fn var(key: &str) -> Result<Option<String>> {
     Ok(value)
 }
 
+/// The current reference of a model key, for Adam. It asks for one only when this process
+/// started without it: a person connected the provider later. A snapshot that cannot be read
+/// answers nothing, and the model is then refused as one without a key.
+pub(crate) fn connected_key(key: &str) -> Option<String> {
+    var(key).ok().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
