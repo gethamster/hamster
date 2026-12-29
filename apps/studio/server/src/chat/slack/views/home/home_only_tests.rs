@@ -680,7 +680,7 @@ async fn postgres_a_closed_thread_says_why_and_waits_on_nobody() -> anyhow::Resu
             let mine = data::read(&state, &ana).await?.snapshot.mine;
             let row = mine.iter().find(|r| r.thread == Some(closed)).expect("listed");
             assert_eq!(row.facts[0], label);
-            assert_eq!((row.stage, row.stalled), (None, false), "{label}");
+            assert_eq!((row.stage, row.status), (None, None), "{label}");
         }
         Ok(())
     })

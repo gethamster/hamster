@@ -1,14 +1,10 @@
-//! `member_listing` (Settings > People's members and `read members`) against the listing it
-//! replaced, on the organization of `listing_smoke` (the size of Foundry's: about 700 threads
-//! and 30,000 grants): the same answer, in a fraction of the time. The old listing checked
-//! `authz_permission_valid` once per grant of every member; the new one checks the managed
-//! resources once, as a set. Timings are printed, not asserted: the old listing's plan swings
-//! between about half a second and 40 seconds with the planner's statistics. Fixtures roll back.
+//! Compare `read members` with the previous per-grant policy check on a large organization.
+//! This fixture has project and thread owners but no conversations. Only thread ownership is counted.
 use super::listing_smoke::{BEFORE, Fixture};
 use super::*;
 use std::time::{Duration, Instant};
 
-/// The members query `read members` ran before `member_listing`.
+/// The previous members query, including all owner grants.
 const MEMBERS_BEFORE: &str = concat!(
     "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',",
     "{MEMBER_ACCESS}",
@@ -44,7 +40,8 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     let before_sql = MEMBERS_BEFORE.replace("{MEMBER_ACCESS}", MEMBER_ACCESS);
     let (now, now_took) = new_listing(&mut tx, &f).await?;
     let (old, old_took) = old_listing(&mut tx, &f, &before_sql).await?;
-    assert_eq!(now, old, "the listing answers as before");
+    let expected: Vec<_> = old.into_iter().map(count_thread_ownership).collect();
+    assert_eq!(now, expected, "only thread owner grants become counts");
     let shown: usize = now
         .iter()
         .map(|m| m["grants"].as_array().map_or(0, Vec::len))
@@ -72,6 +69,19 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     );
     tx.rollback().await?;
     Ok(())
+}
+
+// Only automatic grants in this fixture use the reserved Owner roles. Derive the expected
+// count from the old visible rows independently of the new query's source filter.
+fn count_thread_ownership(mut member: Value) -> Value {
+    let grants = member["grants"].as_array_mut().expect("member grants");
+    let before = grants.len();
+    grants.retain(|g| {
+        g["resource"]["kind"] != "thread" || !g["role"].as_str().unwrap().starts_with("Owner: ")
+    });
+    let omitted = before - grants.len();
+    member["omittedOwnerGrantCount"] = json!(omitted);
+    member
 }
 
 type Listed = (Vec<serde_json::Value>, Duration);

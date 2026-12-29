@@ -3,6 +3,7 @@
 //! next stage edited it away, and the line that named him only linked to that card. Now the
 //! question names the people it waits on, carries its answers as buttons, and stays where it
 //! was asked; the status card only says who it waits on.
+use crate::chat::status::Status;
 use adam_channel_slack::card::{CardChild, CardElement, TextStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -103,12 +104,17 @@ pub(super) fn closed(asked: &Asked, change: &str) -> CardElement {
             "rejected" => "Closed without merging.",
             _ => "No longer waiting on a review.",
         };
+        let state = match change {
+            "approved" | "merged" => Status::Done.label(state),
+            "rejected" | "stopped" | "closed" => Status::Ended.label(state),
+            _ => state.to_owned(),
+        };
         return super::review_ask::one_line(&format!("{} · {state}", asked.text));
     }
     let state = if change == "answered" {
-        "Answered."
+        Status::Done.label("Answered.")
     } else {
-        "No longer open."
+        "No longer open.".to_owned()
     };
     CardElement {
         title: None,
@@ -119,7 +125,7 @@ pub(super) fn closed(asked: &Asked, change: &str) -> CardElement {
                 style: TextStyle::Plain,
             },
             CardChild::Text {
-                content: state.to_owned(),
+                content: state,
                 style: TextStyle::Muted,
             },
         ],

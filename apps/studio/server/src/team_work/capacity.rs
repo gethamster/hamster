@@ -33,18 +33,49 @@ impl Budget {
     }
 }
 
-/// Project workspaces whose sandbox runs or was asked to start or wake (as
-/// `workspace::desired` asks the owner), and those that keep a sandbox, running or
-/// stopped. A workspace that waits to wake holds its slot, so no new thread takes it.
-async fn workspaces(executor: impl sqlx::PgExecutor<'_>) -> AppResult<(usize, usize)> {
+/// The owner's stopped predecessors are in neither live table. Exclude the
+/// current identity during a handover, and never count raw replacement history.
+#[derive(Default)]
+struct Usage {
+    running: usize,
+    kept: usize,
+    allocated: usize,
+    paused: usize,
+    refused: bool,
+    cooling: bool,
+}
+
+async fn workspaces(executor: impl sqlx::PgExecutor<'_>) -> AppResult<Usage> {
     const RUNS: &str = "(w.phase IN ('starting','active','idle','stopping','lost') OR (p.archived_at IS NULL AND (w.phase='requested' OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL))))";
-    let (running, kept): (i64, i64) = sqlx::query_as(&format!(
-        "SELECT count(*) FILTER (WHERE {RUNS}), count(*) FILTER (WHERE {RUNS} OR w.sandbox_id IS NOT NULL)
-         FROM team_workspaces w JOIN projects p ON p.id=w.project_id"
+    let row = sqlx::query(&format!(
+        "WITH report AS (
+            SELECT sandbox_capacity AS data FROM delivery_sandbox_offer
+            WHERE id AND reported_at > now()-interval '150 seconds'
+        ), old AS (
+            SELECT DISTINCT sid FROM report, jsonb_array_elements_text(data->'paused') AS x(sid)
+            WHERE NOT EXISTS (SELECT FROM team_workspaces WHERE sandbox_id=sid)
+              AND NOT EXISTS (SELECT FROM team_delivery_environments WHERE sandbox_id=sid AND phase<>'retired')
+        )
+        SELECT count(*) FILTER (WHERE {RUNS}) AS running,
+               count(*) FILTER (WHERE {RUNS} OR w.sandbox_id IS NOT NULL) AS kept,
+               count(*) FILTER (WHERE w.sandbox_id IS NOT NULL) AS allocated,
+               count(*) FILTER (WHERE w.phase='suspended' AND w.sandbox_id IS NOT NULL) AS paused,
+               (SELECT count(*) FROM old) AS predecessors,
+               EXISTS(SELECT FROM report WHERE data->'full'='true'::jsonb) AS refused,
+               EXISTS(SELECT FROM report WHERE data->'cooling'='true'::jsonb) AS cooling
+        FROM team_workspaces w JOIN projects p ON p.id=w.project_id"
     ))
     .fetch_one(executor)
     .await?;
-    Ok((running as usize, kept as usize))
+    let old = row.get::<i64, _>("predecessors") as usize;
+    Ok(Usage {
+        running: row.get::<i64, _>("running") as usize,
+        kept: row.get::<i64, _>("kept") as usize + old,
+        allocated: row.get::<i64, _>("allocated") as usize + old,
+        paused: row.get::<i64, _>("paused") as usize + old,
+        refused: row.get("refused"),
+        cooling: row.get("cooling"),
+    })
 }
 
 /// Running sandboxes the quota still has room for: the budget's threads and one
@@ -185,7 +216,7 @@ struct Admission {
 /// with no sandbox yet also needs a retained slot, which a retirement under way will
 /// free; while it waits for one, an environment that already has its sandbox may still
 /// wake, so no stopped thread waits behind a slot only finished work can free.
-fn admit_slots(budget: Budget, slots: &[Slot]) -> Admission {
+fn admit_slots(budget: Budget, slots: &[Slot], cooling: bool) -> Admission {
     let mut running = slots
         .iter()
         .filter(|s| RUNNING.contains(&s.phase.as_str()))
@@ -216,6 +247,12 @@ fn admit_slots(budget: Budget, slots: &[Slot]) -> Admission {
                 }
                 continue;
             }
+            // A refused create needs a new place. Do not spend a running
+            // place on it while it waits: a paused sandbox may wake instead.
+            if cooling {
+                admission.queued.insert(slot.thread);
+                continue;
+            }
             retained += 1;
         }
         running += 1;
@@ -236,9 +273,12 @@ pub(super) async fn admit(
     let Some(budget) = budget()? else {
         return Ok(());
     };
-    let budget = budget.beside(workspaces(pool).await?);
+    let usage = workspaces(pool).await?;
     let slots: Vec<Slot> = rows.iter().map(Slot::of).collect();
-    let admission = admit_slots(budget, &slots);
+    let queue = waiting(budget, &usage, &slots);
+    publish_waits(pool, rows, &slots, &queue);
+    let budget = budget.beside((usage.running, usage.kept));
+    let admission = admit_slots(budget, &slots, usage.cooling);
     let evicted = if admission.evict {
         evict(pool).await?
     } else {
@@ -254,17 +294,101 @@ pub(super) async fn admit(
     Ok(())
 }
 
+/// A background projection for chat. Never hold a start behind a busy row,
+/// and never change the admission timestamp, delivery progress or idle timer.
+fn publish_waits(pool: &sqlx::PgPool, rows: &[PgRow], slots: &[Slot], queue: &Queue) {
+    let mut threads = Vec::new();
+    let mut messages = Vec::new();
+    for (row, slot) in rows.iter().zip(slots) {
+        let message = queue.message(slot.thread, !slot.sandbox);
+        if row.get::<Option<&str>, _>("sandbox_wait") != message.as_deref() {
+            threads.push(slot.thread);
+            messages.push(message);
+        }
+    }
+    if threads.is_empty() {
+        return;
+    }
+    let pool = pool.clone();
+    studio_core::db_pool::spawn("sandbox queue notices", async move {
+        let result = sqlx::query("WITH changes AS (
+            SELECT e.thread_id, x.message FROM unnest($1::uuid[], $2::text[]) x(id,message)
+            JOIN team_delivery_environments e ON e.thread_id=x.id
+            WHERE e.sandbox_wait IS DISTINCT FROM x.message
+              AND (x.message IS NULL OR e.phase='requested' OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL))
+            FOR UPDATE OF e SKIP LOCKED)
+            UPDATE team_delivery_environments e SET sandbox_wait=c.message,sandbox_wait_at=clock_timestamp()
+            FROM changes c WHERE e.thread_id=c.thread_id")
+            .bind(threads).bind(messages).execute(&pool).await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "Slack sandbox waits will refresh on the next poll");
+        }
+    });
+}
+
+/// A refusal can be the only evidence of a disk that still takes a place.
+/// Keep the explanation during a probe, until a successful create clears it.
+#[derive(Default)]
+pub(super) struct Queue {
+    pub(super) threads: HashSet<Uuid>,
+    full: Option<(usize, usize, bool)>,
+    paused_thread: bool,
+}
+
+impl Queue {
+    pub(super) fn message(&self, thread: Uuid, needs_disk: bool) -> Option<String> {
+        if !self.threads.contains(&thread) {
+            return None;
+        }
+        if needs_disk && let Some((limit, paused, exact)) = self.full {
+            let verb = if paused == 1 { "is" } else { "are" };
+            let taken = if exact {
+                format!("All {limit} sandbox places are taken. {paused} {verb} paused.")
+            } else {
+                format!(
+                    "No sandbox space is free. This workspace allows {limit} sandboxes. We can see {paused} paused."
+                )
+            };
+            let action = if !self.paused_thread {
+                "Ask an admin to check disk space and unused sandboxes."
+            } else {
+                "Save any files you need elsewhere. Close a paused thread you no longer need to free a place."
+            };
+            return Some(format!("{taken} {action} You stay in line."));
+        }
+        Some("This thread is in line for a sandbox. It starts automatically when there is room to run it.".into())
+    }
+}
+
+fn waiting(budget: Budget, usage: &Usage, slots: &[Slot]) -> Queue {
+    let available = budget.beside((usage.running, usage.kept));
+    let threads = admit_slots(available, slots, usage.refused).queued;
+    let taken = slots.iter().filter(|s| s.sandbox).count() + usage.allocated;
+    let paused = slots
+        .iter()
+        .filter(|s| s.sandbox && s.phase == "suspended")
+        .count()
+        + usage.paused;
+    let limit = budget.retained + 1;
+    let full = (usage.refused || taken >= limit).then_some((limit, paused, taken >= limit));
+    Queue {
+        threads,
+        full,
+        paused_thread: paused > usage.paused,
+    }
+}
+
 /// Thread environments queued for the budget; none without one.
-pub(super) async fn queued(conn: &mut sqlx::PgConnection) -> AppResult<HashSet<Uuid>> {
+pub(super) async fn queued(conn: &mut sqlx::PgConnection) -> AppResult<Queue> {
     let Some(budget) = budget()? else {
-        return Ok(HashSet::new());
+        return Ok(Queue::default());
     };
-    let budget = budget.beside(workspaces(&mut *conn).await?);
+    let usage = workspaces(&mut *conn).await?;
     let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.sandbox_id,{} AS want,{SINCE} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired'", super::minion::want()))
         .fetch_all(&mut *conn)
         .await?;
     let slots: Vec<Slot> = rows.iter().map(Slot::of).collect();
-    Ok(admit_slots(budget, &slots).queued)
+    Ok(waiting(budget, &usage, &slots))
 }
 
 /// Asks the owner to retire the stopped, retained completed thread whose retention runs

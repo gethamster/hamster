@@ -271,7 +271,7 @@ mod tests {
         let mut review = at(Kind::Change, "c:submission:1", 5, Primary::Review);
         review.head = Some("abc".into());
         review.can_reject = true;
-        review.facts = vec!["+212 −40".into(), "checks ✅ 3/3".into()];
+        review.facts = vec!["+212 −40".into(), "checks ✓ 3/3".into()];
         review.evidence = 2;
         let mut on_thread = at(Kind::Message, "i:a", 1, Primary::Reply);
         on_thread.title = "Can you re-check the install?".into();

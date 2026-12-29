@@ -1646,13 +1646,25 @@ async fn adopt(pool: &PgPool) -> AppResult<()> {
     Ok(())
 }
 
-/// How many busy sync ticks pass between two backfill steps.
+/// How many sync turns pass between two backfill steps on an instance that is never idle.
 const BACKFILL_EVERY: u64 = 30;
 
+/// The active session to copy next, of those not synced in the last two seconds: the one that
+/// waited longest, and with `$1` first those with a message or new words in the last minute.
+const DUE: &str = "UPDATE conversation_sessions SET synced_at=now() WHERE (conversation_id,generation)=(SELECT conversation_id,generation FROM conversation_sessions WHERE state='active' AND last_activity_at>now()-interval '1 hour' AND (synced_at IS NULL OR synced_at<now()-interval '2 seconds') ORDER BY ($1 AND last_activity_at>now()-interval '1 minute') DESC,synced_at NULLS FIRST LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING conversation_id";
+
 /// Copies one recently active session that has not been synced in the last two seconds.
+///
+/// A session copied while its turn still runs needs another copy for the end of its answer, and
+/// a round of every active session can take minutes. So every second turn goes to the sessions
+/// where something happens now; the turns between keep the round going for all of them.
 pub async fn sync_due(state: &AppState) -> AppResult<bool> {
+    static TURNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Counted before the copy, so one that fails does not hold the order of turns.
+    let turn = TURNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     adopt(&state.pool).await?;
-    let due: Option<Uuid> = sqlx::query_scalar("UPDATE conversation_sessions SET synced_at=now() WHERE (conversation_id,generation)=(SELECT conversation_id,generation FROM conversation_sessions WHERE state='active' AND last_activity_at>now()-interval '1 hour' AND (synced_at IS NULL OR synced_at<now()-interval '2 seconds') ORDER BY synced_at NULLS FIRST LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING conversation_id")
+    let due: Option<Uuid> = sqlx::query_scalar(DUE)
+        .bind(turn.is_multiple_of(2))
         .fetch_optional(&state.pool)
         .await?;
     let Some(conversation) = due else {
@@ -1661,11 +1673,7 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     };
     sync_conversation(state, conversation).await?;
     // A busy instance is rarely idle: title one waiting conversation every so often anyway.
-    static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if TICKS
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        .is_multiple_of(BACKFILL_EVERY)
-    {
+    if turn.is_multiple_of(BACKFILL_EVERY) {
         super::summary::backfill_one(&state.pool).await?;
     }
     Ok(true)

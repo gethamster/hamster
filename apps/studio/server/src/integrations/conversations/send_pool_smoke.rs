@@ -11,14 +11,14 @@ use std::sync::Arc;
 /// How long a send of these tests waits for a connection before it gives up.
 const ACQUIRE: Duration = Duration::from_secs(3);
 
-struct World {
+pub(super) struct World {
     /// The tests' own connections, apart from those of the sends.
-    pool: PgPool,
+    pub(super) pool: PgPool,
     org: Uuid,
     actor: Uuid,
     project: Uuid,
     thread: Uuid,
-    harness: Harness,
+    pub(super) harness: Harness,
     runtime: String,
     _environment: Environment,
     _identity: crate::identity_fixture::Fixture,
@@ -32,7 +32,7 @@ impl Drop for World {
 }
 
 impl World {
-    async fn start(pool: PgPool) -> anyhow::Result<Self> {
+    pub(super) async fn start(pool: PgPool) -> anyhow::Result<Self> {
         let _identity = crate::identity_fixture::Fixture::start().await?;
         let _environment = Environment::capture();
         let authz = crate::authz::Authorization::new(pool.clone()).await?;
@@ -114,7 +114,7 @@ impl World {
     }
 
     /// Studio with a database pool of `connections`.
-    async fn studio(&self, connections: u32) -> anyhow::Result<AppState> {
+    pub(super) async fn studio(&self, connections: u32) -> anyhow::Result<AppState> {
         let pool = PgPoolOptions::new()
             .max_connections(connections)
             .acquire_timeout(ACQUIRE)
@@ -144,7 +144,7 @@ impl World {
 
     /// A conversation of its own for one task, as background runs have: in the project's
     /// workspace, or for its thread.
-    async fn conversation(
+    pub(super) async fn conversation(
         &self,
         state: &AppState,
         thread: Option<Uuid>,
@@ -155,7 +155,7 @@ impl World {
     }
 
     /// Sends one background message, which the agent takes once. The session it went to.
-    async fn send(
+    pub(super) async fn send(
         &self,
         state: &AppState,
         id: Uuid,

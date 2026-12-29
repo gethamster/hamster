@@ -500,7 +500,7 @@ async fn postgres_review_recovers_after_relink() -> anyhow::Result<()> {
         ).await?;
         assert!(changed);
         assert_eq!(denied.total, 0);
-        assert_eq!(denied.text, CAUGHT_UP);
+        assert_eq!(denied.text, crate::chat::prompts::caught_up());
         assert_eq!(live_link(&pool, install_id, "USHARED").await?, Some((blair_link, blair.id)));
         assert!(review_connection(&state, blair.id).await?);
         sqlx::query("UPDATE resources SET private=false WHERE id=$1").bind(document).execute(&pool).await?;

@@ -404,7 +404,7 @@ fn id(args: &Value, name: &str) -> AppResult<Uuid> {
 
 /// `read members`: the organization's members as Settings > People lists them, each with the
 /// groups they belong to and the grants that reach them on resources whose access the reader
-/// manages, with the roles and groups a grant can name and People's pending invitations.
+/// manages. Only automatic grants from owning conversations and threads are counted separately.
 async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let org = grant.org_id;
     // A read-only snapshot with a time limit, and no lock on the organization row: a slow

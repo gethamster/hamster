@@ -23,6 +23,13 @@ pub(super) enum Case {
     RefusedPress,
     /// The agent cannot be reached for any try, so the answer a click gave stays saved.
     SavedPress,
+    /// Days after the ask ran into its limit: nothing recorded that the question ended, its turn
+    /// never ended, and no message waits. The next message is an ordinary one.
+    Old,
+    /// As `Old`, and the next message is one of the choices the question offered.
+    OldChoice,
+    /// As `Old`, and the person presses a choice on the old card.
+    OldPress,
 }
 
 #[test]
@@ -89,6 +96,24 @@ fn postgres_a_click_the_agent_refuses_starts_no_turn() -> anyhow::Result<()> {
 #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
 fn postgres_a_click_whose_answer_is_saved_asks_for_no_other_click() -> anyhow::Result<()> {
     shared_question(Scenario::Ended(Case::SavedPress))
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_the_next_message_after_an_old_open_question_is_answered() -> anyhow::Result<()> {
+    shared_question(Scenario::Ended(Case::Old))
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_a_choice_typed_after_an_old_open_question_is_a_message() -> anyhow::Result<()> {
+    shared_question(Scenario::Ended(Case::OldChoice))
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_a_click_on_an_old_open_question_says_how_to_carry_on() -> anyhow::Result<()> {
+    shared_question(Scenario::Ended(Case::OldPress))
 }
 
 /// The thread once Chief's question "Which color?" waits there: `U_OTHER` led to it, and
@@ -287,6 +312,57 @@ impl Asked<'_> {
         Ok(())
     }
 
+    /// Makes the thread as an earlier Studio left it days ago: the wait for the answer is long
+    /// over, the question is still stored as open, its turn never ended, and nothing is queued.
+    async fn grow_old(&self) -> anyhow::Result<()> {
+        sqlx::query("UPDATE chat_asks SET started_at=now()-interval '8 days',next_check_at=now()")
+            .execute(self.pool)
+            .await?;
+        sqlx::query("UPDATE chat_prompts SET created_at=now()-interval '8 days'")
+            .execute(self.pool)
+            .await?;
+        assert!(next_answer(self.state).await?);
+        assert!(self.said().contains("stopped following this ask"));
+        let stored: Value = sqlx::query_scalar("SELECT jsonb_build_object(
+               'ask',(SELECT state FROM chat_asks),
+               'question',(SELECT state FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id='color'),
+               'endings',(SELECT count(*) FROM conversation_question_endings),
+               'endedSessions',(SELECT count(*) FROM conversation_sessions WHERE state='ended'),
+               'queued',(SELECT count(*) FROM chat_events WHERE state IN ('queued','processing')))")
+            .bind(self.conversation)
+            .fetch_one(self.pool)
+            .await?;
+        assert_eq!(
+            stored,
+            json!({"ask":"failed","question":"pending","endings":0,"endedSessions":0,"queued":0})
+        );
+        assert_eq!(self.marked().await?, None);
+        assert_eq!(self.card().await?.0, "open");
+        let events = self.harness.events(&self.session().await?);
+        assert_eq!(events.last().unwrap()["type"], "input.requested");
+        self.posted.lock().unwrap().clear();
+        Ok(())
+    }
+
+    /// `words` run once as a message of `U_OTHER`, whom the old question asked, and Chief's
+    /// `answer` to them reaches Slack. The old question gets no answer.
+    async fn runs_as_a_message(&self, id: &str, words: &str, answer: &str) -> anyhow::Result<()> {
+        self.mention(id, "U_OTHER", words).await?;
+        self.done(id).await?;
+        assert_eq!(self.senders(words).await?, [self.other], "{words}");
+        assert_eq!(self.taken(words), 1, "{words}");
+        assert_eq!(self.answers(), 0, "{words} answers no question");
+        assert_eq!(self.marked().await?, None, "{words} is not an answer");
+        assert!(
+            !self.said().contains("waiting for your answers"),
+            "{}",
+            self.said()
+        );
+        self.answered(answer).await?;
+        assert!(!next_event(self.state).await?, "{words} ran once");
+        Ok(())
+    }
+
     /// The mention that waited runs on its first try.
     async fn queued_runs(&self) -> anyhow::Result<()> {
         assert!(next_event(self.state).await?);
@@ -431,6 +507,49 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             asked.done("words").await?;
             assert_eq!(asked.senders(words).await?, [asked.member]);
             assert_eq!(asked.taken(words), 1);
+        }
+        Case::Old | Case::OldChoice => {
+            asked.grow_old().await?;
+            let old = asked.session().await?;
+            let words = if case == Case::Old {
+                "Check the release notes too"
+            } else {
+                "green"
+            };
+            asked
+                .runs_as_a_message("next", words, "The next answer")
+                .await?;
+            assert_ne!(
+                asked.session().await?,
+                old,
+                "the blocked session takes no message"
+            );
+            // The old card stays open, and it still does not take a later choice as its answer.
+            assert_eq!(asked.card().await?.0, "open");
+            asked
+                .runs_as_a_message("later", "blue", "The later answer")
+                .await?;
+        }
+        Case::OldPress => {
+            asked.grow_old().await?;
+            let before = asked.harness.messages.lock().unwrap().len();
+            asked.press("press").await?;
+            asked.done("press").await?;
+            assert_eq!(
+                asked.posts("This question ended, so your answer was not sent. Send it as a message in this thread to carry on."),
+                1,
+                "{}",
+                asked.said()
+            );
+            let (state, note) = asked.card().await?;
+            assert_eq!(state, "closed");
+            assert!(note.unwrap().contains("can no longer be answered here"));
+            assert_eq!(asked.marked().await?, None, "no answer is recorded");
+            assert_eq!(asked.harness.messages.lock().unwrap().len(), before);
+            // The step the person was told works.
+            asked
+                .runs_as_a_message("next", "green", "The next answer")
+                .await?;
         }
         Case::SavedPress => {
             let refuse = || {

@@ -1183,7 +1183,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
         .to_owned();
     assert!(
         line.starts_with(concat!(
-            ":white_check_mark: Answered in <https://s/#doc|",
+            "✓ Answered in <https://s/#doc|",
             studio_core::product_name!(),
             ">"
         )),
@@ -1486,7 +1486,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         assert!(note.starts_with("Open a message to answer it in "), "{note}");
         // Nobody waits on Ana.
         let caught_up = waiting(&state, install, "UANA", &ana).await?;
-        assert_eq!((caught_up.text, caught_up.total), (CAUGHT_UP.to_owned(), 0));
+        assert_eq!((caught_up.text, caught_up.total), ("All caught up ✓".to_owned(), 0));
         Ok(())
     })
     .await
@@ -2372,8 +2372,8 @@ fn an_older_app_gets_the_summary_link_as_text() {
         )
     );
     assert_eq!(
-        summary_link(CAUGHT_UP.into(), origin, 0, false),
-        (CAUGHT_UP.into(), false)
+        summary_link(super::caught_up(), origin, 0, false),
+        ("All caught up ✓".to_owned(), false)
     );
     assert_eq!(
         summary_link("2 wait".into(), "", 2, true),
@@ -2956,10 +2956,13 @@ fn a_closed_message_card_links_to_supabuild() {
             {"type": "divider"},
             {"type": "section", "text": {"type": "mrkdwn", "text": "Ana sent you a message."}},
             {"type": "context", "elements": [{"type": "mrkdwn", "text":
-                concat!(":white_check_mark: Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},
+                concat!("✓ Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},
         ])
     );
-    assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
+    assert!(
+        text.starts_with("Ana sent you a message.\nAnswered in "),
+        "{text}"
+    );
 }
 
 #[test]
@@ -3614,7 +3617,7 @@ async fn postgres_a_mention_answered_in_studio_leaves_pending() -> anyhow::Resul
 
         let reply = json!({"agent": "Codex", "replyTo": {"entryId": mentions[2].1}});
         write(threads[2], bob.actor_id, "comment", vec![], reply, None).await?;
-        assert_eq!(waiting(&state, install, "U1", &bob).await?.text, CAUGHT_UP);
+        assert_eq!(waiting(&state, install, "U1", &bob).await?.text, crate::chat::prompts::caught_up());
         Ok(())
     })
     .await
@@ -3912,7 +3915,7 @@ async fn postgres_pending_on_home_only_names_home_for_what_it_cannot_count() -> 
         };
         version(MANIFEST_VERSION_HOME).await?;
         let pending = || run(&state, Provider::Slack, install, ana.org_id, "D1", "U1", "pending");
-        assert_eq!(pending().await?, CAUGHT_UP, "Balanced, nothing waits");
+        assert_eq!(pending().await?, crate::chat::prompts::caught_up(), "Balanced, nothing waits");
 
         let mut waits = item(7);
         waits.detail = json!({"text": "Which file?"});
@@ -4084,6 +4087,13 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
             "title": "Which queue design should we use?",
         }
     });
+    let (notice, progress) =
+        super::super::slack::alignment_progress_blocks(&discovery_detail["card"], "accept", "");
+    assert_eq!(notice, "Recording Accept…");
+    assert_eq!(
+        progress.last().unwrap()["elements"][0]["text"],
+        "● Recording Accept…"
+    );
     let (rec_text, rec_blocks) = progress_blocks(
         &lead(&discovery_detail),
         &discovery_detail,
@@ -4099,7 +4109,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
         .as_str()
         .unwrap();
     assert!(
-        rec_status.contains("Recording *Option A: Single queue*…"),
+        rec_status.starts_with("● Recording *Option A: Single queue*…"),
         "{rec_status}"
     );
     assert!(rec_status.contains("Open in Hamster"), "{rec_status}");
@@ -4108,7 +4118,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
         "{rec_status}"
     );
     assert!(
-        rec_text.contains("Recording *Option A: Single queue*"),
+        rec_text.contains("\nRecording *Option A: Single queue*"),
         "{rec_text}"
     );
 
@@ -4185,18 +4195,12 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
     assert!(ov_status.contains("Loading waiting items…"), "{ov_status}");
 
     // 4. Ask Hamster note removes the action button and shows Asking Hamster….
-    let ask_blocks = note_progress_blocks(
-        "Did you mean to ask me?",
-        ":hourglass_flowing_sand: Asking Hamster…",
-    );
+    let ask_blocks = note_progress_blocks("Did you mean to ask me?", "● Asking Hamster…");
     assert!(
         ask_blocks.iter().all(|b| b["type"] != "actions"),
         "{ask_blocks:?}"
     );
-    assert_eq!(
-        ask_blocks[1]["elements"][0]["text"],
-        ":hourglass_flowing_sand: Asking Hamster…"
-    );
+    assert_eq!(ask_blocks[1]["elements"][0]["text"], "● Asking Hamster…");
 }
 
 async fn mock_slack_server() -> (
@@ -4770,9 +4774,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     assert!(
         all.contains("Max Tuzzolino replied to your message")
             && all.contains("on “Slack DM cards”")
-            && all.contains(
-                ":white_check_mark: Answered in <https://s/threads/t-1?message=msg-1|Hamster>"
-            ),
+            && all.contains("✓ Answered in <https://s/threads/t-1?message=msg-1|Hamster>"),
         "{all}"
     );
     assert!(
@@ -4854,7 +4856,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     assert!(
         q_all.contains("Question for you · on “Sandbox reuse”")
             && q_all.contains(long_question)
-            && q_all.contains(":white_check_mark: Answered in"),
+            && q_all.contains("✓ Answered in"),
         "{q_all}"
     );
     assert_eq!(
@@ -4922,7 +4924,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     assert!(
         studio_all.contains("Input needed")
             && studio_all.contains(long_prompt)
-            && studio_all.contains(":white_check_mark: Answered in <https://s/#chief|Hamster>"),
+            && studio_all.contains("✓ Answered in <https://s/#chief|Hamster>"),
         "{studio_all}"
     );
 
@@ -4941,7 +4943,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
             && app_all.contains("<!date^")
             && app_all.contains(long_change_title)
             && app_all.contains("2 files, +81 −3")
-            && app_all.contains(":white_check_mark: *Approved · merged*"),
+            && app_all.contains("✓ *Approved · merged*"),
         "{app_all}"
     );
     assert!(app_text.contains(long_change_title), "{app_text}");
@@ -6621,6 +6623,20 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
     ];
     let blocks = prompt_set_blocks(&qs, "https://s/#ask");
     assert!(blocks.len() <= 50);
+    assert_eq!(
+        blocks[1]["elements"][0]["text"],
+        format!("{PRODUCT_NAME} needs your input · 2 questions")
+    );
+    let (notice, progress) = super::super::slack::prompt_set_progress_blocks(
+        &["Which rollout?"],
+        "",
+        "Recording answers…",
+    );
+    assert_eq!(notice, "1. Which rollout?\nRecording answers…");
+    assert_eq!(
+        progress.last().unwrap()["elements"][0]["text"],
+        "● Recording answers…"
+    );
 
     // Q1 section shows the question only — option descriptions are on radio options, not duplicated.
     let q1_section = blocks
@@ -6701,9 +6717,10 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
     let (fallback, out_blocks) =
         prompt_set_outcome_blocks(&outcomes, Some(1_700_000_000), "https://s/#ask");
     assert!(fallback.contains("Staged canary"));
+    assert!(fallback.contains("\nAnswered by <@U1>"), "{fallback}");
     let shown = serde_json::to_string(&out_blocks).unwrap();
     assert!(
-        shown.contains("Answered by <@U1> ·") && !shown.contains("canary* ·"),
+        shown.contains("✓ Answered by <@U1> ·") && !shown.contains("canary* ·"),
         "{shown}"
     );
     assert!(!out_blocks.iter().any(|b| b["type"] == "actions"));
@@ -9413,7 +9430,7 @@ fn discovery_input_card_renders_project_thread_link_without_internal_context() {
         "{settled_json}"
     );
     assert!(
-        settled_json.contains(":white_check_mark: Answered: *Keep new thread*")
+        settled_json.contains("✓ Answered: *Keep new thread*")
             && settled_json.contains(&format!("<{thread_url}|Open thread>")),
         "{settled_json}"
     );
