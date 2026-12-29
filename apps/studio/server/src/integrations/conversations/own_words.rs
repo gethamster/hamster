@@ -24,6 +24,10 @@ mod tests;
 /// `Name: words`. Messages stored before it are cut from their text ([`cut`]).
 pub(crate) const WORDS: &str = "words";
 
+/// The key beside [`WORDS`] that holds the names of the files its sender sent with them, never
+/// those of files Chief also got from earlier messages.
+pub(crate) const FILES: &str = "files";
+
 /// Shown for a Slack message whose words cannot be told apart for certain.
 const NOTE: &str = "This message was written in Slack. Open the Slack thread to read it.";
 
@@ -51,6 +55,8 @@ struct Sent {
     chat: Option<Value>,
     kind: Option<String>,
     name: Option<String>,
+    /// The ids of the pictures and videos Chief got with it.
+    media: Option<Value>,
 }
 
 struct Row {
@@ -60,6 +66,9 @@ struct Row {
     stored: String,
     /// What is shown of a message from Slack; `None` for any other message.
     shown: Option<String>,
+    /// See [`Sent::media`]. They tell messages of the same words apart, as pictures sent
+    /// without a word are.
+    media: Vec<String>,
 }
 
 /// How a conversation's messages are shown. With no message from Slack in it, as they are.
@@ -138,7 +147,7 @@ pub(crate) async fn load(pool: &PgPool, conversation: Uuid) -> AppResult<Shown> 
         return Ok(Shown::default());
     }
     // Try again sends a message's text once more; the message itself says where it came from.
-    let sent: Vec<Sent> = sqlx::query_as("SELECT b.request->>'text' AS text,b.request->'chat' AS chat,b.request->>'sourceKind' AS kind,u.name AS name FROM agent_conversations c JOIN backend_operations b ON b.org_id=c.org_id AND b.resource_id=c.id AND b.action='agent_message' LEFT JOIN users u ON u.id=b.actor_id WHERE c.id=$1 AND b.request->>'text' IS NOT NULL AND NOT starts_with(b.operation_id,$2)")
+    let sent: Vec<Sent> = sqlx::query_as("SELECT b.request->>'text' AS text,b.request->'chat' AS chat,b.request->>'sourceKind' AS kind,u.name AS name,b.request->'attachments' AS media FROM agent_conversations c JOIN backend_operations b ON b.org_id=c.org_id AND b.resource_id=c.id AND b.action='agent_message' LEFT JOIN users u ON u.id=b.actor_id WHERE c.id=$1 AND b.request->>'text' IS NOT NULL AND NOT starts_with(b.operation_id,$2)")
         .bind(conversation)
         .bind(RETRY)
         .fetch_all(pool)
@@ -196,10 +205,15 @@ impl Shown {
 
     /// `text`, a message's text as its request or an event keeps it, as it is shown.
     pub(crate) fn message(&self, text: &str) -> String {
+        self.sent(text, None)
+    }
+
+    /// [`Self::message`] for the text of a request that keeps the ids `media` with it.
+    pub(super) fn sent(&self, text: &str, media: Option<&Value>) -> String {
         if !self.slack {
             return text.to_owned();
         }
-        self.known(text).unwrap_or_else(|| {
+        self.known(text, &media_ids(media)).unwrap_or_else(|| {
             let words: Vec<&str> = text.lines().filter(|line| !names_file(line)).collect();
             cut(&words.join("\n")).map_or_else(|| NOTE.to_owned(), stored)
         })
@@ -222,24 +236,31 @@ impl Shown {
     }
 
     /// `text` as it is shown when it is made of messages on record.
-    fn known(&self, text: &str) -> Option<String> {
-        self.whole(text).or_else(|| self.joined(text))
+    fn known(&self, text: &str, media: &[String]) -> Option<String> {
+        self.whole(text, media).or_else(|| self.joined(text))
     }
 
-    /// Whether `text` needs no newer record to be shown.
+    /// Whether `text` needs no newer record to be shown. A picture that is not on record came
+    /// with a newer message, whose words may be those of an earlier one.
     fn knows(&self, text: &str) -> bool {
-        self.slack && self.known(text).is_some()
+        self.slack
+            && media_named(text)
+                .iter()
+                .all(|id| self.rows.iter().any(|row| row.media.contains(id)))
+            && self.known(text, &[]).is_some()
     }
 
     /// One sent message. Text that came from Slack and was typed too counts as from Slack.
-    fn whole(&self, text: &str) -> Option<String> {
+    fn whole(&self, text: &str, media: &[String]) -> Option<String> {
         let same: Vec<&Row> = self
             .rows
             .iter()
             .filter(|row| row.text == text || row.stored == text)
             .collect();
         same.iter()
-            .find_map(|row| row.shown.clone())
+            .filter(|row| row.shown.is_some())
+            .max_by_key(|row| row.fit(media))
+            .and_then(|row| row.shown.clone())
             .or_else(|| (!same.is_empty()).then(|| text.to_owned()))
     }
 
@@ -248,15 +269,20 @@ impl Shown {
     fn joined(&self, text: &str) -> Option<String> {
         let mut parts: Vec<&str> = Vec::new();
         let (mut slack, mut files) = (false, true);
+        let mut media = media_named(text);
         let mut rest = text.trim();
         while !rest.is_empty() {
             let next = self
                 .rows
                 .iter()
                 .filter(|row| opens(rest, row.stored.trim()))
-                .max_by_key(|row| (row.stored.trim().len(), row.shown.is_some()));
+                .max_by_key(|row| {
+                    let length = row.stored.trim().len();
+                    (length, row.shown.is_some(), row.fit(&media))
+                });
             let line = rest.lines().next().unwrap_or_default();
             if let Some(row) = next {
+                media.retain(|id| !row.media.contains(id));
                 parts.push(row.shown.as_deref().unwrap_or(row.stored.trim()));
                 files = row.shown.is_none();
                 slack |= !files;
@@ -284,8 +310,16 @@ impl Row {
         Self {
             stored: stored(&sent.text),
             shown: sent.words().map(stored),
+            media: media_ids(sent.media.as_ref()),
             text: sent.text,
         }
+    }
+
+    /// How well the message fits a text that `media` came with: by how many of them, and not at
+    /// all when it had one that is missing there.
+    fn fit(&self, media: &[String]) -> Option<usize> {
+        let all = self.media.iter().all(|id| media.contains(id));
+        all.then_some(self.media.len())
     }
 }
 
@@ -300,13 +334,17 @@ impl Sent {
         if !slack {
             return None;
         }
-        if let Some(words) = chat.and_then(|chat| chat[WORDS].as_str()) {
+        if let Some((chat, words)) = chat.and_then(|chat| Some((chat, chat[WORDS].as_str()?))) {
             // The first messages that kept their words kept the line about a decision with them.
             let words = without_decision(words).unwrap_or_default();
             // A mention without a word leaves only the name.
             let wordless = words.is_empty() || words.ends_with(": ");
             let note = if wordless { NOTE } else { "" };
-            return Some(format!("{words}{note}"));
+            let files: String = (chat[FILES].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .map(|name| format!("\n[file: {name}]"))
+                .collect();
+            return Some(format!("{words}{note}{files}"));
         }
         let words = cut(&self.text);
         if words.as_deref() == Some(self.text.trim()) {
@@ -338,6 +376,21 @@ fn names_file(line: &str) -> bool {
         && ["[media ", "[file: ", "[image: "]
             .iter()
             .any(|lead| line.starts_with(lead))
+}
+
+/// The ids in `media`, the pictures and videos a request keeps with its text.
+fn media_ids(media: Option<&Value>) -> Vec<String> {
+    let ids = media.and_then(Value::as_array).into_iter().flatten();
+    ids.filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// The ids of the pictures and videos that `text`, a message as the agent's events keep it,
+/// names (`media::agent_parts`).
+fn media_named(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("[media ")?.split_once(": "))
+        .map(|(id, _)| id.to_owned())
+        .collect()
 }
 
 /// Whether `text` begins with the whole message `sent`.

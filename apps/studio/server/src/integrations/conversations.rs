@@ -2175,8 +2175,8 @@ async fn history_from(
     // sends a person's words, and the page shows it under its recorded sender only. The most
     // recent 500, which covers every message a page shows. Only messages sent on to Chief:
     // a refused or withdrawn one stays its sender's.
-    let said: Vec<(Option<String>, Option<String>, Uuid)> = sqlx::query_as(
-        "SELECT b.request->>'text',u.name,b.actor_id FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' AND b.state IN ('dispatching','unknown','complete') ORDER BY b.updated_at DESC LIMIT 500",
+    let said: Vec<(Option<String>, Option<String>, Uuid, Option<Value>)> = sqlx::query_as(
+        "SELECT b.request->>'text',u.name,b.actor_id,b.request->'attachments' FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' AND b.state IN ('dispatching','unknown','complete') ORDER BY b.updated_at DESC LIMIT 500",
     )
     .bind(conversation.org)
     .bind(id)
@@ -2199,9 +2199,9 @@ async fn history_from(
     projection["said"] = json!(
         said.into_iter()
             .rev()
-            .filter_map(|(text, name, sender)| {
+            .filter_map(|(text, name, sender, media)| {
                 Some(json!({
-                    "text": shown.message(&text?),
+                    "text": shown.sent(&text?, media.as_ref()),
                     "speaker": name
                         .map(|n| host_context::speaker_name(&n))
                         .filter(|n| !n.is_empty()),

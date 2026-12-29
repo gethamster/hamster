@@ -4,7 +4,8 @@ use super::super::fake_harness::{Environment, Harness};
 use super::super::host_context::fence_as_data;
 use super::super::*;
 use super::{
-    NOTE, RETRY, Sent, Shown, WORDING, WORDS, cut, dressed, event_dressed, evidence, kept_evidence,
+    FILES, NOTE, RETRY, Sent, Shown, WORDING, WORDS, cut, dressed, event_dressed, evidence,
+    kept_evidence,
 };
 use crate::chat::alignment::{AlignmentThreadCard, chief_context_prefix};
 use crate::chat::channel_context::CONTEXT_LABEL;
@@ -23,6 +24,7 @@ fn sent(text: &str, chat: Option<Value>, kind: &str) -> Sent {
         chat,
         kind: Some(kind.into()),
         name: Some("Edwin Example".into()),
+        media: None,
     }
 }
 
@@ -155,14 +157,14 @@ fn only_a_message_that_may_show_otherwise_is_looked_up() {
 #[test]
 fn a_message_on_record_needs_no_newer_record() {
     let text = asked("Hi");
-    let shown = Shown::of(vec![sent(
-        &text,
-        Some(channel("channel")),
-        "external_agent",
-    )]);
+    let mut row = sent(&text, Some(channel("channel")), "external_agent");
+    row.media = Some(json!(["0d9c"]));
+    let shown = Shown::of(vec![row]);
     let [line, _] = picture(EARLIER);
     let with_file = format!("{text}\n{}", line["text"].as_str().unwrap());
     assert!(shown.knows(&text) && shown.knows(&with_file));
+    // The same words with another picture are another message.
+    assert!(!shown.knows(&with_file.replace("0d9c", "77aa")));
     assert!(!shown.knows(&asked("Later")));
     assert!(!Shown::default().knows(&text));
 }
@@ -338,6 +340,58 @@ fn a_message_from_slack_names_no_picture_taken_from_around_it() {
     ]);
     let typed = format!("See this\n{files}");
     assert_eq!(shown.message(&typed), typed);
+}
+
+#[test]
+fn a_message_from_slack_names_the_files_sent_with_it() {
+    // Three messages with the same words: each with its own picture, and one without.
+    let text = "Edwin: Uploaded an attachment in Slack.";
+    let row = |files: &[&str], media: &[&str]| {
+        let mut chat = channel("dm");
+        chat[WORDS] = json!(text);
+        if !files.is_empty() {
+            chat[FILES] = json!(files);
+        }
+        let mut row = sent(text, Some(chat), "external_agent");
+        row.media = (!media.is_empty()).then(|| json!(media));
+        row
+    };
+    let line = |id: &str| {
+        let [line, _] = picture(EARLIER);
+        line["text"].as_str().unwrap().replace("0d9c", id)
+    };
+    let shown = Shown::of(vec![
+        // Chief also got `e0` from an earlier message with the first one.
+        row(&["one.png", "notes.pdf"], &["a1", "e0"]),
+        row(&["two.png"], &["b2"]),
+        row(&[], &[]),
+    ]);
+    let one = format!("{text}\n[file: one.png]\n[file: notes.pdf]");
+    let two = format!("{text}\n[file: two.png]");
+    for (lines, media, seen) in [
+        (vec!["a1", "e0"], json!(["a1", "e0"]), one.as_str()),
+        (vec!["b2"], json!(["b2"]), two.as_str()),
+        (vec![], Value::Null, text),
+    ] {
+        let given = lines
+            .iter()
+            .fold(text.to_owned(), |all, id| format!("{all}\n{}", line(id)));
+        assert_eq!(shown.message(&given), seen);
+        // The record of its sender reads the same, so the page finds it.
+        assert_eq!(shown.sent(text, Some(&media)), seen);
+    }
+    // Taken together, each keeps its own.
+    let both = format!("{text}\n{}\n\n{text}\n{}", line("a1"), line("b2"));
+    let both = shown.message(&format!("{both}\n{}", line("e0")));
+    for seen in [&one, &two] {
+        assert!(both.contains(seen.as_str()), "{both}");
+    }
+    assert!(!both.contains(EARLIER), "{both}");
+
+    // They are no words of the person.
+    let chat = row(&["two.png"], &["b2"]).chat;
+    let kept = evidence(text, chat.as_ref(), "one");
+    assert_eq!(kept.as_deref(), Some(text));
 }
 
 #[test]
@@ -597,6 +651,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // A message as Studio sends it now, and as it was kept before the words were.
     let mut chat = channel("channel");
     chat[WORDS] = json!("Edwin: What happened here?");
+    chat[FILES] = json!(["own-plan.png"]);
     let first = asked("What happened here?");
     place.ask("now", &first, Some(&chat)).await?;
     place
@@ -618,6 +673,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         typed,
     ];
     place.shows(&words).await?;
+    place.shows(&["[file: own-plan.png]"]).await?;
 
     // What the vocabulary learns from holds the words alone.
     let learned: Vec<(String, String)> = sqlx::query_as(

@@ -3441,6 +3441,14 @@ async fn prepare_chief_message(
         super::alignment::without_context_prefix(&effective.text).unwrap_or_default(),
         &[],
     ));
+    // Their own files only, not those Chief also gets from earlier messages.
+    if !message.files.is_empty() {
+        chat[crate::integrations::conversations::own_words::FILES] = message
+            .files
+            .iter()
+            .map(|file| super::slack::files::sanitize_filename(&file.name))
+            .collect();
+    }
     super::incident_thread::mark(&mut chat, install, message);
     Ok(PreparedChief::Send {
         text,
@@ -9028,6 +9036,7 @@ pub(in crate::chat) mod tests {
             assert!(!text.contains("Bot chatter excluded"), "bot chatter excluded");
             assert!(text.contains("what happened here?"));
             assert_eq!(chat["words"], "Edwin: what happened here?");
+            assert_eq!(chat["files"], json!(["mention-crop.png"]), "only the sender's own");
 
             // Under a decision's card Chief also gets the line about that decision.
             let under_card = crate::chat::Message {
@@ -9063,6 +9072,7 @@ pub(in crate::chat) mod tests {
             };
             assert!(card_text.contains("Team decision proposal \"Use one queue\""), "{card_text}");
             assert_eq!(chat["words"], "Edwin: why this one?");
+            assert!(chat["files"].is_null(), "{chat}");
 
             println!("=== PREPARED CHIEF MESSAGE (TOP-LEVEL @HAMSTER) ===\n{text}\n=== MEDIA IDS ({}) ===\n{media_ids:?}", media_ids.len());
 
