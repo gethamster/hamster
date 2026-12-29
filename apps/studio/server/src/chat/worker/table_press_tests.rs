@@ -410,6 +410,22 @@ async fn connect(member: &Member, remote: &str) -> anyhow::Result<Uuid> {
     Ok(repository)
 }
 
+/// Points the connected repository at `remote`, and says where it pointed before.
+async fn our_git_remote(member: &Member, remote: &str) -> anyhow::Result<String> {
+    let mut tx = member.pool.begin().await?;
+    let before = sqlx::query_scalar(
+        "SELECT public_config->>'remote' FROM provider_connections WHERE library_id='our-git'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE provider_connections SET public_config=$1 WHERE library_id='our-git'")
+        .bind(json!({"remote":remote}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(before)
+}
+
 /// A member's change that waits for review, on a branch cut from `base`.
 async fn raise(
     member: &Member,
@@ -808,6 +824,18 @@ fn postgres_a_delivery_finished_before_the_link_shows_its_change() -> anyhow::Re
                 .fetch_one(&w.member.pool)
                 .await?;
         work(&w.member, thread, "change 0", "completed").await?;
+        // While Git can't be read, no card calls the delivery done: its change waits for review.
+        let remote = our_git_remote(&w.member, "http://127.0.0.1:1/repo").await?;
+        link(&w.member, &[thread]).await?;
+        assert!(
+            !w.slack
+                .sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(path, _)| path == "/chat.postMessage")
+        );
+        our_git_remote(&w.member, &remote).await?;
         link(&w.member, &[thread]).await?;
         link(&w.member, &[thread]).await?;
         let cards: Vec<String> = w
@@ -827,6 +855,97 @@ fn postgres_a_delivery_finished_before_the_link_shows_its_change() -> anyhow::Re
                 && cards[0].contains(&w.changes[0].to_string()),
             "{cards:?}"
         );
+        Ok(())
+    })
+}
+
+/// Hands one connection on to `to`.
+async fn forward(
+    mut from: tokio::net::TcpStream,
+    to: std::net::SocketAddr,
+) -> std::io::Result<(u64, u64)> {
+    let mut to = tokio::net::TcpStream::connect(to).await?;
+    tokio::io::copy_bidirectional(&mut from, &mut to).await
+}
+
+/// Chief's answer goes out before the card, and never waits for the card to read the delivery's
+/// change: here Git takes the request and stays silent until the answer is there.
+#[test]
+#[ignore = "requires TEST_DATABASE_URL and knowledge storage; local Slack, Adam and Our Git fixtures"]
+fn postgres_the_answer_never_waits_for_the_deliverys_change() -> anyhow::Result<()> {
+    with_table("answer_before_card", 0, 1, |w| async move {
+        let m = &w.member;
+        let thread: Uuid =
+            sqlx::query_scalar("SELECT thread_id FROM source_submissions WHERE id=$1")
+                .bind(w.changes[0])
+                .fetch_one(&m.pool)
+                .await?;
+        super::delivery_card_tests::work(m, thread, "change 0", "completed").await?;
+        let first = run(
+            &m.state,
+            &m.grant,
+            "chief.start",
+            json!({"idempotencyKey":"first","message":"Deliver change 0"}),
+        )
+        .await?;
+        let invocation = Uuid::parse_str(first["invocationId"].as_str().expect("invocation"))?;
+        let session: String =
+            sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+                .bind(invocation)
+                .fetch_one(&m.pool)
+                .await?;
+        m.harness.emit(
+            &session,
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        );
+        sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,'delegate','fixture',$2)")
+            .bind(invocation).bind(thread).execute(&m.pool).await?;
+        sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,'D_MEMBER','1850.1',$2,$3,'first')")
+            .bind(m.install).bind(m.link).bind(invocation).execute(&m.pool).await?;
+        let git = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let remote = our_git_remote(m, "").await?;
+        let mut slow = url::Url::parse(&remote)?;
+        let real = slow.socket_addrs(|| None)?[0];
+        slow.set_port(Some(git.local_addr()?.port()))
+            .expect("a port");
+        our_git_remote(m, slow.as_str()).await?;
+        w.slack.sent.lock().unwrap().clear();
+        let posted = |text: &str| {
+            let sent = w.slack.sent.lock().unwrap();
+            sent.iter()
+                .filter(|(path, sent)| {
+                    path == "/chat.postMessage" && sent.to_string().contains(text)
+                })
+                .count()
+        };
+
+        let (answered, meanwhile) = tokio::join!(next_answer(&m.state), async {
+            // The card's reading waits on Git, which answers nothing yet.
+            let (first, _) = tokio::time::timeout(Duration::from_secs(20), git.accept()).await??;
+            let state: String =
+                sqlx::query_scalar("SELECT state FROM chat_asks WHERE invocation_id=$1")
+                    .bind(invocation)
+                    .fetch_one(&m.pool)
+                    .await?;
+            let meanwhile = (state, posted("Echo:"), posted("*In review*"));
+            // From here on Git answers.
+            tokio::spawn(async move {
+                tokio::spawn(forward(first, real));
+                while let Ok((next, _)) = git.accept().await {
+                    tokio::spawn(forward(next, real));
+                }
+            });
+            anyhow::Ok(meanwhile)
+        });
+        assert!(answered?);
+        assert_eq!(meanwhile?, ("answered".into(), 1, 0));
+        assert_eq!((posted("Echo:"), posted("*In review*")), (1, 1));
+        // Another look at the same ask finds it answered.
+        sqlx::query("UPDATE chat_asks SET next_check_at=now()")
+            .execute(&m.pool)
+            .await?;
+        assert!(!next_answer(&m.state).await?);
+        assert_eq!((posted("Echo:"), posted("*In review*")), (1, 1));
         Ok(())
     })
 }

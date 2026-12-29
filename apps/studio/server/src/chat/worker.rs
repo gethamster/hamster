@@ -5052,7 +5052,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         };
     match result["status"].as_str() {
         Some("completed") => {
-            remember_deliveries(state, &install, &ask, link, &result).await?;
+            let linked = remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(
                 state,
                 &install,
@@ -5171,9 +5171,12 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 &result,
             )
             .await;
+            if let Some(linked) = linked {
+                linked.show(state).await;
+            }
         }
         Some("failed") => {
-            remember_deliveries(state, &install, &ask, link, &result).await?;
+            let linked = remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(
                 state,
                 &install,
@@ -5218,9 +5221,10 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     None,
                 )
                 .await?;
-            if let (Some(thread), Some(_)) = (posted, offer)
-                && buttons(&install)
-            {
+            let Some(thread) = posted else {
+                return Ok(true);
+            };
+            if offer.is_some() && buttons(&install) {
                 let (label, blocks) = fallback_buttons(invocation);
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
@@ -5233,6 +5237,9 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 {
                     tracing::warn!(%error, install = %install.id, "slack try-again button not posted");
                 }
+            }
+            if let Some(linked) = linked {
+                linked.show(state).await;
             }
         }
         // The asker stopped it in Studio or over MCP: said once, as an ended ask.
@@ -7590,15 +7597,14 @@ fn answer(result: &Value) -> String {
 /// `<channel>:<thread>`). A second delivery or record-only thread in that same Slack thread
 /// updates `resource_id` and `last_notice` so comments on the newer thread still mirror back.
 /// A new delivery gets a new card. Replaying the same ask keeps its message and buttons.
-/// What happened before the link reached no card, and no event says it again: a delivery without
-/// a card is shown where it stands now.
+/// Returns the delivery when its Slack thread has no card for it yet ([`Uncarded::show`]).
 pub(super) async fn remember_deliveries(
     state: &AppState,
     install: &Install,
     ask: &Ask,
     link: Uuid,
     result: &Value,
-) -> AppResult<()> {
+) -> AppResult<Option<Uncarded>> {
     let started: Vec<Uuid> = result["startedThreads"]
         .as_array()
         .into_iter()
@@ -7606,7 +7612,7 @@ pub(super) async fn remember_deliveries(
         .filter_map(|thread| Uuid::parse_str(thread["threadId"].as_str()?).ok())
         .collect();
     if started.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     // An ask names every thread its conversation ever started, and the Slack thread follows the
     // newest. Linking an older one again would drop the newest one's card.
@@ -7617,7 +7623,7 @@ pub(super) async fn remember_deliveries(
     .fetch_optional(&state.pool)
     .await?;
     let Some(delivery) = newest else {
-        return Ok(());
+        return Ok(None);
     };
     let external = super::audience::conversation_is_external(install, &ask.conversation).await;
     let current = sqlx::query("SELECT phase, revision FROM workspace_threads WHERE id=$1")
@@ -7660,7 +7666,7 @@ pub(super) async fn remember_deliveries(
         let project = row.get::<Option<Uuid>, _>("project_id")?;
         Some((row, project))
     }) else {
-        return Ok(());
+        return Ok(None);
     };
     if let Err(error) =
         super::thread_list::ensure_origin_feed(state, ask.install, row.get("actor_id"), project)
@@ -7668,14 +7674,33 @@ pub(super) async fn remember_deliveries(
     {
         tracing::warn!(%error, "origin conversation feed not started yet");
     }
-    // The answer still posts when the card cannot.
-    if uncarded == Some(true)
-        && let Err(error) =
-            super::notice::show_now(state, row.get("connection_id"), project, delivery).await
-    {
-        tracing::warn!(%error, %delivery, "linked delivery's card not shown");
+    Ok((uncarded == Some(true)).then(|| Uncarded {
+        connection: row.get("connection_id"),
+        project,
+        delivery,
+    }))
+}
+
+/// A delivery linked to a Slack thread that has no card for it.
+pub(super) struct Uncarded {
+    connection: Uuid,
+    project: Uuid,
+    delivery: Uuid,
+}
+
+impl Uncarded {
+    /// Shows where the delivery stands now. What happened before the link reached no card, and no
+    /// event says it again. Reading that can wait on Git, so the answer is posted before.
+    async fn show(self, state: &AppState) {
+        let Self {
+            connection,
+            project,
+            delivery,
+        } = self;
+        if let Err(error) = super::notice::show_now(state, connection, project, delivery).await {
+            tracing::warn!(%error, %delivery, "linked delivery's card not shown");
+        }
     }
-    Ok(())
 }
 
 /// Shows one `thread.updated` event in the chat thread that started that delivery, as its live

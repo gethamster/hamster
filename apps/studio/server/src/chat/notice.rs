@@ -177,6 +177,9 @@ pub(crate) struct CardState {
     /// Recent notice keys: one event seen by several subscriptions is handled once.
     #[serde(default)]
     pub seen: Vec<String>,
+    /// The key of the card shown at the link (`show_now`), until another notice follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linked: Option<String>,
 }
 
 /// Notice keys kept; more than the changes one sweep can report for a delivery.
@@ -196,6 +199,11 @@ impl CardState {
     /// arrives, so work that resumes after a question shows as working again.
     pub fn record(&mut self, change: &str, key: &str, data: &Value, now: i64) {
         self.questions.clear();
+        // An event read before the link can arrive after the link's card. It is shown, so the
+        // later event that says what that card said is news again.
+        if let Some(linked) = self.linked.take_if(|linked| linked.as_str() != key) {
+            self.seen.retain(|seen| *seen != linked);
+        }
         if change == "question" {
             // A later question can return to the same working status.
             self.seen.retain(|seen| !seen.starts_with("answered:"));
@@ -504,11 +512,12 @@ pub(super) async fn settle(state: &AppState, delivery: Uuid) -> AppResult<()> {
         .filter(|name| *name != now)
         .collect();
     let key = format!("{change}:settled:{}", at.timestamp_micros());
-    show_in_origins(state, delivery, &change, &key, &data, Some(&from)).await
+    show_in_origins(state, delivery, &change, &key, &data, Onto::After(&from)).await
 }
 
-/// Shows where `delivery` stands now, as `connection` reads it: for a delivery whose news came
-/// before its chat thread was linked to it, and no event brings that again.
+/// Shows where `delivery` stands now, as `connection` reads it, in a chat thread that has no card
+/// for it yet: what happened before the link reached no card, and no event brings it again. An
+/// event that arrives meanwhile is newer than this reading, and its card stays.
 pub(super) async fn show_now(
     state: &AppState,
     connection: Uuid,
@@ -516,7 +525,7 @@ pub(super) async fn show_now(
     delivery: Uuid,
 ) -> AppResult<()> {
     match crate::system_mcp::events::thread_now(state, connection, project, delivery).await? {
-        Some(data) => show_update(state, &data).await,
+        Some(data) => show_update(state, &data, Onto::NoCard).await,
         None => Ok(()),
     }
 }
@@ -537,10 +546,10 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
     if event["name"] != "thread.updated" {
         return Ok(());
     }
-    show_update(state, &event["data"]).await
+    show_update(state, &event["data"], Onto::Any).await
 }
 
-async fn show_update(state: &AppState, data: &Value) -> AppResult<()> {
+async fn show_update(state: &AppState, data: &Value, onto: Onto<'_>) -> AppResult<()> {
     let change = notice_change(data);
     if !is_notice(change) {
         return Ok(());
@@ -563,20 +572,29 @@ async fn show_update(state: &AppState, data: &Value) -> AppResult<()> {
         change = linked;
     }
     let key = notice_key(&change, &data);
-    show_in_origins(state, delivery, &change, &key, &data, None).await
+    show_in_origins(state, delivery, &change, &key, &data, onto).await
 }
 
-/// Shows one notice in each conversation that started `delivery`; with `from`, only on a card
-/// whose latest stage is one of those.
+/// The chat threads of a delivery that a notice is for.
+#[derive(Clone, Copy)]
+enum Onto<'a> {
+    Any,
+    /// Those whose card's latest stage is one of these.
+    After(&'a [&'a str]),
+    /// Those that have no card yet.
+    NoCard,
+}
+
+/// Shows one notice in each conversation that started `delivery` and that it is for.
 async fn show_in_origins(
     state: &AppState,
     delivery: Uuid,
     change: &str,
     key: &str,
     data: &Value,
-    from: Option<&[&str]>,
+    onto: Onto<'_>,
 ) -> AppResult<()> {
-    for mut origin in origins(&state.pool, delivery, key, from).await? {
+    for mut origin in origins(&state.pool, delivery, key, onto).await? {
         let Some(install) = super::install(state, origin.install).await? else {
             continue;
         };
@@ -657,8 +675,45 @@ async fn show_in_origins(
     Ok(())
 }
 
-/// Claims, shows and records one notice for one origin. `false` when it was already handled.
+/// Shows and records one notice for one origin. `false` when it was already handled.
+///
+/// One notice at a time posts a chat thread's first card, across every Studio: another that
+/// arrives while Slack still answers waits, then finds that card and edits it. The lock holds no
+/// pooled connection ([`crate::db_lock::Exclusive`]), and a holder that dies lets it go.
 async fn handle(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    origin: &Origin,
+    change: &str,
+    key: &str,
+    data: &Value,
+    now: i64,
+) -> AppResult<bool> {
+    let carded: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM intelligence_channel_threads WHERE connection_id=$1 AND thread_key=$2 AND resource_id=$3 AND notice_card->>'ts' IS NOT NULL)",
+    )
+    .bind(origin.install)
+    .bind(&origin.key)
+    .bind(origin.delivery)
+    .fetch_one(pool)
+    .await?;
+    if carded {
+        return claim_and_show(pool, install, origin, change, key, data, now).await;
+    }
+    let lock = crate::db_lock::Exclusive::take(
+        pool,
+        &format!("studio.delivery-card:{}:{}", origin.install, origin.key),
+        super::thread_list::CARD_LOCK_WAIT,
+    )
+    .await?;
+    let shown = claim_and_show(pool, install, origin, change, key, data, now).await;
+    if let Err(error) = lock.release().await {
+        tracing::warn!(%error, "delivery card lock ended with its connection");
+    }
+    shown
+}
+
+async fn claim_and_show(
     pool: &sqlx::PgPool,
     install: &Install,
     origin: &Origin,
@@ -686,19 +741,27 @@ async fn origins(
     pool: &sqlx::PgPool,
     delivery: Uuid,
     key: &str,
-    from: Option<&[&str]>,
+    onto: Onto<'_>,
 ) -> AppResult<Vec<Origin>> {
+    let first = matches!(onto, Onto::NoCard);
+    let after = match onto {
+        Onto::After(stages) => Some(stages),
+        Onto::Any | Onto::NoCard => None,
+    };
     let rows = sqlx::query(
-        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, t.external, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false) AND ($3::text[] IS NULL OR t.notice_card->'timeline'->-1->>0 = ANY($3))",
+        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, t.external, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false) AND ($3::text[] IS NULL OR t.notice_card->'timeline'->-1->>0 = ANY($3)) AND NOT ($4 AND t.notice_card->>'ts' IS NOT NULL)",
     )
     .bind(delivery)
     .bind(key)
-    .bind(from)
+    .bind(after)
+    .bind(first)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
         .map(|row| Origin {
+            delivery,
+            first,
             install: row.get("connection_id"),
             key: row.get("thread_key"),
             conversation: row.get("origin_channel"),
@@ -727,6 +790,10 @@ async fn muted(pool: &sqlx::PgPool, origin: &Origin) -> bool {
 
 /// One chat thread that started a delivery.
 struct Origin {
+    /// The delivery this chat thread follows. A thread that follows a newer one by now is not it.
+    delivery: Uuid,
+    /// The notice may only be the thread's first card.
+    first: bool,
     install: Uuid,
     key: String,
     conversation: String,
@@ -745,8 +812,9 @@ struct Origin {
 }
 
 /// Records `key` as handled for this origin, under a row lock. `None` when it was handled
-/// already, or when it is a recurring edit too soon after the last. Otherwise the state before
-/// (to release the claim) and after.
+/// already, when it is a recurring edit too soon after the last, when it may only be the first
+/// card and there is one, or when the thread follows another delivery by now. Otherwise the state
+/// before (to release the claim) and after.
 async fn claim(
     pool: &sqlx::PgPool,
     origin: &Origin,
@@ -757,10 +825,11 @@ async fn claim(
 ) -> AppResult<Option<((CardState, Option<String>), CardState)>> {
     let mut tx = pool.begin().await?;
     let Some(row) = sqlx::query(
-        "SELECT notice_card, last_notice FROM intelligence_channel_threads WHERE connection_id=$1 AND thread_key=$2 FOR UPDATE",
+        "SELECT notice_card, last_notice FROM intelligence_channel_threads WHERE connection_id=$1 AND thread_key=$2 AND resource_id=$3 FOR UPDATE",
     )
     .bind(origin.install)
     .bind(&origin.key)
+    .bind(origin.delivery)
     .fetch_optional(&mut *tx)
     .await?
     else {
@@ -772,6 +841,7 @@ async fn claim(
         .unwrap_or_default();
     let last: Option<String> = row.get("last_notice");
     if card.seen(key)
+        || (origin.first && card.ts.is_some())
         || last.as_deref() == Some(key)
         || (data["sandboxQueue"] != true && card.throttled(change, now))
     {
@@ -779,6 +849,9 @@ async fn claim(
     }
     let mut next = card.clone();
     next.record(change, key, data, now);
+    if origin.first {
+        next.linked = Some(key.to_owned());
+    }
     write(&mut *tx, origin, &next, Some(key)).await?;
     tx.commit().await?;
     Ok(Some(((card, last), next)))
@@ -800,12 +873,13 @@ async fn write<'e>(
     last: Option<&str>,
 ) -> AppResult<()> {
     sqlx::query(
-        "UPDATE intelligence_channel_threads SET notice_card=$3, last_notice=$4 WHERE connection_id=$1 AND thread_key=$2",
+        "UPDATE intelligence_channel_threads SET notice_card=$3, last_notice=$4 WHERE connection_id=$1 AND thread_key=$2 AND resource_id=$5",
     )
     .bind(origin.install)
     .bind(&origin.key)
     .bind(serde_json::to_value(card).unwrap_or(Value::Null))
     .bind(last)
+    .bind(origin.delivery)
     .execute(db)
     .await?;
     Ok(())
@@ -1065,6 +1139,8 @@ async fn refresh_from_action(
     card: &mut CardState,
     now: i64,
 ) -> AppResult<()> {
+    // A press is newer than any reading: what the link's card said stays handled.
+    card.linked = None;
     card.record(change, key, data, now);
     show(install, origin, change, data, card, now).await?;
     save(pool, origin, card, Some(key)).await

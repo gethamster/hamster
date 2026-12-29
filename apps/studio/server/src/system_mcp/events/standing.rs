@@ -8,12 +8,14 @@ use crate::{
     error::{AppError, AppResult},
     integrations::external_agents,
     system_mcp::links,
+    team_work::CHANGE_UNAVAILABLE,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// The `thread.updated` data that says where `thread` stands, read as `connection` reads it.
-/// `None` when that connection can't read it, or when nothing has happened on it to tell.
+/// `None` when that connection can't read it, when nothing has happened on it to tell, or when it
+/// finished and its change could not be read: that change may still wait for a review.
 pub(crate) async fn thread_now(
     state: &AppState,
     connection: Uuid,
@@ -28,6 +30,9 @@ pub(crate) async fn thread_now(
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(None),
         Err(error) => return Err(error),
     };
+    if status[CHANGE_UNAVAILABLE] == true && status["state"] == "completed" {
+        return Ok(None);
+    }
     links::annotate("team.get", &mut status, state.config.origin(), project);
     show_sandbox_wait(&mut status);
     // The changes of a thread that spans several repositories have no single one: the one that

@@ -89,7 +89,9 @@ pub(super) async fn link(m: &Member, threads: &[Uuid]) -> anyhow::Result<()> {
     };
     let started: Vec<_> = threads.iter().map(|id| json!({"threadId":id})).collect();
     let result = json!({"startedThreads":started});
-    remember_deliveries(&m.state, &install, &ask, m.link, &result).await?;
+    if let Some(linked) = remember_deliveries(&m.state, &install, &ask, m.link, &result).await? {
+        linked.show(&m.state).await;
+    }
     Ok(())
 }
 
