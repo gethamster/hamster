@@ -178,7 +178,7 @@ async function runScenario({ label, colorScheme, viewport, capturePrefix }) {
     if (u.includes('/ended-questions')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ endedQuestions: [] }) });
     if (u.includes('/model-settings') || u.includes('/models')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ providers: [{ id: 'p1', configured: true }], effective: { modelId: 'm1' } }) });
     if (u.includes('/threads')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], nextCursor: null }) });
-    if (u.includes('/knowledge/')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ documents: [] }) });
+    if (u.includes('/knowledge/')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ documents: [{ id: 'doc-untitled', title: '', path: 'docs/onboarding.md', type: 'spec' }] }) });
     if (u.includes('/releases/changes')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ changes: [] }) });
     return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
   });
@@ -312,6 +312,7 @@ async function runScenario({ label, colorScheme, viewport, capturePrefix }) {
   await page.locator('#global-search-list').getByText('2h ago', { exact: true }).first().waitFor({ timeout: 5000 });
   // The preview, which a phone has no room for, gives the date and time that the row's age leaves out.
   if (viewport.width >= 600) await page.getByRole('dialog').getByText(/^You, in .+ · [A-Z][a-z]{2} \d{1,2}(, \d{4})?, \d{1,2}:\d{2}\s[AP]M$/).waitFor({ timeout: 5000 });
+  await page.locator('#global-search-list').getByText('docs/onboarding.md', { exact: true }).waitFor({ timeout: 5000 });
   assert.equal(listFetchCount, fetchesBeforeNav, `${label}: navigating back and opening Search within 30s staleTime should use cached list`);
   await page.keyboard.press('Escape');
 
