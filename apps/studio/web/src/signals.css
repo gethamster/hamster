@@ -4,7 +4,7 @@
 .signals-feedback { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); flex: 1; text-align: center; color: var(--text-muted); }
 .signal-table { table-layout: auto; }
 .signal-table th { white-space: nowrap; }
-.signal-row-title > span > .signal-mobile-time { display: none; }
+.signal-row-title .signal-mobile-time { display: none; }
 .signal-row-title > span { display: grid; gap: var(--space-1); min-width: 0; }
 .signal-row-title strong { font-weight: var(--weight-medium); overflow-wrap: anywhere; }
 .signal-row-title > span > span, td.signal-time-column { color: var(--text-muted); font-size: var(--text-meta); }
@@ -37,7 +37,7 @@
 .signal-evidence { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--text-meta); }
 .signal-close-form { display: grid; gap: var(--space-3); font-size: var(--text-body); }
 @container signals-list (max-width: 40rem) { .signal-extra-column { display: none; } .signal-time-column { white-space: normal; min-width: 5rem; } }
-@container signals-list (max-width: 30rem) { .signal-time-column { display: none; } .signal-row-title > span > .signal-mobile-time { display: block; } }
+@container signals-list (max-width: 30rem) { .signal-time-column { display: none; } .signal-row-title .signal-mobile-time { display: block; } }
 /* A long service or environment name ends in an ellipsis instead of widening the row. */
 .signals-list .list-panel-filters .pill-picker-value { max-width: 10rem; }
 .signal-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-3); padding-block: var(--space-3); }
@@ -75,14 +75,14 @@
 .signal-metric-controls > button { max-width: 100%; }
 .signal-chart {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: var(--space-2);
   margin: 0;
   color: var(--text-muted);
   font-size: var(--text-meta);
   font-variant-numeric: tabular-nums;
 }
-.signal-chart-scale { display: flex; flex-direction: column; justify-content: space-between; padding-block: var(--space-1); height: 10rem; }
+.signal-chart-scale { display: flex; flex-direction: column; justify-content: space-between; padding-block: var(--space-1); min-height: 10rem; align-self: start; }
 .signal-chart-scale > :only-child { margin-block: auto; }
 .signal-chart svg { width: 100%; height: 10rem; overflow: visible; }
 .signal-chart polyline { fill: none; stroke: var(--metric-color); stroke-width: 2px; }

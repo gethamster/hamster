@@ -11,7 +11,7 @@ import { Input } from "./components/ui/input";
 import { IncidentErrorMute } from "./ErrorMutes";
 import { SignalStatus, SignalTime } from "./SignalList";
 import { useSignalRead } from "./signals-requests";
-import { errorRowKey, evidenceTitle, inferenceReference, metricKey, productFailure, signalDuration, signalKey, signalLabel, signalsHash, thresholdComparison } from "./signals.mjs";
+import { errorRowKey, evidenceTitle, inferenceReference, metricKey, productFailure, signalDuration, signalKey, signalLabel, signalsHash, thresholdComparison, unitLabel } from "./signals.mjs";
 import type { IncidentWork, LegacySignalView, MetricEvidence, ProductEvidence, SignalIssue, SignalRecord } from "./signals-types";
 import { userMessage } from "./api-errors.mjs";
 import { threadUrl } from "./navigation.mjs";
@@ -278,7 +278,7 @@ function IncidentMetric({ evidence, project, nextAction }: { evidence: MetricEvi
   const { name, type, unit, service, aggregation, start, end, scope, environment, value, threshold, operator } = evidence;
   const href = `#${signalsHash("metrics", metricKey({ name, type, unit }), { project, start, end, scope, environment, service, aggregation })}`;
   const format = (number: number) => Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 }).format(number);
-  const displayUnit = aggregation === "rate" ? (unit ? `${unit}/s` : "per second") : unit;
+  const displayUnit = unitLabel(unit, aggregation === "rate");
   return <section className="signal-incident-metric" aria-label="Metric evidence">
     <h3>Metric evidence</h3>
     <p><code>{name}</code> · {signalLabel(aggregation)}</p>

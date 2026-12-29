@@ -92,6 +92,16 @@ export function metricKey(metric) {
   return JSON.stringify([metric.name, metric.type, metric.unit]);
 }
 
+/**
+ * The unit as shown after a value: none for "1", OpenTelemetry's unit for a plain count or ratio.
+ * @param {string} unit
+ * @param {boolean} [perSecond]
+ */
+export function unitLabel(unit, perSecond = false) {
+  const shown = unit === "1" ? "" : unit;
+  return perSecond ? (shown ? `${shown}/s` : "per second") : shown;
+}
+
 export function metricSelection(key) {
   try {
     const parts = JSON.parse(key);
