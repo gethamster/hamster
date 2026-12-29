@@ -110,10 +110,12 @@ try {
   const asked = 'Can someone confirm the retry limit before this ships?';
   const desktop = { width: 1440, height: 1000 };
   const phone = { width: 390, height: 844 };
-  for (const [viewport, count, waiting] of [
+  for (const [viewport, count, waiting, fromKeyEvents] of [
     [desktop, 40, 12], [phone, 40, 12],
     // Over 50 messages, only the rows near the reader are on the page, and their heights are guessed until they show.
     [phone, 60, 55], [phone, 120, 110], [desktop, 200, 175], [phone, 200, 175],
+    // The filter was on Key events, so Answer changes it back to All on the way to the message.
+    [desktop, 60, 5, true], [phone, 200, 12, true], [desktop, 40, 12, true], [phone, 40, 12, true],
   ]) {
     const { messages, ...rest } = thread(count);
     fixture.set({ ...rest, messages: [], conversation: messages.map((item, index) => ({
@@ -124,7 +126,15 @@ try {
     await page.setViewportSize(viewport);
     await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`);
-    await chat.locator(`[data-overview-milestone-key="help:message-${waiting}"]`).filter({ hasText: 'Answer' }).last().click();
+    const answer = chat.locator(`[data-overview-milestone-key="help:message-${waiting}"]`).filter({ hasText: 'Answer' }).last();
+    if (fromKeyEvents) {
+      await answer.waitFor();
+      await page.locator('[data-thread-view-tab="timeline"]').first().click();
+      await chat.locator('[data-filter-mode="key"]').click();
+      await chat.locator('[data-filter-mode="key"][aria-pressed="true"], [data-filter-mode="key"][aria-checked="true"], [data-filter-mode="key"][data-state="on"]').first().waitFor();
+      await chat.locator('[data-back-to-overview]').click();
+    }
+    await answer.click();
     await page.waitForFunction(element => element.clientHeight, await scroller.elementHandle());
     // Past the scroll and the row measurements that follow it.
     await page.waitForTimeout(1200);
@@ -134,8 +144,8 @@ try {
       return { bubble: bubble ? [Math.round(bubble.top), Math.round(bubble.bottom)] : null, pane: [Math.round(box.top), Math.round(box.bottom)] };
     }, `entry:message-${waiting}`);
     assert.ok(landed.bubble && landed.bubble[0] >= landed.pane[0] && landed.bubble[1] <= landed.pane[1],
-      `Answer shows message ${waiting} of ${count} at ${viewport.width}px: ${JSON.stringify(landed)}`);
-    await capture(`answer-${waiting}-of-${count}-${viewport.width}`);
+      `Answer shows message ${waiting} of ${count} at ${viewport.width}px${fromKeyEvents ? ' after Key events' : ''}: ${JSON.stringify(landed)}`);
+    await capture(`answer-${waiting}-of-${count}-${viewport.width}${fromKeyEvents ? '-after-key-events' : ''}`);
   }
   assert.deepEqual(errors, []);
 } finally {
