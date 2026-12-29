@@ -997,15 +997,16 @@ export function Detail({
       {hasHeaderMeta && (
         <div
           className={cn(
-            "flex flex-wrap items-center gap-x-2 gap-y-1",
+            "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1",
             !hasDesktopHeaderMeta && "lg:hidden",
           )}
         >
           {threadContext?.projectName && (
             <span
               data-thread-project-chip
+              title={threadContext.projectName}
               className={cn(
-                "inline-flex shrink-0 items-center rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground",
+                "max-w-full truncate rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground",
                 matchesActiveProject && "lg:hidden",
               )}
             >

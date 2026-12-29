@@ -63,7 +63,7 @@ export function ChangeReviewHeader({ change, summary = true }: { change: Release
     {summary && (thread || change.threadId) && <p className="change-thread m-0 text-sm text-muted-foreground">{thread && 'on '}{change.threadId
       ? <a className="text-foreground underline decoration-border underline-offset-3 hover:decoration-current" href={threadUrl({ thread: change.threadId })}>{thread || 'View thread'}</a>
       : thread}</p>}
-    {summary && description && <div className="change-description mt-1 max-w-prose text-sm text-foreground"><MarkdownView compact frontmatter={false} content={description} /></div>}
+    {summary && description && <div className="change-description mt-1 min-w-0 max-w-prose text-sm text-foreground"><MarkdownView compact frontmatter={false} content={description} /></div>}
   </header>;
 }
 

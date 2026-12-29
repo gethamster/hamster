@@ -101,6 +101,41 @@ server.httpServer.on('connection', socket => { sockets.add(socket); socket.on('c
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 try {
+  // A decision card on a phone: its title shows beside its status, its buttons go under them, and a long path
+  // ends in an ellipsis.
+  {
+    const title = 'Checkout keeps the saved cart when a customer signs in on a second device';
+    const path = 'decisions/2026/checkout/checkout-keeps-the-saved-cart-when-a-customer-signs-in-on-a-second-device.md';
+    const card = {
+      kind: 'decision', title, summary: 'Support can bring a cart back.', status: { label: 'Proposed', tone: 'attention' },
+      link: { url: '/#knowledge', label: 'Open in Hamster' },
+      data: { id: 'doc', title, standing: 'proposed', revision: 'r1', path, projectId: 'project', rationale: 'Support can bring a cart back.' },
+      actions: ['accept', 'reject'].map(action => ({
+        id: action, label: action === 'accept' ? 'Accept' : 'Reject', style: action === 'accept' ? 'primary' : 'danger',
+        operation: 'knowledge.decide', arguments: { documentId: 'doc', revision: 'r1', action }, allowed: true,
+      })),
+    };
+    scenario = {
+      name: 'decision card on a phone', hint: false,
+      turn: [...opening, [50, { type: 'action.result', meta: { id: 'decision' }, data: at({ result: { toolName: 'context', output: { card } } }) }], ...closing.filter(([, event]) => event.type !== 'action.result')],
+    };
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(10000);
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('what was decided');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const decision = page.locator('[data-chief-inline-card="decision"]');
+    await decision.getByRole('button', { name: 'Accept', exact: true }).waitFor();
+    const box = locator => locator.evaluate(element => { const { left, right, top, bottom } = element.getBoundingClientRect(); return { left, right, top, bottom }; });
+    const [frame, name, status, accept] = await Promise.all([decision, decision.getByText(title, { exact: true }),
+      decision.getByText('Proposed', { exact: true }), decision.getByRole('button', { name: 'Accept', exact: true })].map(box));
+    assert.ok(name.right - name.left >= 120, `the title has room to be read ${JSON.stringify(name)}`);
+    assert.ok(accept.top >= status.bottom || accept.left >= status.right, `Accept does not cover the status ${JSON.stringify({ status, accept })}`);
+    assert.ok((await box(decision.getByText(path, { exact: true }))).right <= frame.right, 'the path ends inside the card.');
+    assert.ok(frame.left >= 0 && frame.right <= 390, `the card fits the screen ${JSON.stringify(frame)}`);
+    await page.close();
+  }
+
   for (const current of scenarios) {
     scenario = current; githubReads = 0;
     const page = await browser.newPage();
