@@ -500,11 +500,11 @@ try {
     await asked.close();
   }
 
-  // The Threads card marks each thread as the Threads page does: a dot for one that waits on a person, is done, stuck or closed.
+  // The Threads card marks each thread as the Threads page does. "Closed" is finished work; a replaced or dropped thread reads so.
   pendingInputs = [];
   endedQuestions = [];
-  const states = { 'Needs you': 'waiting', 'Waiting on Bo': 'waiting', 'In progress': null, Done: 'done', Failed: 'attention', Closed: 'ended' };
-  const card = { kind: 'threads', title: 'Threads', summary: '6 threads in this project.', data: { total: 6, truncated: false, items: Object.keys(states).map((state, id) => ({ id: `${id}`, title: `Thread ${id}`, state })) } };
+  const states = { 'Needs you': 'waiting', 'Waiting on Bo': 'waiting', 'In progress': null, Done: 'done', Failed: 'attention', Idle: 'attention', Closed: 'done', Replaced: 'ended', Dropped: 'ended' };
+  const card = { kind: 'threads', title: 'Threads', summary: '9 threads in this project.', data: { total: 9, truncated: false, items: Object.keys(states).map((state, id) => ({ id: `${id}`, title: `Thread ${id}`, state })) } };
   savedEvents = [
     ['session.started', { runtime: { name: 'system-agent' } }], ['turn.started', {}], ['message.received', { message: 'Show my threads' }], ['action.result', { stepIndex: 0, result: { toolName: 'context', output: { card } } }],
     ['message.completed', { stepIndex: 0, message: 'Here they are.' }], ['turn.completed', {}],

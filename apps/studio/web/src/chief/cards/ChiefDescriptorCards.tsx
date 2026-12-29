@@ -11,11 +11,11 @@ import {
 } from "lucide-react";
 import { DecisionBuildActions } from "../../components/DecisionBuildActions";
 import { SettingsText } from "../../components/SettingsText";
-import { StatusPill, type StatusTone } from "../../components/StatusPill";
+import { StatusPill } from "../../components/StatusPill";
 import type { BuildRequest, BuildChoices, DocumentView } from "../../knowledge-types";
 import { ApiError, operationId, post, request } from "../../api";
 import { userMessage } from "../../api-errors.mjs";
-import { statusTone } from "../../thread-list-presentation.mjs";
+import { cardStatusTone } from "../../chief-card-status.mjs";
 import { Button } from "../../components/ui/button";
 import {
   isSafeCardUrl,
@@ -64,17 +64,8 @@ function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-const STANDING_TONES: Record<string, StatusTone> = { proposed: "waiting", accepted: "done", rejected: "ended", superseded: "ended", historical: "ended" };
-const CARD_TONES: Record<string, StatusTone> = { attention: "waiting", success: "done", danger: "attention" };
-
-/** The dot a card's status gets: a decision's as Knowledge shows it, a thread's as the Threads page does, any other by the tone the server gave. */
-function pillTone(label: string, tone = ""): StatusTone | undefined {
-  const word = label.toLowerCase();
-  return STANDING_TONES[word] ?? CARD_TONES[tone] ?? statusTone(word.startsWith("waiting on ") ? "waiting" : word.replaceAll(" ", "_"));
-}
-
-function StatusBadge({ label, tone }: { label: string; tone?: string }) {
-  return <StatusPill tone={pillTone(label, tone)}>{label}</StatusPill>;
+function StatusBadge({ label, tone, state }: { label: string; tone?: string; state?: string }) {
+  return <StatusPill tone={cardStatusTone(label, tone, state)}>{label}</StatusPill>;
 }
 
 function ActionLink({ link, secondary = false }: { link: InlineCardLink; secondary?: boolean }) {
@@ -101,6 +92,7 @@ function CardShell({
   icon,
   title,
   status,
+  state,
   headerActions,
   link,
   extraLink,
@@ -110,6 +102,7 @@ function CardShell({
   icon: ReactNode;
   title: string;
   status?: InlineCardStatus;
+  state?: string;
   headerActions?: ReactNode;
   link?: InlineCardLink;
   extraLink?: InlineCardLink;
@@ -126,7 +119,7 @@ function CardShell({
             {icon}
           </span>
           <span className="truncate font-medium text-foreground">{title}</span>
-          {status?.label && <StatusBadge label={status.label} tone={status.tone} />}
+          {status?.label && <StatusBadge label={status.label} tone={status.tone} state={state} />}
         </div>
         {(headerActions || extraLink || link) && (
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -578,6 +571,7 @@ export function ThreadCard({ card }: { card: Descriptor }) {
       icon={<GitBranch className="size-3.5" aria-hidden />}
       title={card.title?.trim() || textOf(card.data?.title) || "Thread"}
       status={status}
+      state={state}
       link={link}
       extraLink={extraLink}
     >

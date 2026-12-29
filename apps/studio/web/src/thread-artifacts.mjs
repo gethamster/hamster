@@ -16,8 +16,9 @@ export { changeOrigin };
 /** A knowledge document's standings on the thread page, each in Knowledge's words (`statusLabel`). */
 const STANDINGS = ['proposed', 'accepted', 'rejected', 'superseded', 'retired', 'reference'];
 
-/** The dot beside a standing: a proposal still waits for a decision, accepted guidance is settled. */
-const STANDING_TONES = { proposed: 'waiting', accepted: 'done', rejected: 'ended', superseded: 'ended', retired: 'ended' };
+/** The dot beside a standing: a proposal still waits for a decision, accepted guidance is settled.
+ * @type {Record<string, import("./components/StatusPill").StatusTone>} */
+export const STANDING_TONES = { proposed: 'waiting', accepted: 'done', rejected: 'ended', superseded: 'ended', retired: 'ended' };
 
 /** A document's standing from its OKF frontmatter (`supabuild.status`), or `fallback` without one. */
 function standingOf(content, fallback) {
