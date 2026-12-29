@@ -30,7 +30,7 @@ const rows=[
   ['Studio owns durable workspace state','Decision','accepted','Ownership of project state, authorization, and conversation history.'],
   ['Local development notes','Reference','reference','Start a local environment and verify the affected user journey.'],
   ['Project','term','reference','The shared meaning of a project and its identity.'],
-].map(([title,type,standing,snippet],i)=>({id:id(i+1),title,type,standing,snippet,revision,path:`documents/${i+1}.md`}));
+].map(([title,type,standing,snippet],i)=>({id:id(i+1),title,type,standing,snippet,revision,path:`documents/${i+1}.md`,...(i===1&&{updatedAt:new Date(Date.now()-130*60_000).toISOString()})}));
 const calls=[]; const errors=[]; const creates=[]; const edits=[]; const decisions=[]; let deny=false; let listStatus=200; let listFailures=0; let moreStatus=200; let docStatus=200; let decideStatus=200; let createStatus=200; let projectsStatus=200;
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
@@ -118,6 +118,7 @@ try{
   assert.equal(await page.locator('.knowledge-result-count').count(),0);
   assert.equal(await page.getByRole('columnheader',{name:'Type',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).locator('xpath=ancestor::li').locator('.knowledge-standing').count(),0,'ordinary reference knowledge has no review-status badge');
+  assert.equal(await page.locator('.knowledge-updated').first().innerText(),'2h ago','an age is written as on the Threads page');
   const dotAfterLabel=await page.locator('.knowledge-standing .status-pill').first().evaluate(pill=>{const dot=pill.querySelector('[aria-hidden=true]');const range=document.createRange();range.selectNode(pill.firstChild);return dot.getBoundingClientRect().left>=range.getBoundingClientRect().right;});
   assert.ok(dotAfterLabel,'the review dot follows its status label');
   const plusOpacity=await page.getByRole('button',{name:'Add knowledge',exact:true}).evaluate(el=>{let opacity=1;for(let node=el;node;node=node.parentElement)opacity*=Number(getComputedStyle(node).opacity);return opacity;});
