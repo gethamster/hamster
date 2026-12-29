@@ -691,7 +691,7 @@ mod tests {
         };
         let card = ThreadCard::from_thread("Start", "building", "", &meta);
         assert_eq!(card.plain_status_line(), format!("Queued · {message}"));
-        assert!(card.slack_blocks().to_string().contains(message));
+        assert!(json!(card.slack_blocks()).to_string().contains(message));
         let closed = ThreadCard::from_thread("Start", "closed", "", &meta);
         assert!(!closed.plain_status_line().contains(message));
     }
