@@ -270,10 +270,12 @@ try {
   assert.equal(await summary.innerText(), '2 people · 1 group · 4 grants · 1 inherited · 1 denied · 1 expired — showing 3 of 4');
   assert.equal(await table.getByText('Inherited from Acme').count(), 0);
   await page.getByRole('switch', { name: 'Show inherited' }).click();
-  await page.getByRole('combobox', { name: 'Filter by role' }).selectOption('Read');
+  await page.getByRole('combobox', { name: 'Filter by role' }).click();
+  await page.getByRole('option', { name: 'Read', exact: true }).click();
   assert.match(await summary.innerText(), /showing 2 of 4$/);
   assert.equal(await table.locator('tbody').count(), 2);
-  await page.getByRole('combobox', { name: 'Filter by role' }).selectOption('');
+  await page.getByRole('combobox', { name: 'Filter by role' }).click();
+  await page.getByRole('option', { name: 'All roles', exact: true }).click();
   const revoke = table.getByRole('button', { name: 'Revoke Contributor for Bo Tan', exact: true });
   await revoke.click();
   const dialog = page.getByRole('dialog');
