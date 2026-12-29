@@ -50,6 +50,18 @@ credential source and passes it to the broker as `provider_credential`.
 Standalone keeps `STUDIO_PROVIDER_CREDENTIALS_CONFIG` and its existing `Primary`
 source unchanged.
 
+For a Codex subscription, Studio requests the model list from sandbox access at
+`POST /v1/codex/models`. Sandbox access uses the enrolled Studio's workspace and
+the selected provider's access token to query the ChatGPT account. Only visible
+model IDs and display names return to Studio. The token stays in sandbox access.
+Discovery does not change which providers a deployment can run.
+
+When discovery is unavailable, Studio uses the bundled list. A single-user
+installation can set `STUDIO_CODEX_MODELS_CACHE` to the absolute path of the
+Codex CLI's `models_cache.json` to try that file before the bundled list.
+Leave it unset on shared servers because the file describes one account.
+Reload the Models page to refresh the list.
+
 Hosted operators set `STUDIO_PROVIDER_CREDENTIALS_SOURCE=sandbox-access` only after
 publishing sandbox-access's `sandbox-access-provider-credentials` level 1 expansion.
 The source uses Studio's existing sandbox-access URL, CA and tenant service identity;

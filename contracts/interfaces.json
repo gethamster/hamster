@@ -150,6 +150,12 @@
         "studio": {"speaks": 1}
       }
     },
+    "sandbox-access-codex-models": {
+      "summary": "POST /v1/codex/models returns visible Codex IDs and display names to the enrolled Studio for a provider in its workspace. Older services may return 404 and Studio falls back locally.",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "sandbox-access-provider-credentials": {
       "summary": "POST /v1/provider-credentials exports one named model provider key only to the enrolled Studio of its workspace. Studio opts in with STUDIO_PROVIDER_CREDENTIALS_SOURCE=sandbox-access after provider publication; default installations retain the existing relay.",
       "provider": "sandbox-access",

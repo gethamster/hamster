@@ -3,7 +3,7 @@ use super::*;
 use std::sync::OnceLock;
 
 impl SandboxAccess {
-    pub async fn model_credential(&self, provider: &str, key: &str) -> Result<String, Error> {
+    async fn provider_request(&self, path: &'static str) -> Result<reqwest::RequestBuilder, Error> {
         type Clients = std::sync::Mutex<Vec<(String, Option<PathBuf>, reqwest::Client)>>;
         static CLIENTS: OnceLock<Clients> = OnceLock::new();
         let client = {
@@ -37,12 +37,42 @@ impl SandboxAccess {
             .bearer()
             .await
             .map_err(|_| Error::Unavailable)?;
-        let response = client
-            .post(format!(
-                "{}/v1/provider-credentials",
-                self.endpoint.trim_end_matches('/')
-            ))
-            .bearer_auth(bearer)
+        Ok(client
+            .post(format!("{}{path}", self.endpoint.trim_end_matches('/')))
+            .bearer_auth(bearer))
+    }
+
+    pub async fn codex_models(
+        &self,
+        provider: &str,
+        account: &str,
+    ) -> Result<Vec<system_provider_library::codex_models::Model>, Error> {
+        #[derive(serde::Deserialize)]
+        struct Catalog {
+            models: Vec<system_provider_library::codex_models::Model>,
+        }
+        let response = self
+            .provider_request("/v1/codex/models")
+            .await?
+            .timeout(Duration::from_secs(7))
+            .json(&serde_json::json!({"provider":provider,"accountId":account}))
+            .send()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        if !response.status().is_success() {
+            return Err(Error::Unavailable);
+        }
+        response
+            .json::<Catalog>()
+            .await
+            .map(|c| c.models)
+            .map_err(|_| Error::Decode)
+    }
+
+    pub async fn model_credential(&self, provider: &str, key: &str) -> Result<String, Error> {
+        let response = self
+            .provider_request("/v1/provider-credentials")
+            .await?
             .json(&serde_json::json!({"provider":provider,"key":key}))
             .send()
             .await

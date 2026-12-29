@@ -221,6 +221,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/v1/owner/workloads", post(owner_workloads::refresh))
         .route("/v1/owner/model-calls", post(drain::hold))
+        .route("/v1/codex/models", post(provider_credentials::codex_models))
         .route(
             "/v1/provider-credentials",
             post(provider_credentials::export),

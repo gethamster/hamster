@@ -372,7 +372,15 @@ pub(crate) async fn catalog_for(
     let row = connection(state, user, connection_id).await?;
     let models = match row.get::<String, _>("library_id").as_str() {
         "openrouter" => (*catalog::openrouter().await?).clone(),
-        "codex" => crate::providers::codex_models(),
+        "codex" => {
+            let models = super::codex::models(&row).await;
+            // A reconnect, revocation or scope change may have raced discovery.
+            let current = connection(state, user, connection_id).await?;
+            if current.get::<i64, _>("revision") != row.get::<i64, _>("revision") {
+                return Err(AppError::Forbidden);
+            }
+            models
+        }
         "openai-compatible" => endpoints::models(state, user, &row).await?,
         _ => Vec::new(),
     };

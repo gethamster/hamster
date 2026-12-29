@@ -66,6 +66,11 @@ async fn live_export_is_scoped_to_the_calling_studio() {
         ),
         (
             "studio:tenant-a",
+            json!({"provider":provider,"key":"SYSTEM_CODEX_ACCESS_TOKEN"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "studio:tenant-a",
             json!({"provider":provider,"key":"GITHUB_TOKEN"}),
             StatusCode::BAD_REQUEST,
         ),
@@ -101,6 +106,95 @@ async fn live_export_is_scoped_to_the_calling_studio() {
                 "refused"
             }
         );
+    }
+    for (subject, body, status) in [
+        (
+            "tenant:tenant-a",
+            json!({"provider":provider,"accountId":"a"}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "studio:tenant-b",
+            json!({"provider":provider,"accountId":"a"}),
+            StatusCode::BAD_GATEWAY,
+        ),
+        (
+            "studio:tenant-a",
+            json!({"provider":provider,"accountId":"a","workspace":"tenant-b"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "studio:tenant-a",
+            json!({"provider":provider,"accountId":""}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let response = client
+            .post(format!("http://{address}/v1/codex/models"))
+            .bearer_auth(mint(&fixture.state, subject))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert!(
+            !response
+                .text()
+                .await
+                .unwrap()
+                .contains("fixture-private-key")
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn codex_catalog_uses_account_and_does_not_follow_redirects() {
+    use axum::{Router, response::Redirect, routing::get};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    async fn catalog(
+        headers: HeaderMap,
+        axum::extract::Query(query): axum::extract::Query<
+            std::collections::HashMap<String, String>,
+        >,
+    ) -> Json<serde_json::Value> {
+        assert_eq!(headers["authorization"], "Bearer synthetic");
+        assert_eq!(headers["chatgpt-account-id"], "team");
+        assert!(query.contains_key("client_version"));
+        Json(json!({"models":[
+            {"slug":"new","visibility":"list","instructions":"omit"},
+            {"slug":"hidden","visibility":"hide"}
+        ]}))
+    }
+    let router = Router::new()
+        .route("/models", get(catalog))
+        .route(
+            "/redirect",
+            get(|| async { Redirect::temporary("/target") }),
+        )
+        .route(
+            "/target",
+            get(|| async { Json(json!({"models":[{"slug":"bad","visibility":"list"}]})) }),
+        )
+        .route(
+            "/denied",
+            get(|| async { (StatusCode::UNAUTHORIZED, "private response") }),
+        )
+        .route(
+            "/large",
+            get(|| async { "x".repeat(codex_models::MAX_BYTES + 1) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let models = fetch_models(&format!("{base}/models"), "synthetic", "team")
+        .await
+        .unwrap();
+    assert_eq!(json!(models), json!([{"id":"new","name":"new"}]));
+    for path in ["redirect", "denied", "large"] {
+        let err = fetch_models(&format!("{base}/{path}"), "synthetic", "team")
+            .await
+            .unwrap_err();
+        assert_eq!(err.1, UNAVAILABLE.1);
     }
     server.abort();
 }

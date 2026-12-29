@@ -1,5 +1,6 @@
 //! The connection recipes shared by Studio and the OpenShell authorization boundary.
 mod catalog;
+pub mod codex_models;
 mod endpoints;
 mod execution_scope;
 mod our_git;

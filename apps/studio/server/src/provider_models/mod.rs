@@ -2,6 +2,7 @@
 mod advertised_names;
 pub(crate) mod budgets;
 pub(crate) mod catalog;
+mod codex;
 pub(crate) mod coding;
 mod credential_source;
 pub(crate) mod credentials;
