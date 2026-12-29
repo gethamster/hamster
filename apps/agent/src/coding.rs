@@ -2714,6 +2714,57 @@ mod tests {
             .unwrap();
     }
 
+    // Studio's postgres_silent_thread_is_recovered_or_stopped checks the other
+    // half: a change in outputBytes on the same running turn breaks the silence.
+    #[tokio::test]
+    async fn capture_watcher_reports_a_background_wake_after_a_missed_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(dir.path(), dir.path(), 3);
+        persisted_attempt(
+            &s,
+            "att-background",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                ..Default::default()
+            },
+        );
+        let output = s.output_path("att-background", 1);
+        let quiet = r#"{"type":"assistant"}"#;
+        std::fs::write(&output, quiet).unwrap();
+        let mut watcher = CaptureWatcher::default();
+        let at = tokio::time::Instant::now();
+        let mut reports = Vec::new();
+        for seconds in [0, 23 * 60, 23 * 60 + CAPTURE_TICK_SECS] {
+            if seconds > 23 * 60 {
+                writeln!(
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&output)
+                        .unwrap(),
+                    "\n{{\"type\":\"system\",\"subtype\":\"task_notification\"}}"
+                )
+                .unwrap();
+            }
+            watcher
+                .report(&s, at + std::time::Duration::from_secs(seconds), |result| {
+                    if seconds == 23 * 60 {
+                        return std::future::ready(Err(anyhow::anyhow!("missed heartbeat")));
+                    }
+                    reports.push(coding_report(3, None, &result));
+                    std::future::ready(Ok(()))
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0]["outputBytes"], quiet.len());
+        assert!(reports[1]["outputBytes"].as_u64().unwrap() > quiet.len() as u64);
+        assert_eq!(reports[1]["state"], "running");
+        assert_eq!(reports[1]["turn"], 1);
+    }
+
     #[tokio::test]
     async fn capture_watcher_heartbeats_a_quiet_live_pid_without_checkpoint_work() {
         let dir = tempfile::tempdir().unwrap();
