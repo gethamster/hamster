@@ -543,7 +543,8 @@ export function Detail({
     const element = (target.type === "message" && target.id ? document.getElementById(target.id) : null)
       ?? (target.type === "media" && target.cardKey ? scroller?.querySelector<HTMLElement>(`[data-media-card="${CSS.escape(target.cardKey)}"]`) : null)
       ?? (targetIndex >= 0 ? scroller?.querySelector<HTMLElement>(`[data-message-index="${targetIndex}"]`) : null);
-    element?.scrollIntoView({ behavior: "smooth", block: "center" });
+    // At once: a glide starts at the latest, where a row that grows meanwhile makes the reader follow it again.
+    element?.scrollIntoView({ behavior: "instant", block: "center" });
   }, [displayedConversation.messages, follow, messageWindow, scrollRef, stacked]);
 
   const jumpToTarget = useCallback((target: MilestoneTarget) => {
@@ -572,9 +573,12 @@ export function Detail({
 
   useEffect(() => {
     if (!pendingJumpRef.current || surfaceMode !== "timeline") return;
-    const target = pendingJumpRef.current;
-    pendingJumpRef.current = null;
-    const frame = window.requestAnimationFrame(() => executeJump(target));
+    // A render before the frame cancels it and starts another, so the target is taken only by the frame that runs.
+    const frame = window.requestAnimationFrame(() => {
+      const target = pendingJumpRef.current;
+      pendingJumpRef.current = null;
+      if (target) executeJump(target);
+    });
     return () => window.cancelAnimationFrame(frame);
   }, [surfaceMode, effectiveFilter, executeJump]);
   /** Retry of a stored message Chief did not receive. A definite failure toasts under its own id,
