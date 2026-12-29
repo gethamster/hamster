@@ -125,7 +125,9 @@ pub async fn rename_in_tx(
     )
     .await?;
     let archived: bool = row.get("archived");
-    Ok(json!({"id":resource,"version":version,"name":label,"previousName":previous,"kind":kind,"archived":archived}))
+    Ok(
+        json!({"id":resource,"version":version,"name":label,"previousName":previous,"kind":kind,"archived":archived}),
+    )
 }
 
 async fn rename(
