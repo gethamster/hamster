@@ -37,6 +37,8 @@ pub(crate) use our_git::backfill::keep_change_counts;
 #[cfg(test)]
 pub(crate) use our_git::heads::keep as keep_branch_head;
 pub(crate) use our_git::heads::{keep_branch_heads, unraised};
+#[cfg(test)]
+pub(crate) use our_git::integration_tests as git_fixture;
 mod rejection;
 pub(super) use rejection::reject;
 

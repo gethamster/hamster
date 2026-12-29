@@ -3343,6 +3343,189 @@ async fn postgres_a_question_stopped_with_messages_off_stays_gone() -> anyhow::R
     .await
 }
 
+#[test]
+fn a_merged_stop_settles_thread_questions() {
+    let thread = Uuid::new_v4();
+    let closed = settles(&json!({"name": "thread.updated", "data": {
+        "change": "merged", "state": "stopped", "threadId": thread}}));
+    assert!(
+        closed
+            .iter()
+            .any(|(k, t, o)| *k == "thread_question" && *t == thread && o.is_none())
+    );
+    assert!(
+        closed
+            .iter()
+            .any(|(k, t, o)| *k == "approval" && *t == thread && o.is_none())
+    );
+    let progress = settles(&json!({"name": "thread.updated", "data": {
+        "change": "progress", "threadId": thread}}));
+    assert!(!progress.iter().any(|(k, _, _)| *k == "thread_question"));
+}
+
+/// A thread with a waiting delivery and one open question on it, in a member's pending list.
+async fn question_on_delivery(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    ana: &Grant,
+    install: Uuid,
+    respondent: Uuid,
+    title: &str,
+) -> anyhow::Result<(Uuid, Uuid)> {
+    let made = crate::workspace::create_thread_as(
+        state,
+        ana.actor_id,
+        crate::workspace::CreateThread {
+            org_id: ana.org_id,
+            project_id: Some(ana.project_id),
+            idea: title.into(),
+            operation_id: format!("start-{title}"),
+            attachment_ids: Vec::new(),
+        },
+    )
+    .await?;
+    let thread: Uuid = made["id"].as_str().unwrap().parse()?;
+    let conversation = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+        .bind(conversation).bind(ana.org_id).bind(ana.project_id).bind(thread).bind(ana.actor_id).execute(pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(conversation).bind(ana.org_id).bind(thread).bind(ana.project_id).bind(ana.actor_id).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','waiting')")
+        .bind(thread).bind(ana.org_id).bind(ana.project_id).bind(conversation).bind(ana.actor_id).bind(ana.id).execute(pool).await?;
+    let question = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-1','Which file?',$3)")
+        .bind(question).bind(thread).bind(respondent).execute(pool).await?;
+    let asked = Item {
+        kind: "thread_question",
+        target: thread,
+        request: question.to_string(),
+        detail: json!({"text": "Which file?", "card": {"title": "Which file?"}}),
+    };
+    insert(pool, install, "U1", &asked).await?;
+    Ok((thread, question))
+}
+
+/// A question answered in Hamster leaves `/hamster pending` at read time, also when it was
+/// answered while direct messages were off, and does not return when they are turned on.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_answered_thread_question_leaves_pending() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_answered_question", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let (_, answered) =
+            question_on_delivery(&state, &pool, &ana, install, bob.actor_id, "Checkout").await?;
+        question_on_delivery(&state, &pool, &ana, install, bob.actor_id, "Billing").await?;
+        assert_eq!(waiting(&state, install, "U1", &bob).await?.total, 2);
+
+        set_dm(&pool, install, "U1", false).await?;
+        sqlx::query("UPDATE team_questions SET answer='main.rs',answered_by=$2,answered_at=now() WHERE id=$1")
+            .bind(answered)
+            .bind(bob.actor_id)
+            .execute(&pool)
+            .await?;
+        let off = waiting(&state, install, "U1", &bob).await?;
+        assert_eq!(off.total, 0, "{}", off.text);
+        assert!(off.text.starts_with("See what needs you"), "{}", off.text);
+        set_dm(&pool, install, "U1", true).await?;
+        let on = waiting(&state, install, "U1", &bob).await?;
+        assert_eq!(on.total, 1, "{}", on.text);
+        assert!(on.text.contains("1 question waits for you"), "{}", on.text);
+        Ok(())
+    })
+    .await
+}
+
+/// A merged change stops its delivery: its question leaves `/hamster pending` with messages on.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_merged_deliverys_question_leaves_pending() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_merged_question", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let (merged, _) =
+            question_on_delivery(&state, &pool, &ana, install, bob.actor_id, "Checkout").await?;
+        question_on_delivery(&state, &pool, &ana, install, bob.actor_id, "Billing").await?;
+        assert_eq!(waiting(&state, install, "U1", &bob).await?.total, 2);
+
+        sqlx::query("UPDATE team_work SET state='stopped' WHERE thread_id=$1")
+            .bind(merged)
+            .execute(&pool)
+            .await?;
+        let left = waiting(&state, install, "U1", &bob).await?;
+        assert_eq!(left.total, 1, "{}", left.text);
+        Ok(())
+    })
+    .await
+}
+
+/// A delivery across two repositories works until both changes are merged: the first merge
+/// leaves its question open, the last one closes it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_question_stays_until_every_repositorys_change_is_merged() -> anyhow::Result<()>
+{
+    use crate::system_mcp::events::observe::thread_payload;
+    use crate::team_work::{MergedChange, end_merged_in_tx};
+    studio_db::test_util::isolated("chat_two_repositories", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let (thread, _) =
+            question_on_delivery(&state, &pool, &ana, install, bob.actor_id, "Checkout").await?;
+        let mut changes = Vec::new();
+        for name in ["acme/web", "acme/api"] {
+            let (repository, change) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'two-repositories','our-git','token',$3,'organization',$2,$3,$3,$3,'active')")
+                .bind(repository).bind(ana.org_id).bind(name).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',true)")
+                .bind(repository).bind(ana.project_id).bind(name).execute(&pool).await?;
+            sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,'a','b','c',$5)")
+                .bind(change).bind(ana.project_id).bind(thread).bind(repository).bind(ana.actor_id).execute(&pool).await?;
+            changes.push(change);
+        }
+        for (merged, card_state, left) in [(changes[0], "open", 1), (changes[1], "closed", 0)] {
+            let mut merge = pool.begin().await?;
+            sqlx::query("UPDATE source_submissions SET state='merged',merge_sha='d',updated_at=now() WHERE id=$1")
+                .bind(merged).execute(&mut *merge).await?;
+            end_merged_in_tx(&mut merge, ana.project_id, MergedChange::Submission(thread)).await?;
+            merge.commit().await?;
+            let mut status =
+                crate::team_work::status(&state, bob.actor_id, bob.org_id, thread).await?;
+            status["sourceChange"] =
+                json!({"id": format!("submission:{merged}"), "state": "merged"});
+            let event = json!({"eventId": format!("evt_{merged}"), "name": "thread.updated",
+                "data": thread_payload("merged", &status)});
+            assert!(record(&state, &chat_subscription(&bob), &event.to_string()).await?);
+
+            let list = waiting(&state, install, "U1", &bob).await?;
+            let (card, detail): (String, Value) = sqlx::query_as(
+                "SELECT state,detail FROM chat_prompts WHERE target_id=$1 AND kind='thread_question'",
+            )
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
+            println!("work {}: card {card}, list: {}", status["state"], list.text);
+            assert_eq!((card.as_str(), list.total), (card_state, left), "{}", list.text);
+            if card == "closed" {
+                let (text, _) = super::super::slack::outcome_blocks("Which file?", &detail);
+                println!("closed card: {text}");
+                assert!(text.contains("No longer open."), "{text}");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// A mention leaves `/hamster pending` as it leaves Slack Home: once the member writes on the
 /// thread by hand after it, or their agent picks it up or replies to it. Another person's comment,
 /// an earlier one, or their agent's other comments leave it.

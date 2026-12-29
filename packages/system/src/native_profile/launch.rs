@@ -105,7 +105,7 @@ fn command_checked(
         if user_owned {
             environment.insert(
                 "STUDIO_SYSTEM_UPDATE_CLI".to_owned(),
-                std::env::current_exe()?.into_os_string(),
+                program_to_run_next(std::env::current_exe()?).into_os_string(),
             );
             let baseline = state.join("installation.json");
             if let Ok(bytes) = std::fs::read(baseline) {
@@ -157,6 +157,18 @@ fn command_checked(
     }
     command.env_clear().envs(environment).current_dir(state);
     Ok(command)
+}
+/// The path to start this program by later. Installing again replaces the program while it
+/// runs, and Linux then names the running file `<path> (deleted)`, which cannot be started.
+/// The program now at `<path>` can.
+fn program_to_run_next(running: PathBuf) -> PathBuf {
+    match running
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+    {
+        Some(path) if !running.exists() => path.into(),
+        _ => running,
+    }
 }
 /// The OpenSSL 3 libraries a Linux artifact can carry in its own library directory.
 const OPENSSL: [&str; 2] = ["libcrypto.so.3", "libssl.so.3"];
@@ -215,6 +227,26 @@ pub(crate) fn command_for_host(
         archive::verify_host(root, artifact)?;
         archive::verify_host_executable(root, artifact, &service.executable)
     })
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_program_replaced_while_it_runs_is_started_again_from_its_own_path() -> Result<()> {
+        let bin = tempfile::tempdir()?;
+        let installed = bin.path().join("system");
+        fs::write(&installed, b"the newer program")?;
+        let replaced = bin.path().join("system (deleted)");
+        assert_eq!(program_to_run_next(replaced.clone()), installed);
+        assert_eq!(program_to_run_next(installed.clone()), installed);
+        // A program that is really called that keeps its name.
+        fs::write(&replaced, b"another program")?;
+        assert_eq!(program_to_run_next(replaced.clone()), replaced);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

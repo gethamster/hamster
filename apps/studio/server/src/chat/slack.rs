@@ -1639,6 +1639,9 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     };
     let click = match parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()? {
         SlackWebhookPayload::BlockActions(click) => {
+            if let Some(raw) = views::from_table(&Value::Object(click.raw.clone())) {
+                return views::interaction(raw);
+            }
             if views::handles(&click.actions.first()?.action_id) {
                 return views::interaction(Value::Object(click.raw));
             }
@@ -2149,16 +2152,8 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                     Some(row_number),
                     Some(raw_selected.to_owned()),
                 )),
-                super::card_render::ParsedStatusSelectAction::ApproveChange {
-                    row_number,
-                    value,
-                } => Some((
-                    CHIEF_CARD_CHANGE_APPROVE_ACTION_ID,
-                    value,
-                    Some(row_number),
-                    Some(raw_selected.to_owned()),
-                )),
-                super::card_render::ParsedStatusSelectAction::ReviewDecision { .. } => {
+                super::card_render::ParsedStatusSelectAction::ApproveChange { .. }
+                | super::card_render::ParsedStatusSelectAction::ReviewDecision { .. } => {
                     return None;
                 }
             }
@@ -6296,8 +6291,9 @@ mod tests {
         );
         assert_eq!(click.message_blocks.len(), 2);
 
-        // 2. static_select approve option routes to ChiefCardActionClick for Change Approve.
-        let approve_opt = format!("approve:2:{project}:chg-9:deadbeef");
+        // 2. An approve option opens the approval form, with the change's whole id.
+        let change = format!("submission:{doc}");
+        let approve_opt = format!("approve:2:{project}:{change}:deadbeef");
         let approve_payload = json!({
             "type": "block_actions",
             "team": {"id": "T1"},
@@ -6316,10 +6312,38 @@ mod tests {
             }]
         });
         let (_, env_chg) = action(&form_encode(&approve_payload)).expect("approve select parses");
-        let click_chg = worker::ChiefCardActionClick::of(&env_chg).expect("ChiefCardActionClick");
-        assert_eq!(click_chg.action_id, CHIEF_CARD_CHANGE_APPROVE_ACTION_ID);
-        assert_eq!(click_chg.value, format!("{project}:chg-9:deadbeef"));
-        assert_eq!(click_chg.acted_row, Some(2));
+        assert_eq!(env_chg["kind"], views::INTERACTION);
+        assert_eq!(
+            env_chg["raw"]["actions"][0]["selected_option"]["value"],
+            format!("approve:deadbeef:c:{change}")
+        );
+
+        // The lone button does the same, for a GitHub change too. The single change card's
+        // button, in another block, keeps its own route.
+        for (block, opens) in [
+            (card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID, true),
+            ("chief_card_actions", false),
+        ] {
+            let mut button = approve_payload.clone();
+            button["actions"] = json!([{
+                "type": "button",
+                "block_id": block,
+                "action_id": CHIEF_CARD_CHANGE_APPROVE_ACTION_ID,
+                "action_ts": "1700000003.000300",
+                "text": {"type": "plain_text", "text": "Approve #2"},
+                "value": format!("{project}:github:1268946705:174:deadbeef")
+            }]);
+            let (_, env) = action(&form_encode(&button)).expect("approve button parses");
+            if opens {
+                assert_eq!(env["kind"], views::INTERACTION);
+                assert_eq!(
+                    env["raw"]["actions"][0]["selected_option"]["value"],
+                    "approve:deadbeef:c:github:1268946705:174"
+                );
+            } else {
+                assert!(worker::ChiefCardActionClick::of(&env).is_some());
+            }
+        }
 
         // 3. static_select review option routes to OpenDecisionClick with trigger_id.
         let review_opt = format!("review:3:{project}:{doc}:{rev}");

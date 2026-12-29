@@ -5101,15 +5101,11 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 None
             };
             let raw_text = answer(&result);
-            let raw_text =
-                if !media.text.is_empty() && !super::media::created_items(&result).is_empty() {
-                    super::media::strip_echoed_prototype_section(&raw_text)
-                } else {
-                    raw_text
-                };
-            let text = match (chief_card.as_ref(), card_for_reply) {
-                (Some(_), Some(card)) => super::card_render::compact_lead_for_card(&raw_text, card),
-                _ => raw_text,
+            let text = if !media.text.is_empty() && !super::media::created_items(&result).is_empty()
+            {
+                super::media::strip_echoed_prototype_section(&raw_text)
+            } else {
+                raw_text
             };
             let reply_action = if picker.is_some() || chief_card.is_some() {
                 None
@@ -6633,7 +6629,7 @@ async fn project_in_install_org(
 }
 
 /// Pure fail-closed gate for inline Chief reply card actions.
-fn chief_card_action_gate(same_org: bool, proven_member: bool) -> Result<(), String> {
+pub(super) fn chief_card_action_gate(same_org: bool, proven_member: bool) -> Result<(), String> {
     if !same_org {
         return Err("This project is not available in this workspace.".to_owned());
     }
@@ -6914,66 +6910,29 @@ async fn chief_card_action_click(
             .await
             {
                 Ok(_) => {
-                    if preserve_table {
-                        let row_outcome = if is_approve {
-                            "Approved"
-                        } else {
-                            "Changes requested"
-                        };
-                        let note = format!("Change {outcome_label} by <@{}>.", click.user);
-                        if let Some(updated_blocks) =
-                            super::card_render::update_assistant_status_blocks_after_action(
-                                &click.message_blocks,
-                                click.acted_row,
-                                click.selected_option_value.as_deref(),
-                                &click.value,
-                                row_outcome,
-                            )
-                        {
-                            if let Err(error) = super::slack::api::update_blocks(
-                                &install.token,
-                                &click.conversation,
-                                &click.message_ts,
-                                &note,
-                                updated_blocks,
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    %error,
-                                    install = %install.id,
-                                    "assistant status table update failed"
-                                );
-                                tell(install, &reply_message, &note).await?;
-                            }
-                        } else {
-                            tell(install, &reply_message, &note).await?;
-                        }
+                    let title = if click.title.is_empty() {
+                        "Change"
                     } else {
-                        let title = if click.title.is_empty() {
-                            "Change"
-                        } else {
-                            &click.title
-                        };
-                        let blocks = super::card_render::change_settled_blocks(
-                            title,
-                            outcome_label,
-                            &click.user,
-                            link_url,
-                        );
-                        let plain = format!("{title} — {outcome_label}.");
-                        if let Err(error) = super::slack::api::update_blocks(
-                            &install.token,
-                            &click.conversation,
-                            &click.message_ts,
-                            &plain,
-                            blocks,
-                        )
-                        .await
-                        {
-                            tracing::warn!(%error, install = %install.id, "chief change card update failed");
-                            tell(install, &reply_message, &plain).await?;
-                        }
+                        &click.title
+                    };
+                    let blocks = super::card_render::change_settled_blocks(
+                        title,
+                        outcome_label,
+                        &click.user,
+                        link_url,
+                    );
+                    let plain = format!("{title} — {outcome_label}.");
+                    if let Err(error) = super::slack::api::update_blocks(
+                        &install.token,
+                        &click.conversation,
+                        &click.message_ts,
+                        &plain,
+                        blocks,
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, install = %install.id, "chief change card update failed");
+                        tell(install, &reply_message, &plain).await?;
                     }
                 }
                 Err(AppError::Forbidden) => {
@@ -13188,6 +13147,9 @@ mod share_offer_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
 pub(in crate::chat) mod slack_fixture;
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod table_press_tests;
 #[cfg(test)]
 mod use_tests;
 #[cfg(test)]

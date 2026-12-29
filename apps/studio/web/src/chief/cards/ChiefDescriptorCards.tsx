@@ -145,7 +145,7 @@ function CardShell({
       className="mt-2 overflow-hidden rounded-xl border border-border bg-card text-sm text-card-foreground"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
           <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
             {icon}
           </span>
@@ -153,7 +153,7 @@ function CardShell({
           {status?.label && <StatusBadge label={status.label} tone={status.tone} />}
         </div>
         {(headerActions || extraLink || link) && (
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {headerActions}
             {extraLink && <ActionLink link={extraLink} secondary />}
             {link && <ActionLink link={link} />}
@@ -499,7 +499,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
         )}
         {path && (
           <div className="pt-0.5 text-xs text-muted-foreground">
-            <span className="truncate font-mono">{path}</span>
+            <span className="block truncate font-mono">{path}</span>
           </div>
         )}
       </div>

@@ -348,7 +348,7 @@ export function AgentUpdates({
       data-testid="webhooks-notifications-card"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-1">
+        <div className="min-w-0 flex-1 basis-48 space-y-1">
           <div className="flex items-center gap-2">
             <Bell size={16} aria-hidden="true" className="shrink-0 text-muted-foreground" />
             <h3 id={headingId} className="m-0 text-sm font-medium text-foreground">

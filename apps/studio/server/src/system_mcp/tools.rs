@@ -1640,6 +1640,11 @@ fn refusal(call: &Call, status: u16, message: &str) -> Value {
         ),
         ("unavailable" | "internal", _) if call.sends_test_alert() => "The test alert may have been sent, and Settings doesn't show whether it was. Don't call again on your own: a repeat can send another. Tell the person what the message says, and send another only if they ask.".into(),
         ("unavailable" | "internal", Retry::Replay) if route.entity() == "settings" => "The change may or may not have applied. Read the page again before calling again.".into(),
+        ("unavailable" | "internal", Retry::Replay)
+            if route.operation == crate::system_mcp::people::INVITE =>
+        {
+            "The invitation may have been saved, and its email may or may not have gone out. Don't invite again on your own: another call can stop the earlier link. Read members, tell the person what it shows for this address, and invite again only if they ask.".into()
+        }
         ("unavailable" | "internal", Retry::Replay) => {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }

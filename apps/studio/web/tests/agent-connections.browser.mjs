@@ -272,6 +272,23 @@ try {
   await poll();
   await connectCard.getByTestId('connect-prompt-text').waitFor();
 
+  // On a phone the notifications card keeps its heading on one line, with its buttons under it.
+  await page.route('**/api/v1/organizations/org-1/updates', route => reply(route, {
+    setUp: true, declined: false, lastDeliveredAt: '2026-12-01T00:00:00Z', slack: { workspace: 'Fixture', linked: true, chosen: true },
+    destinations: [
+      { kind: 'webhook', connectionId: 'agent-webhook', label: 'Orca', host: 'hooks.example.test', profile: 'all', events: ['thread.updated'], lastDeliveryAt: '2026-12-01T00:00:00Z', lastDeliveryError: null },
+      { kind: 'slack', profile: 'balanced', lastDeliveryAt: '2026-12-01T00:00:00Z', lastDeliveryError: null },
+    ],
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  const heading = page.getByRole('heading', { name: 'Webhooks & notifications', exact: true });
+  await page.getByRole('button', { name: 'Send test', exact: true }).waitFor();
+  const lines = await heading.evaluate(element => Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight)));
+  assert.equal(lines, 1, 'The notifications heading stays on one line at 390px.');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'No sideways scroll at 390px.');
+  await page.setViewportSize({ width: 1280, height: 1000 });
+
   // Personal Source owns Git access tokens; the name field submits by keyboard.
   await page.goto(`${server.resolvedUrls.local[0]}#settings/personal-source`);
   const git = page.getByRole('region', { name: 'Built-in Git access', exact: true });
