@@ -18,8 +18,8 @@ const errors = [], writes = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
-const projects = [{ id: 'p1', name: 'Descubre' }, { id: 'p2', name: 'Atlas' }, { id: 'p3', name: 'Old storefront', archived: true },
-  { id: 'p4', name: 'Customer onboarding and support portal for Europe, the Middle East and Africa 2026' }, { id: 'p5', name: 'Customer onboarding and support portal for Europe, the Middle East and Africa 2027' }];
+const projects = [{ id: 'p1', name: 'Descubre' }, { id: 'p4', name: 'Customer onboarding and support portal for Europe, the Middle East and Africa 2026' }, { id: 'p3', name: 'Old storefront', archived: true },
+  { id: 'p2', name: 'Atlas' }, { id: 'p5', name: 'Customer onboarding and support portal for Europe, the Middle East and Africa 2027' }];
 let policyError = null;
 const tiers = [
   { id: 'admin', name: 'Admin', tier: 3, actions: ['read', 'manage_org'], canGrant: true },
@@ -111,6 +111,10 @@ try {
         return box.y + box.height / 2 - (name.y + line / 2);
       }));
       assert.ok(offsets.length === 4 && offsets.every(offset => Math.abs(offset) < 1), `Each checkbox sits on its name's first line at ${width}px, got ${offsets}`);
+      if (width === 1280) {
+        const tops = await form.locator('[data-slot="checkbox"]').evaluateAll(boxes => boxes.map(box => box.getBoundingClientRect().y));
+        assert.ok(Math.abs(tops[0] - tops[1]) < 1 && Math.abs(tops[2] - tops[3]) < 1, `Checkboxes in one row sit level, beside a wrapped name too, got ${tops}`);
+      }
     }
     await page.setViewportSize({ width: 1280, height: 1000 });
 

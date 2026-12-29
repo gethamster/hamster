@@ -11,6 +11,8 @@ use axum::{
 };
 
 pub(crate) const TRY_AGAIN: &str = "Try again";
+/// How the operation of a resent message begins.
+pub(crate) const RETRY: &str = "fallback-retry:";
 pub(crate) const CHOOSE_ANOTHER: &str = "Choose another provider";
 
 const LONG_LASTING: &[&str] = &[
@@ -107,8 +109,8 @@ fn offer_json(offer: Option<Offer>, try_again: bool) -> Value {
 
 /// Resend the last prompt. Only the person who sent it can. A Slack thread the conversation
 /// began in posts the answer, or the new failure, as it does for a message typed in Hamster.
-/// Returns the resend's operation, and its receipt carrying the resent `text`, which the page
-/// shows while it waits.
+/// Returns the resend's operation, and its receipt carrying the resent `text` as the page shows
+/// it while it waits.
 pub(crate) async fn retry(
     state: &AppState,
     conversation: Uuid,
@@ -119,7 +121,10 @@ pub(crate) async fn retry(
         return Err(AppError::Forbidden);
     }
     let prompt = last_prompt(&state.pool, conversation).await?;
-    let operation = format!("fallback-retry:{}", Uuid::new_v4());
+    let shown = crate::integrations::conversations::own_words::load(&state.pool, conversation)
+        .await?
+        .message(&prompt);
+    let operation = format!("{RETRY}{}", Uuid::new_v4());
     let chat = chat
         .flatten()
         .filter(Value::is_object)
@@ -140,7 +145,7 @@ pub(crate) async fn retry(
         tracing::warn!(%error, %conversation, %operation, "the answer to a retry will not post in its Slack thread");
     }
     if let Some(receipt) = receipt.as_object_mut() {
-        receipt.insert("text".into(), json!(prompt));
+        receipt.insert("text".into(), json!(shown));
     }
     Ok((operation, receipt))
 }
