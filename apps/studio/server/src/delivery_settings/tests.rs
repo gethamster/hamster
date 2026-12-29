@@ -180,7 +180,12 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(initial["chooseSize"], json!(false));
     assert_eq!(initial["previewLinks"]["enabled"], json!(false));
 
-    record_offer(&state.pool, &json!(["small", "standard", "large", "huge"])).await?;
+    record_offer(
+        &state.pool,
+        &json!(["small", "standard", "large", "huge"]),
+        None,
+    )
+    .await?;
     assert_eq!(offered(&state.pool).await?, ["small", "standard", "large"]);
     let change = Change {
         docker: Some("off".into()),
@@ -217,7 +222,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     .await;
     assert!(below.is_err());
     // The owner gets the stored settings, limited to what the host offers.
-    record_offer(&state.pool, &json!(["standard"])).await?;
+    record_offer(&state.pool, &json!(["standard"]), None).await?;
     let row = sqlx::query(
         "SELECT delivery_docker,delivery_size,delivery_largest_size FROM projects WHERE id=$1",
     )

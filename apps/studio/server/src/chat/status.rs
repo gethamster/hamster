@@ -3,6 +3,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
     InProgress,
+    Queued,
     Waiting,
     Attention,
     Done,
@@ -23,7 +24,7 @@ impl Status {
     #[must_use]
     pub(super) const fn accent_hex(self) -> &'static str {
         match self {
-            Self::InProgress | Self::Ended => "#74716E",
+            Self::InProgress | Self::Queued | Self::Ended => "#74716E",
             Self::Waiting => "#006DE2",
             Self::Attention => "#FF8918",
             Self::Done => "#11A22F",
@@ -32,7 +33,7 @@ impl Status {
 
     pub(super) const fn marks(self) -> (&'static str, Option<PulseGlyph>) {
         match self {
-            Self::InProgress => ("●", Some(PulseGlyph::Dot)),
+            Self::InProgress | Self::Queued => ("●", Some(PulseGlyph::Dot)),
             Self::Waiting => ("💬", Some(PulseGlyph::Bubble)),
             Self::Done => ("✓", Some(PulseGlyph::Check)),
             Self::Ended => ("■", None),
@@ -59,7 +60,7 @@ mod tests {
         let card = notice::card(
             Provider::Slack,
             change,
-            &json!({"title": "Export"}),
+            &json!({"title": "Export", "sandboxQueue": status == Status::Queued}),
             &notice::CardState::default(),
             None,
             false,
@@ -80,6 +81,11 @@ mod tests {
     fn running() {
         check_card("progress", Status::InProgress, "● *Working*");
         check_card("answered", Status::InProgress, "● *Working*");
+    }
+
+    #[test]
+    fn queued() {
+        check_card("progress", Status::Queued, "● *Queued*");
     }
 
     #[test]

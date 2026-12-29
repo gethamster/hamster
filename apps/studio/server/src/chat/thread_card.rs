@@ -251,6 +251,7 @@ pub(crate) fn is_public_asset_origin(origin: &str) -> bool {
 /// Platform-agnostic view model for a 2-line parent thread card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ThreadCard {
+    pub sandbox_wait: Option<String>,
     pub title: String,
     pub url: Option<String>,
     pub state: ThreadCardState,
@@ -310,6 +311,7 @@ impl ThreadCard {
             .map(str::to_owned);
 
         Self {
+            sandbox_wait: meta.sandbox_wait.clone(),
             title: thread_list::parent_title(title).to_owned(),
             url: thread_list::extract_studio_url(url_or_summary),
             state,
@@ -322,7 +324,12 @@ impl ThreadCard {
     /// Returns the state's visual descriptor.
     #[must_use]
     pub(crate) const fn descriptor(&self) -> StateDescriptor {
-        self.state.descriptor()
+        let mut descriptor = self.state.descriptor();
+        if matches!(self.state, ThreadCardState::Working) && self.sandbox_wait.is_some() {
+            descriptor.label = "Queued";
+            descriptor.tone = Status::Queued;
+        }
+        descriptor
     }
 
     fn metadata_parts(&self, escape_mrkdwn: bool) -> Vec<String> {
@@ -334,6 +341,11 @@ impl ThreadCard {
             }
         };
         let mut parts = Vec::new();
+        if self.state == ThreadCardState::Working
+            && let Some(wait) = self.sandbox_wait.as_deref()
+        {
+            parts.push(escape(wait));
+        }
         if let Some(project) = self.project.as_deref() {
             parts.push(escape(project));
         }
@@ -512,6 +524,7 @@ mod tests {
             assert!(!desc.tone.icon().is_empty());
 
             let card = ThreadCard {
+                sandbox_wait: None,
                 title: "Example".into(),
                 url: Some("https://foundry.tryhamster.com/threads/1".into()),
                 state,
@@ -614,6 +627,27 @@ mod tests {
         assert!(!is_public_asset_origin("https://[::1]:8443"));
         assert!(!is_public_asset_origin(""));
         assert!(!is_public_asset_origin("not-a-url"));
+    }
+
+    #[test]
+    fn sandbox_queue_is_visible_on_the_slack_parent() {
+        let message = "All 9 sandbox places are taken. 8 are paused.";
+        let meta = thread_list::ParentMeta {
+            sandbox_wait: Some(message.into()),
+            ..Default::default()
+        };
+        let card = ThreadCard::from_thread("Start", "building", "", &meta);
+        assert_eq!(card.plain_status_line(), format!("Queued · {message}"));
+        assert_eq!(
+            card.notification_text(),
+            format!("Start — Queued · {message}")
+        );
+        assert_eq!(
+            card.slack_blocks()[1]["elements"][0]["text"],
+            format!("● *Queued* · {message}")
+        );
+        let closed = ThreadCard::from_thread("Start", "closed", "", &meta);
+        assert!(!closed.plain_status_line().contains(message));
     }
 
     #[test]

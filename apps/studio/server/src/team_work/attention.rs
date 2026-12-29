@@ -32,7 +32,7 @@ struct Signals {
     moving: bool,
     wake_requested: bool,
     /// The environment wants to run but waits for the tenant's sandbox budget (`capacity`).
-    held_for_capacity: bool,
+    capacity_wait: Option<String>,
     /// What of this thread waits for a free machine now, as its owner reports (`machine_wait`).
     machine_wait: Option<Waits>,
     question: Option<(Uuid, String, Uuid)>,
@@ -70,7 +70,7 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id AND NOT {DECIDED} ORDER BY p.file_id) AS proposals,\
- e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,{MACHINE_WAIT} AS machine_wait,\
+ e.phase,e.sandbox_id IS NULL AS needs_disk,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,{MACHINE_WAIT} AS machine_wait,\
  w.conversation_id,c.harness_session_id,e.generation,\
  (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
  EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id AND b.generation=e.generation AND b.sandbox_id=e.sandbox_id AND b.state='active') AS serving,\
@@ -123,7 +123,7 @@ async fn signals(
         }) {
         super::capacity::queued(&mut *conn).await?
     } else {
-        std::collections::HashSet::new()
+        super::capacity::Queue::default()
     };
     // Settings → Personal → Inference connections count; an imported legacy sign-in still counts. One
     // statement answers every starter with no imported legacy sign-in in `provider_connections`.
@@ -181,7 +181,7 @@ async fn signals(
                 lost_reason: r.get("lost_reason"),
                 moving: r.get("moving"),
                 wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
-                held_for_capacity: held.contains(&r.get::<Uuid, _>("thread_id")),
+                capacity_wait: held.message(r.get("thread_id"), r.get("needs_disk")),
                 machine_wait: r
                     .get::<Option<String>, _>("machine_wait")
                     .map(|word| Waits::parse(&word)),
@@ -402,12 +402,12 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
         && !queued
     {
         ("asleep", phase.unwrap())
-    } else if s.machine_wait.is_some() && !s.held_for_capacity {
+    } else if s.machine_wait.is_some() && s.capacity_wait.is_none() {
         ("starting", "machine")
     } else if s.wake_requested {
         ("starting", "wake")
     } else if matches!(phase, Some("starting" | "lost"))
-        || (phase == Some("requested") && !s.held_for_capacity)
+        || (phase == Some("requested") && s.capacity_wait.is_none())
     {
         ("starting", phase.unwrap())
     } else if s.continuation {
@@ -424,7 +424,7 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
         && matches!(phase, Some("active" | "suspend_requested"))
     {
         ("active", "running")
-    } else if s.held_for_capacity {
+    } else if s.capacity_wait.is_some() {
         ("queued", "capacity")
     } else if s.delivery.as_ref().is_some_and(|d| {
         d.state == "queued" && d.next_attempt_at > observed_at && d.failure_code.is_some()
@@ -583,7 +583,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
         );
     }
     if let Some(waiting) = environment(s) {
-        return progress(IN_PROGRESS, waiting);
+        return progress(s.capacity_wait.as_deref().unwrap_or(IN_PROGRESS), waiting);
     }
     if let Some(d) = s
         .delivery
@@ -631,8 +631,12 @@ fn parked(s: &Signals) -> Option<String> {
 fn environment(s: &Signals) -> Option<Value> {
     let phase = s.environment.as_deref()?;
     let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
-    if !s.held_for_capacity
-        && (phase != "suspended" || s.wake_requested || queued)
+    if let Some(message) = &s.capacity_wait {
+        return Some(
+            json!({"kind":"environment","message":message,"phase":phase,"sandboxQueue":true}),
+        );
+    }
+    if (phase != "suspended" || s.wake_requested || queued)
         && let Some(waits) = s.machine_wait
     {
         return Some(
@@ -640,7 +644,6 @@ fn environment(s: &Signals) -> Option<Value> {
         );
     }
     let message = match phase {
-        _ if s.held_for_capacity => "Queued: the team is running or keeping as many delivery environments as it may; this one starts when one frees.".to_owned(),
         "requested" => "Waiting for the delivery environment to be provisioned. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),

@@ -395,6 +395,7 @@ fn lifecycle_label(state: &str, label: &str) -> String {
     let status = match state.to_ascii_lowercase().as_str() {
         "working" | "active" | "building" | "in progress" | "merging" | "running" | "retrying"
         | "fixing" => Status::InProgress,
+        "queued" => Status::Queued,
         "awaiting review" | "in review" | "proposed" | "waiting" | "needs you" | "paused"
         | "change ready" | "changes requested" => Status::Waiting,
         "approved" | "accepted" | "approved & merged" | "merged" | "done" | "completed"

@@ -394,7 +394,10 @@ impl ThreadKey {
             answered_questions,
             results: status["results"].as_array().map_or(0, Vec::len),
             progress: match status["progress"].as_str() {
-                Some(text) if !text.is_empty() && status["state"] == "running" => {
+                Some(text)
+                    if !text.is_empty()
+                        && (status["state"] == "running" || status["sandboxQueue"] == true) =>
+                {
                     digest(&json!(text))
                 }
                 _ => String::new(),
@@ -625,6 +628,9 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         "results": results,
         "deliveries": deliveries,
     });
+    if status["sandboxQueue"] == true {
+        data["sandboxQueue"] = json!(true);
+    }
     if let Some(title) = status["title"]
         .as_str()
         .filter(|title| !title.trim().is_empty())
@@ -2002,6 +2008,17 @@ mod tests {
             serde_json::to_value(&stopped).unwrap(),
             json!({"state":"stopped","questions":[],"results":0,"source":"approved"})
         );
+    }
+
+    #[test]
+    fn sandbox_queue_updates_chat_once_while_delivery_is_queued() {
+        let status = json!({"state":"queued","sandboxQueue":true,"progress":"All 9 sandbox places are taken."});
+        let key = ThreadKey::of(&status);
+        assert_eq!(ThreadKey::changes(None, &key), ["progress"]);
+        assert!(ThreadKey::changes(Some(&key), &key).is_empty());
+        let data = thread_payload("progress", &status);
+        assert_eq!(data["progress"], status["progress"]);
+        assert_eq!(data["sandboxQueue"], true);
     }
 
     #[test]
