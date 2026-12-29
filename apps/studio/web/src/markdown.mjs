@@ -29,12 +29,12 @@ export const EMPHASIS_MARKS = /[`*]+|~{2,}|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}_
 
 /** Reads Markdown as plain text with `read`, and leaves what stands between code ticks as written, so `_id` keeps its
  * underscore. A tick with no partner before the next blank line opens no code, nor does one behind a backslash.
- * While `read` runs, a private-use character that is first taken out of the text marks each code's place. */
+ * While `read` runs, a number between two U+E000 marks each code's place, and the place of a U+E000 the text already had. */
 export function readOutsideCode(text, read) {
-  const code = [];
-  const held = text.replaceAll("\uE000", "").replace(/\\[^]|(`+)(?!`)((?:(?!\n\s*\n)[^])*?[^`])\1(?!`)|`+/g,
-    (match, ticks, inside) => ticks ? `\uE000${code.push(inside) - 1}\uE000` : match);
-  return read(held).replace(/\uE000(\d+)\uE000/g, (_, index) => code[index] ?? "");
+  const kept = [];
+  const held = text.replace(/\\[^\uE000]|(`+)(?!`)((?:(?!\n\s*\n)[^])*?[^`])\1(?!`)|`+|\uE000/g,
+    (match, ticks, inside) => ticks || match === "\uE000" ? `\uE000${kept.push(inside ?? match) - 1}\uE000` : match);
+  return read(held).replace(/\uE000(\d+)\uE000/g, (_, index) => kept[index]);
 }
 
 /** A YAML scalar as its text: a single-quoted one doubles `'` to escape it, a double-quoted

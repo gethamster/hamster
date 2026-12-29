@@ -310,7 +310,12 @@ test("a tick behind a backslash opens no code, and a doubled backslash hides non
 
 test("text that looks like the mark for a code's place stays text", () => {
   const read = text => readOutsideCode(text, prose => prose.replace(/[`*_]/g, ""));
-  assert.equal(read("\uE00012\uE000"), "12");
-  assert.equal(read("`_id` + \uE0000\uE000 + `\uE0001\uE000`"), "_id + 0 + 1");
+  assert.equal(read("\uE00012\uE000"), "\uE00012\uE000");
+  assert.equal(read("`x` + \uE0000\uE000"), "x + \uE0000\uE000");
+  assert.equal(read("`_id` + \uE0000\uE000 + `\uE0001\uE000`"), "_id + \uE0000\uE000 + \uE0001\uE000");
+  assert.equal(read("`icon-\uE000-end`"), "icon-\uE000-end");
+  assert.equal(read("`a\uE000b` vs `ab`"), "a\uE000b vs ab");
+  assert.equal(read("`\uE000`"), "\uE000");
+  assert.equal(read("\\\uE0000\uE000 and `_id`"), "\\\uE0000\uE000 and _id");
   assert.equal(readOutsideCode("`a` and `b`", prose => prose.slice(prose.indexOf("and"))), "and b");
 });
