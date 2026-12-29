@@ -35,6 +35,7 @@ test('a list row reads a description as one line of plain text', () => {
     'Adds Save for later and count(). See the cart');
   assert.equal(plainText('Set `NODE_ENV`, keep ~40 connections and drop ~~the _old_ file~~.'), 'Set NODE_ENV, keep ~40 connections and drop the old file.');
   assert.equal(plainText('Sort by `_id` in `__init__`, _never_ by `**kwargs`.'), 'Sort by _id in __init__, never by **kwargs.');
+  assert.equal(plainText('\\` then **bold** and `_id` \uE00012\uE000'), '\\ then bold and _id 12');
   assert.equal(plainText('- `- a` stays\n- See [`_id`](https://x.test)'), '- a stays See _id');
 });
 

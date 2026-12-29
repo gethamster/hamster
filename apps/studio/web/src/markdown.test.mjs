@@ -298,3 +298,19 @@ test("what stands between code ticks is not read as Markdown", () => {
   assert.equal(read("One stray ` tick.\n\nThen *bold* and `_id`"), "One stray  tick.\n\nThen bold and _id");
   assert.equal(read("Cut off at `_i"), "Cut off at i");
 });
+
+test("a tick behind a backslash opens no code, and a doubled backslash hides none", () => {
+  const read = text => readOutsideCode(text, prose => prose.replace(/[`*_]/g, ""));
+  assert.equal(read("\\` then **bold** and `_id`"), "\\ then bold and _id");
+  assert.equal(read("\\\\`_id` and **bold**"), "\\\\_id and bold");
+  assert.equal(read("\\``_id` and **bold**"), "\\_id and bold");
+  assert.equal(read("`C:\\` and **bold** and `_id`"), "C:\\ and bold and _id");
+  assert.equal(read("Two ``ticks, then `_id` and **bold**"), "Two ticks, then _id and bold");
+});
+
+test("text that looks like the mark for a code's place stays text", () => {
+  const read = text => readOutsideCode(text, prose => prose.replace(/[`*_]/g, ""));
+  assert.equal(read("\uE00012\uE000"), "12");
+  assert.equal(read("`_id` + \uE0000\uE000 + `\uE0001\uE000`"), "_id + 0 + 1");
+  assert.equal(readOutsideCode("`a` and `b`", prose => prose.slice(prose.indexOf("and"))), "and b");
+});
