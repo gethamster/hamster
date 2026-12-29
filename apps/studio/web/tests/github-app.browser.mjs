@@ -343,6 +343,14 @@ async function run(theme) {
   }
   try {
     if (appLayoutOnly) { await appLayout(); return; }
+    // An account that must reconnect for both reasons gets the one sentence that is true of it.
+    const linkedAccount = personalAccount;
+    personalAccount = { ...linkedAccount, relinkToMint: true, relinkToList: true };
+    await page.goto(`${base}#settings/personal-source`);
+    const reconnecting = page.getByRole('region', { name: 'GitHub account', exact: true });
+    await reconnecting.getByText(linkedAccount.login, { exact: true }).waitFor();
+    assert.deepEqual(await reconnecting.getByRole('alert').allTextContents(), ['Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.']);
+    personalAccount = linkedAccount;
     // A project with no installation must offer the same GitHub handoff as Integrations.
     connected = { installations: 0, members: 1 };
     projectRepositories = [];
