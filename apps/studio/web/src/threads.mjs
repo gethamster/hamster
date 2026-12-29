@@ -1,5 +1,6 @@
 // @ts-check
 /** @import { ConversationRow } from "./thread-shapes" */
+import { relativeTime } from './reader-dates.mjs';
 /** The statuses of finished threads, which the Open filter leaves out. The filter reads a row's status key, the server's own
  * key for how the work ended, not the attention object beside it: `done_no_change` is finished work with no change merged,
  * and `stopped` is what an older server sends where a current one sends `closed`. */
@@ -74,19 +75,10 @@ export function threadHash({ thread, doc = null }) {
  return params.toString();
 }
 
-/** A thread's update time as a short age (`5m ago`, `3d ago`, then the date) and the full local time for a tooltip.
+/** A thread's update time as a short age and, for a tooltip, the full local time.
  * @param {string | undefined} iso
  * @param {number} [now] */
 export function formatUpdated(iso, now = Date.now()) {
- const at = iso ? Date.parse(iso) : Number.NaN;
- if (Number.isNaN(at)) return { short: '', full: '' };
- const full = new Date(at).toLocaleString();
- const seconds = Math.max(0, Math.round((now - at) / 1000));
- if (seconds < 60) return { short: 'Just now', full };
- const units = /** @type {const} */ ([[60, 'm'], [3600, 'h'], [86400, 'd']]);
- if (seconds < 86400 * 30) {
-  const [size, suffix] = [...units].reverse().find(([size]) => seconds >= size) ?? units[0];
-  return { short: `${Math.floor(seconds / size)}${suffix} ago`, full };
- }
- return { short: new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(seconds > 86400 * 330 ? { year: 'numeric' } : {}) }), full };
+ const short = relativeTime(iso, now);
+ return { short, full: iso && short ? new Date(iso).toLocaleString() : '' };
 }

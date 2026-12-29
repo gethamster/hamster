@@ -1,20 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fuzzyScore, groupResults, matches, relativeTime, scoreSearchMatch, starterLabel } from './chief-search.mjs';
+import { fuzzyScore, groupResults, matches, scoreSearchMatch, starterLabel } from './chief-search.mjs';
 import { PRODUCT_NAME } from './product-name.mjs';
 
 test('every word must appear, in any case and order', () => {
   assert.equal(matches('Opened thread: A quieter thread timeline', 'TIMELINE quieter'), true);
   assert.equal(matches('Release checklist', 'release notes'), false);
   assert.equal(matches('anything', '   '), true);
-});
-
-test('times read as minutes, hours, then the date', () => {
-  const now = Date.parse('2026-11-25T12:00:00Z');
-  assert.equal(relativeTime('2026-11-25T11:59:40Z', now), 'just now');
-  assert.equal(relativeTime('2026-11-25T11:48:00Z', now), '12 min ago');
-  assert.equal(relativeTime('2026-11-25T09:00:00Z', now), '3 h ago');
-  assert.equal(relativeTime('not a date', now), '');
 });
 
 test('the starter reads as who it was, with the agent connection when known', () => {
