@@ -120,10 +120,11 @@ pub(super) async fn managed_in_parts(
 }
 
 /// Live grants of organization `$1` on the managed resources in `$2`. Skip building JSON for
-/// automatic owner grants, but keep each row for the count, including through groups.
+/// automatic conversation owner grants, but keep each row for the count, including through
+/// groups. Owner grants on projects and other resources remain individually reviewable.
 const VISIBLE: &str = concat!(
     "WITH visible AS (SELECT g.id,g.subject_type,g.subject_id,r.name AS role,",
-    "CASE WHEN g.source IN ('owner_delegate','owner_cap','owner_authored') THEN NULL ELSE ",
+    "CASE WHEN res.kind='conversation' AND g.source IN ('owner_delegate','owner_cap','owner_authored') THEN NULL ELSE ",
     "jsonb_build_object('grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,",
     "'expiresAt',g.expires_at,'via',grp.name,'resource',jsonb_build_object(",
     "'id',res.id,'kind',res.kind,",
@@ -145,7 +146,8 @@ const GRANT_SUMMARY: &str = concat!(
 );
 
 /// Members and groups as `read members` lists them. Each has `omittedOwnerGrantCount` for
-/// the automatic owner grants left out of `grants`. Both cover only resources the reader manages.
+/// the automatic conversation owner grants left out of `grants`. Both cover only resources
+/// the reader manages.
 pub struct MemberListing {
     /// Each member with `memberId`, `name`, `email`, `kind`, `active`, `access`
     /// (`MEMBER_ACCESS`), `groups`, and `grants`: those reaching them directly or through a

@@ -1,12 +1,13 @@
 //! Compare `read members` with the previous per-grant policy check on a large organization.
-//! Only the representation of owner grants should differ. Timings vary with planner statistics.
+//! This fixture has project and thread owners but no conversations. All grants should still match.
 use super::listing_smoke::{BEFORE, Fixture};
 use super::*;
 use std::time::{Duration, Instant};
 
-/// The members query `read members` ran before `member_listing`.
+/// The previous members query with the expected zero count for this fixture.
 const MEMBERS_BEFORE: &str = concat!(
-    "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',",
+    "SELECT jsonb_build_object('omittedOwnerGrantCount',0,",
+    "'memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',",
     "{MEMBER_ACCESS}",
     ",'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),'grants',",
     "COALESCE((SELECT jsonb_agg(jsonb_build_object('grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,'expiresAt',g.expires_at,'via',grp.name,'resource',jsonb_build_object('id',res.id,'kind',res.kind,'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) ORDER BY r.name,g.id) FROM authz_grants g ",
@@ -40,10 +41,7 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     let before_sql = MEMBERS_BEFORE.replace("{MEMBER_ACCESS}", MEMBER_ACCESS);
     let (now, now_took) = new_listing(&mut tx, &f).await?;
     let (old, old_took) = old_listing(&mut tx, &f, &before_sql).await?;
-    // Only the fixture's automatic owner grants use the reserved Owner roles. Compare
-    // against the full old result independently of how the listing identifies those grants.
-    let expected: Vec<_> = old.into_iter().map(summarize_owner_grants).collect();
-    assert_eq!(now, expected, "only owner grants become counts");
+    assert_eq!(now, old, "project and thread owner grants stay listed");
     let shown: usize = now
         .iter()
         .map(|m| m["grants"].as_array().map_or(0, Vec::len))
@@ -71,15 +69,6 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     );
     tx.rollback().await?;
     Ok(())
-}
-
-fn summarize_owner_grants(mut member: Value) -> Value {
-    let grants = member["grants"].as_array_mut().expect("member grants");
-    let before = grants.len();
-    grants.retain(|g| !g["role"].as_str().unwrap().starts_with("Owner: "));
-    let omitted = before - grants.len();
-    member["omittedOwnerGrantCount"] = json!(omitted);
-    member
 }
 
 type Listed = (Vec<serde_json::Value>, Duration);

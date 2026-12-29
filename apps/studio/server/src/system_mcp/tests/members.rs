@@ -79,6 +79,64 @@ async fn postgres_members_size() -> anyhow::Result<()> {
     .await
 }
 
+/// Older projects can have a separate grant for each owner action. An administrator must
+/// still be able to identify each one after the owner starts many conversations.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_members_project_owner() -> anyhow::Result<()> {
+    isolated("members_project_owner", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let reader = viewer(&state, &owner, "Administrator").await?;
+        organization_administrator(&pool, &reader).await?;
+        let mut tx = pool.begin().await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, owner.org_id, owner.project_id, owner.actor_id)
+            .await?;
+        tx.commit().await?;
+        let project_grants: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT g.id,r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id \
+             WHERE g.resource_id=$1 AND g.subject_id=$2",
+        )
+        .bind(owner.project_id)
+        .bind(owner.actor_id)
+        .fetch_all(&pool)
+        .await?;
+        for action in ["Owner: manage_access", "Owner: delegate"] {
+            assert!(
+                project_grants.iter().any(|(_, role)| role == action),
+                "{action}"
+            );
+        }
+        for _ in 0..32 {
+            conversation(&state, &owner, false).await?;
+        }
+        let listed = list(&state, &reader).await?;
+        let row = with_id(
+            &listed["structuredContent"]["members"],
+            "memberId",
+            owner.actor_id,
+        );
+        for (id, role) in project_grants {
+            let shown = with_id(&row["grants"], "grantId", id);
+            assert_eq!(shown["role"], role, "missing project grant {id}");
+            assert_eq!(shown["resource"]["id"], json!(owner.project_id));
+        }
+        let conversations: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM authz_grants g JOIN resources r ON r.id=g.resource_id \
+             WHERE r.kind='conversation' AND g.subject_id=$1",
+        )
+        .bind(owner.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(conversations > 32);
+        assert_eq!(row["omittedOwnerGrantCount"], conversations);
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema"]
 async fn postgres_members_explicit_grant() -> anyhow::Result<()> {
