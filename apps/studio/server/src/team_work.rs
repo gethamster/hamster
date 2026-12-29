@@ -629,7 +629,8 @@ pub(crate) async fn status_with(
             .await?;
         let projections = {
             let mut conn = state.pool.acquire().await?;
-            attention::projections_in_tx(&mut conn, &[thread], actor).await?
+            attention::projections_for_reader_in_tx(&mut conn, &state.authz, &[thread], actor)
+                .await?
         };
         Ok::<_, AppError>((results, knowledge, respondents, projections))
     });
@@ -971,7 +972,8 @@ async fn refresh_attention(
     let Ok(mut conn) = state.pool.acquire().await else {
         return;
     };
-    let Ok((mut attentions, _)) = attention::projections_in_tx(&mut conn, &[thread], actor).await
+    let Ok((mut attentions, _)) =
+        attention::projections_for_reader_in_tx(&mut conn, &state.authz, &[thread], actor).await
     else {
         return;
     };
@@ -6484,6 +6486,8 @@ pub mod oauth_vault;
 mod own_words_tests;
 #[cfg(test)]
 mod owner_lapse_tests;
+#[cfg(test)]
+mod readable_proposals_tests;
 #[cfg(test)]
 mod record_thread_tests;
 #[cfg(test)]

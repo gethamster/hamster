@@ -1,6 +1,7 @@
 //! A repository-scoped Git credential; never an account-wide network grant.
 use crate::{
-    Configuration, ExecutionScope, Resolved, connection_id, connection_name, profile_name,
+    Configuration, EndpointReach, ExecutionScope, Resolved, connection_id, connection_name,
+    profile_name,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, net::IpAddr};
@@ -136,6 +137,7 @@ pub(super) fn resolve(
     }
     Ok(Resolved {
         execution_scope,
+        endpoint_reach: EndpointReach::Public,
         profile,
         config,
         credentials: vec![our_git_token_alias(connection)],

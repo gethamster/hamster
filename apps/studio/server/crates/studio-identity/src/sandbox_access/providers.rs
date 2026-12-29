@@ -317,8 +317,12 @@ impl SandboxAccess {
                         .await?;
                     }
                 } else {
-                    wire::validate_profile_for_scope(&bytes, resolved.execution_scope)
-                        .map_err(|_| Error::Unavailable)?;
+                    wire::validate_profile_for_reach(
+                        &bytes,
+                        resolved.execution_scope,
+                        resolved.endpoint_reach,
+                    )
+                    .map_err(|_| Error::Unavailable)?;
                 }
             }
             Err(Error::Status(tonic::Code::NotFound)) if allow_import => {
@@ -589,12 +593,13 @@ fn standard_profile(resolved: &Resolved) -> Result<Resolved, Error> {
         .as_str()
         .and_then(system_provider_library::profile_id)
         .ok_or(Error::NotConfigured)?;
-    system_provider_library::resolve_for_scope(
+    system_provider_library::resolve_for_reach(
         library,
         method,
         connection,
         &public,
         system_provider_library::ExecutionScope::Process,
+        resolved.endpoint_reach,
     )
     .map_err(|_| Error::NotConfigured)
 }

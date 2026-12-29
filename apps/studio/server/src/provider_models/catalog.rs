@@ -1,5 +1,6 @@
 //! Model limits come from what the provider advertises. OpenRouter's public model list
 //! advertises a context window for every model Studio can select, without a credential.
+use super::endpoints::Unread;
 use super::*;
 use std::{
     collections::BTreeSet,
@@ -303,35 +304,28 @@ fn parse(value: &Value) -> Option<Vec<Value>> {
 }
 /// The models a server on this installation's own computer lists (Ollama, LM Studio), so a
 /// person picks one instead of typing its name. Studio shares that computer and such a list
-/// needs no key. Any other endpoint, or a server that does not answer, lists nothing, and
+/// needs no key. For any other endpoint, or a server that does not answer, it says why, and
 /// the person enters a model ID.
-pub(super) async fn local_compatible(endpoint: &str) -> AppResult<Vec<Value>> {
-    let Some(base) =
-        system_provider_library::local_endpoint(endpoint, crate::providers::endpoint_reach()?)
-    else {
-        return Ok(Vec::new());
-    };
+pub(super) async fn local_compatible(endpoint: &str) -> Result<Vec<Value>, Unread> {
+    let reach = crate::providers::endpoint_reach().map_err(|_| Unread::Unsupported)?;
+    let base =
+        system_provider_library::local_endpoint(endpoint, reach).ok_or(Unread::Unsupported)?;
     let url = format!("{}/models", base.as_str().trim_end_matches('/'));
-    let fetched = async {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5))
-            .build()
-            .ok()?;
-        let response = client.get(&url).send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let bytes = response.bytes().await.ok()?;
-        (bytes.len() <= 1024 * 1024).then_some(())?;
-        serde_json::from_slice::<Value>(&bytes).ok()
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|_| Unread::Unsupported)?;
+    let response = client.get(&url).send().await.map_err(Unread::from)?;
+    if !response.status().is_success() {
+        return Err(Unread::Status(response.status().as_u16()));
     }
-    .await;
-    let Some(value) = fetched else {
-        tracing::info!("the local model server listed no models; a model ID can be entered");
-        return Ok(Vec::new());
-    };
+    let bytes = response.bytes().await.map_err(Unread::from)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(Unread::Malformed);
+    }
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| Unread::Malformed)?;
     Ok(compatible_models(&value))
 }
 /// The model ids an OpenAI-compatible `/models` answer lists.
@@ -341,9 +335,16 @@ fn compatible_models(value: &Value) -> Vec<Value> {
         .into_iter()
         .flatten()
         .take(500)
-        .filter_map(|item| item["id"].as_str())
-        .filter(|id| super::selection::model_for_library("openai-compatible", id))
-        .map(|id| json!({"id":id,"name":id}))
+        .filter_map(|item| {
+            let id = item["id"]
+                .as_str()
+                .filter(|id| super::selection::model_for_library("openai-compatible", id))?;
+            let mut model = json!({"id":id,"name":id});
+            if let Some(tokens) = super::endpoints::context_window(item) {
+                model["contextWindowTokens"] = json!(tokens);
+            }
+            Some(model)
+        })
         .collect()
 }
 /// The list's entry for an agent provider's model, under any name the list gives it.
@@ -383,7 +384,8 @@ pub(crate) async fn advertised_reasoning(provider: &str, model: &str) -> Reasoni
         Err(_) => Reasoning::default(),
     }
 }
-/// Whether the list covers this provider's models. A person's own server is never looked up.
+/// Whether the list covers this provider's models. A person's own server is never looked up
+/// there: it states its own size (`endpoints::window`).
 fn listed_provider(provider: &str) -> bool {
     !super::advertised_names::candidates(provider, "model").is_empty()
 }

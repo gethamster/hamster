@@ -22,4 +22,9 @@ cargo test --locked --lib model_broker::tests:: -- --ignored --test-threads=1
 cargo test --locked --lib native_coding::tests:: -- --ignored --test-threads=1
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
+# Without a change nothing builds again. Cargo names the crate and the reason.
+if cargo build --locked -v 2>&1 | grep -E '^ *(Dirty|Compiling) '; then
+  echo "A build without a change built the agent again." >&2
+  exit 1
+fi
 SYSTEM_AGENT_STAGED_COMPILE_TARGET="${CARGO_TARGET_DIR:-target}" python3 -B scripts/native_package_test.py IsolatedSnapshotCompileTests

@@ -304,13 +304,16 @@ fn a_new_id_or_time_is_no_progress() {
     assert!(!stops(turn(counts)));
 }
 
+/// What a repeated check answers the given time.
+type Answer<'a> = &'a dyn Fn(usize) -> Value;
+
 /// A check on work elsewhere repeats on purpose, so it may go on for much longer. It still
 /// ends: also behind a `sleep 1`, and also when each answer names a new time.
 #[test]
 fn waiting_has_its_own_much_higher_limit() {
     let running = || json!({"type":"json","value":{"state":"running","attemptId":"a"}});
     let open = |n: usize| json!({"type":"json","value":{"checks":"pending","readAt":format!("2026-12-23T10:00:{:02}Z", n % 60)}});
-    let checks: [(&str, Value, &dyn Fn(usize) -> Value); 5] = [
+    let checks: [(&str, Value, Answer<'_>); 5] = [
         ("delivery_run", json!({}), &|_| running()),
         ("team_status", json!({"threadId":"t"}), &open),
         ("source_change_get", json!({"id":"c"}), &open),
