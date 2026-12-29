@@ -114,7 +114,7 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn mentions_telemetry(text: &str) -> bool {
+pub(super) fn mentions_telemetry(text: &str) -> bool {
     let words = words(text);
     let has = |any: &[&str]| words.iter().any(|word| any.contains(&word.as_str()));
     has(&TELEMETRY)

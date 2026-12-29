@@ -221,11 +221,13 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         _ => CARD_BLOCK.into(),
     };
     // Plain text, which Slack never reads as a mention or link. A button takes 75 characters.
+    let another = |what: &str| format!("Add {what} to {}", facts.project_name);
     let label = match &facts.application {
+        // Too long a name would cut the project off, which the press confirms.
         Some(NewApplication {
             name: Some(name), ..
-        }) if facts.another => format!("Add {name}"),
-        _ if facts.another => "Add another application".into(),
+        }) if facts.another && another(name).chars().count() <= 75 => another(name),
+        _ if facts.another => another("another application"),
         _ => format!("Set up in {}", facts.project_name),
     };
     let mut set_up = button(&cut(&label, 75), SET_UP, &pressed);

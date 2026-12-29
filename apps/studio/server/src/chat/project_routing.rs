@@ -466,7 +466,10 @@ const DOUBT: [&str; 12] = [
 /// Narrow on purpose: a missed name costs one reply, a wrong one sets up the wrong project.
 fn names_only(text: &str, chosen: &ProjectCandidate, candidates: &[ProjectCandidate]) -> bool {
     let text = normalized(text);
+    // "I'd like telemetry for control" asks; it compares nothing.
     if text
+        .replace("would like", "")
+        .replace("'d like", "")
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .any(|word| DOUBT.contains(&word) || word.ends_with("n't"))
     {
@@ -503,10 +506,43 @@ const THIS_IS: [&str; 10] = [
     "i meant",
 ];
 
+/// Words that go on after a project's name, so "control flow" or "control's" is not that name.
+const AFTER_NAME: [&str; 7] = ["called", "named", "so", "for", "in", "using", "please"];
+
+/// Whether a message about telemetry names the project without the word "project": "create a
+/// telemetry application for noodler called noodler-cloudflare". `normal` is [`normalized`].
+fn telemetry_for(normal: &str, name: &str) -> bool {
+    super::telemetry_guess::mentions_telemetry(normal)
+        // "We already have telemetry for control" says where it is, not where to add it.
+        && !normal.split(' ').any(|word| word == "already")
+        && whole_word_spans(normal, name).iter().any(|at| {
+            let after = &normal[at.end..];
+            let ends = after.is_empty() || after.starts_with(['.', ',', '!', '?', ';', ':']);
+            matches!(
+                normal[..at.start].trim_end().rsplit(' ').next(),
+                Some("for" | "in" | "under")
+            ) && (ends
+                || after
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|word| AFTER_NAME.contains(&word)))
+        })
+}
+
+/// Whether a reply in a thread that is on `project` names that project itself, so it is no
+/// longer a guess.
+pub(crate) fn names_home(text: &str, project: Uuid, readable: &[ProjectCandidate]) -> bool {
+    explicit_project_override(text, readable)
+        .or_else(|| project_in_sentence(text, readable))
+        .is_some_and(|idx| readable[idx].id == project)
+        && names_clearly(text, project, readable)
+}
+
 /// The one project a message names mid-sentence, as "the/our/my NAME project" or "project NAME"
 /// at the start of a clause or after "for", "so", "in", "on" or "to", when [`names_only`] holds.
 /// After [`THIS_IS`] the clause must also end at "NAME project", with the line or a mark other
 /// than "?": "it is the knowledge project's bug" chooses nothing.
+/// A message about telemetry can leave out "project" ([`telemetry_for`]).
 /// Used only where routing would otherwise guess, so it never overrides a channel mapped to one
 /// project, or a thread: there, "does the control project do this too?" is not a move.
 fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
@@ -538,21 +574,22 @@ fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<us
     };
     let mut named = candidates.iter().enumerate().filter(|(_, candidate)| {
         project_names(candidate).any(|name| {
-            ["the ", "our ", "my "]
-                .iter()
-                .flat_map(|lead| {
-                    [
-                        format!("{lead}{name} project"),
-                        format!("{lead}project {name}"),
-                    ]
-                })
-                .chain([format!("project {name}")])
-                .any(|phrase| {
-                    says_this_is(&phrase)
-                        || whole_word_spans(&normal, &phrase)
-                            .iter()
-                            .any(|at| opens_clause(at.start))
-                })
+            telemetry_for(&normal, &name)
+                || ["the ", "our ", "my "]
+                    .iter()
+                    .flat_map(|lead| {
+                        [
+                            format!("{lead}{name} project"),
+                            format!("{lead}project {name}"),
+                        ]
+                    })
+                    .chain([format!("project {name}")])
+                    .any(|phrase| {
+                        says_this_is(&phrase)
+                            || whole_word_spans(&normal, &phrase)
+                                .iter()
+                                .any(|at| opens_clause(at.start))
+                    })
         }) && names_only(text, candidate, candidates)
     });
     let (idx, _) = named.next()?;
@@ -1722,6 +1759,10 @@ mod tests {
             "The control project needs error telemetry",
             "Set up telemetry for the project control. I want to be alerted when there are errors",
             "How do I connect OpenTelemetry to send errors for the control project?",
+            // About telemetry, the word "project" can be missing.
+            "i want to create a telemetry application for control called control-cloudflare for the env production",
+            "I'd like another telemetry application in control, called jobs",
+            "Set up telemetry for control so we see errors",
         ] {
             // Named beats the direct message's conversation and default.
             let route = home(text);
@@ -1733,7 +1774,10 @@ mod tests {
             assert!(!is_guess(text, &route, &[], &all), "{text}");
         }
         for text in [
-            "Set up telemetry for control so we see errors",
+            "Set up telemetry for control flow errors",
+            "Set up telemetry for control and Atlas please",
+            "We already have telemetry for control, how do I set it up here?",
+            "Is the fix for control in the release?",
             "how do I control project access?",
             "does the quality-control project do this?",
             "copy the Atlas project setup to the control project and tell me",

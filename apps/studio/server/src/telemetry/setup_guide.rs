@@ -2067,6 +2067,40 @@ mod postgres_tests {
             );
         }
 
+        // Asked for another application, a guessed project still gets the button, and the answer
+        // still says how to correct the guess.
+        let another = crate::intelligence::workspace::setup_help::telemetry_help(
+            &state,
+            admin,
+            &[admin],
+            org,
+            project,
+            true,
+            Some(crate::chat::slack::views::telemetry_setup::Asker {
+                direct: true,
+                is_admin: true,
+                keeps_tokens: true,
+            }),
+            None,
+            Some(&NewApplication {
+                name: Some("jobs".into()),
+                environment: Some("production".into()),
+            }),
+            true,
+        )
+        .await?;
+        assert_eq!(
+            another["setUp"],
+            json!({"projectId": project, "another": ANOTHER,
+                "newApplication": {"name": "jobs", "environment": "production"}})
+        );
+        let answer = another["answer"].as_str().unwrap();
+        assert!(
+            answer.contains("Do you want to add `jobs` (production) as another application?")
+                && answer.ends_with("Wrong project? Reply with the right one."),
+            "{answer}"
+        );
+
         assert_names_only_in_a_private_answer(&state, org, project, admin, member).await?;
 
         fixture.down.store(true, Ordering::SeqCst);

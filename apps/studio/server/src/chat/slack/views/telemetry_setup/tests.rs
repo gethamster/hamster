@@ -224,16 +224,16 @@ fn the_card_for_another_application_names_it_and_its_button_carries_it() {
         offer,
         "Signals is on for Payments. I can add `noodler-cloudflare` (production) as another application, open a thread that adds OpenTelemetry to `acme/card-check`, and tell you here when the first errors arrive."
     );
-    assert_eq!(label, "Add noodler-cloudflare");
+    assert_eq!(label, "Add noodler-cloudflare to Payments");
     assert!(pressed.another && pressed.application == cloudflare);
     let (_, label, _) = shown(NewApplication::default(), true);
-    assert_eq!(label, "Add another application");
+    assert_eq!(label, "Add another application to Payments");
     // A name cannot mention anyone, and Slack takes the longest one.
     let (offer, label, _) = shown(new("<!channel>", None), true);
     assert!(offer.contains("`&lt;!channel&gt;`"), "{offer}");
-    assert_eq!(label, "Add <!channel>");
+    assert_eq!(label, "Add <!channel> to Payments");
     let (_, label, pressed) = shown(new(&"é".repeat(NAME_MAX), None), true);
-    assert_eq!(label.chars().count(), 75);
+    assert_eq!(label, "Add another application to Payments");
     assert_eq!(pressed.application.name.unwrap().chars().count(), NAME_MAX);
 
     // The first application's card reads as it does without a name; only its dialog knows it.
