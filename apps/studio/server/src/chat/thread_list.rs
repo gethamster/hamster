@@ -1375,6 +1375,7 @@ const PHASE_WORDS: &[&str] = &[
 /// Live metadata shown on line 2 of the channel's root card (`chat.postMessage` / `chat.update`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ParentMeta {
+    pub sandbox_wait: Option<String>,
     pub project_name: Option<String>,
     pub starter: Option<String>,
     pub state: Option<String>,
@@ -2741,6 +2742,7 @@ pub(crate) async fn load_thread_snapshot(
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
+                (SELECT e.sandbox_wait FROM team_delivery_environments e WHERE e.thread_id=r.id AND (e.phase='requested' OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL))) AS sandbox_wait, \
                 COALESCE(k.state = 'closed', false) AS is_closed, \
                 k.reason AS closed_as \
          FROM resources r \
@@ -2787,6 +2789,7 @@ pub(crate) async fn load_thread_snapshot(
     .await;
     let closed = is_closed || phase == "closed";
     let meta = ParentMeta {
+        sandbox_wait: record.get("sandbox_wait"),
         project_name: multi_project.then_some(project_name).flatten(),
         starter: creator_name,
         state: work_state,
@@ -2914,6 +2917,7 @@ pub(crate) async fn project_with_cache(
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
+                (SELECT e.sandbox_wait FROM team_delivery_environments e WHERE e.thread_id=r.id AND (e.phase='requested' OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL))) AS sandbox_wait, \
                 COALESCE(k.state = 'closed', false) AS is_closed, \
                 k.reason AS closed_as, \
                 EXISTS( \
@@ -2989,6 +2993,7 @@ pub(crate) async fn project_with_cache(
     )
     .await;
     let meta = ParentMeta {
+        sandbox_wait: record.get("sandbox_wait"),
         project_name: multi_project.then_some(project_name).flatten(),
         starter: creator_name,
         state: event_state,
@@ -7338,7 +7343,7 @@ pub(crate) mod tests {
                 let elems = blocks[1]["elements"].as_array().unwrap();
                 assert_eq!(elems.len(), 1);
                 assert_eq!(elems[0]["type"], "mrkdwn");
-                assert_eq!(elems[0]["text"], "⚪ *Working* · Started by Max Tuzzolino");
+                assert_eq!(elems[0]["text"], "● *Working* · Started by Max Tuzzolino");
                 assert_eq!(posted[1].0, "chat.postMessage");
                 assert_eq!(posted[1].1.get("thread_ts").map(String::as_str), Some("1.1"));
                 assert_eq!(
@@ -7420,7 +7425,7 @@ pub(crate) mod tests {
                 let elems = blocks[1]["elements"].as_array().unwrap();
                 assert_eq!(elems.len(), 1);
                 assert_eq!(elems[0]["type"], "mrkdwn");
-                assert_eq!(elems[0]["text"], "🟢 Done · Started by Max Tuzzolino");
+                assert_eq!(elems[0]["text"], "✓ Done · Started by Max Tuzzolino");
             }
 
             // Two linked members, only one can read: the real parent.

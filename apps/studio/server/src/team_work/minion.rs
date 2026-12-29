@@ -907,11 +907,18 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     if action == "desired" {
         // The owner says which thread sizes its host may place (Settings > Delivery).
         if let Some(sizes) = input.get("sizes") {
-            crate::delivery_settings::record_offer(&state.pool, sizes).await?;
+            crate::delivery_settings::record_offer(
+                &state.pool,
+                sizes,
+                input.get("sandboxCapacity"),
+            )
+            .await?;
         }
         let mut environments = desired(state).await?;
         environments.extend(super::workspace::desired(state).await?);
-        return Ok(json!({ "environments": environments }));
+        return Ok(
+            json!({ "environments": environments, "sandboxBudget": super::capacity::budgeted() }),
+        );
     }
     if action.starts_with("workspace_") {
         return super::workspace::lifecycle(state, action, input).await;
@@ -1613,7 +1620,7 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
         .bind(hosted_coding)
         .execute(&state.pool)
         .await?;
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,p.delivery_docker,p.delivery_size,p.delivery_largest_size,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,e.sandbox_wait,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,p.delivery_docker,p.delivery_size,p.delivery_largest_size,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY since,e.thread_id", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
     // Each thread follows its project's Settings > Delivery, as far as the host offers.
     let offered = crate::delivery_settings::offered(&state.pool).await?;

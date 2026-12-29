@@ -230,9 +230,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "Owner reads state, reports lifecycle, gets tokens and relays calls. Levels: 2 resume; 3\u20134 hosting/activation; 5 media; 6 removes stepUp; 7 sizes/Docker; 8 thread-only knowledge; 9\u201311 retires Docker move/trigger; 12 transcript sync before replacement (old 400 holds); 13 records an owner that gave up restarting (old 409 keeps park); 14 waits for a machine (old 400); 15 origin of sandbox files.",
+      "summary": "Owner lifecycle, tokens and relay. 2 resume, 3\u20134 hosting/activation, 5 media, 6 drops stepUp, 7 sizes/Docker, 8 thread-only knowledge, 9\u201311 retire Docker move/trigger, 12 transcript sync before replacement, 13 restart abandoned, 14 machine wait, 15 file origin. At 16 desired advertises sandboxBudget and accepts optional sandboxCapacity with confirmed paused predecessors and quota backoff.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 15},
+      "serves": {"min": 1, "max": 16},
       "consumers": {
         "agent": {"speaks": 1}
       }

@@ -16,6 +16,7 @@
 //!   sends nothing: the work shows on the app's Home. The organization's direct-message switch
 //!   is not a gate. An unlinked chat user gets nothing.
 use super::{Install, Message, install, worker};
+use crate::chat::status::Status;
 
 mod ended;
 mod settled;
@@ -3701,7 +3702,11 @@ const SUMMARY_REFRESH_MINUTES: i32 = 5;
 const SUMMARY_LINES: usize = 5;
 /// A summary line quotes this much of the newest message, or three lines, cut at a word.
 const SUMMARY_QUOTE_CHARS: usize = 280;
-pub(crate) const CAUGHT_UP: &str = "All caught up ✓";
+pub(super) const CAUGHT_UP: &str = "All caught up";
+
+pub(crate) fn caught_up() -> String {
+    format!("{CAUGHT_UP} {}", Status::Done.icon())
+}
 
 /// The words a member types in the DM to see what waits. Anything else goes to the agent.
 const PENDING_WORDS: [&str; 10] = [
@@ -4268,7 +4273,7 @@ impl PreparedWaiting {
                     text: match see {
                         Some(home) => in_supabuild(&format!("See what needs you{home}"), origin),
                         None if visible.incomplete => REVIEWS_UNAVAILABLE.into(),
-                        None => CAUGHT_UP.into(),
+                        None => caught_up(),
                     },
                     total: 0,
                     messages,
@@ -6153,7 +6158,7 @@ pub(super) async fn route_reply(
             && !prompt_options(&p.detail).is_empty()
             && presence_check(&message.text)
     }) && let Some(asked) = &prompt
-        && !ended::is_over(state, asked, message).await?
+        && !ended::is_over(state, asked).await?
     {
         return Ok(Some(
             "Yes, I'm here. The choices above are still open.".into(),
@@ -6368,12 +6373,14 @@ pub(super) async fn route_reply(
                 )
                 .await?;
                 // Words under questions the thread no longer waits on are an ordinary message.
-                // Only a choice one of them offered is still meant for it.
+                // Only a choice that an ended one offered is still meant for it: it carries the
+                // conversation on (`ended::reply`). A question the thread stopped following takes
+                // no words from here, because nobody would post what Chief says to the answer.
                 let (mut over, mut asking) = (Vec::new(), Vec::new());
                 for row in open_rows {
-                    if ended::is_over(state, &row, message).await? {
+                    if ended::is_ended(state, &row).await? {
                         over.push(row);
-                    } else {
+                    } else if !ended::is_over(state, &row).await? {
                         asking.push(row);
                     }
                 }
@@ -7158,6 +7165,11 @@ pub(crate) async fn click(
         if !sentence.is_empty() {
             worker::tell(install, &message, &sentence).await?;
         }
+        return Ok(true);
+    }
+    if ended::is_over(state, &prompt).await? {
+        let sentence = ended::refuse_click(state, install, &prompt, event_id).await?;
+        worker::tell(install, &message, sentence).await?;
         return Ok(true);
     }
     if prompt.kind == "overflow" && click.option == SHOW {

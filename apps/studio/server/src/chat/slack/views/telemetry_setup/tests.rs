@@ -525,6 +525,10 @@ fn the_first_batch_time_reads_in_each_readers_own_time_zone() {
         ),
         "{first}"
     );
+    assert!(
+        first.starts_with("*card-check* sent its first batch"),
+        "{first}"
+    );
     assert!(!first.contains("18:27:29.4"), "{first}");
     assert!(first.contains("<https://h.example/t|Settings → Telemetry>"));
     // A time Studio cannot read is shown as Signals sent it.

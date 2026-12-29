@@ -238,6 +238,7 @@ impl SandboxAccess {
         let settled = |s: &Sandbox| {
             s.id != id
                 || s.unschedulable
+                || s.trouble == Some(Trouble::Quota)
                 || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
         };
         let began = tokio::time::Instant::now();
@@ -267,6 +268,9 @@ impl SandboxAccess {
             sandbox.trouble != Some(Trouble::DiskLost),
             "the volume behind the sandbox's disk no longer exists"
         );
+        if sandbox.trouble == Some(Trouble::Quota) {
+            return Err(super::capacity::disk_wait());
+        }
         if sandbox.unschedulable {
             return Err(super::backoff::no_capacity(
                 "OpenShell readiness wait returned",
@@ -1715,6 +1719,9 @@ fn trouble(conditions: &[Condition]) -> Option<Trouble> {
         .iter()
         .filter(|condition| condition.r#type == "Ready" && condition.status == "False")
         .find_map(|condition| match condition.reason.as_str() {
+            "ReconcilerError" if condition.message.contains("exceeded quota: ") => {
+                Some(Trouble::Quota)
+            }
             "ImagePreparationTimedOut" | "ProvisioningTimedOut" => Some(Trouble::StartTimedOut),
             "BackendResourceMissing" | "ComputeResourceMissing" => Some(Trouble::Gone),
             _ => None,
@@ -1724,6 +1731,23 @@ fn trouble(conditions: &[Condition]) -> Option<Trouble> {
 #[cfg(test)]
 mod scheduling_tests {
     use super::{Condition, Trouble, asleep, coming_up, trouble, unschedulable};
+
+    #[test]
+    fn a_refused_disk_is_a_wait_on_the_existing_sandbox() {
+        let mut ready = condition("Ready", "False", "ReconcilerError");
+        for detail in [
+            "requested: persistentvolumeclaims=1, used: persistentvolumeclaims=9, limited: persistentvolumeclaims=9",
+            "requested: requests.storage=20Gi, used: requests.storage=180Gi, limited: requests.storage=180Gi",
+            "requested: persistentvolumeclaims=1,requests.storage=20Gi, used: persistentvolumeclaims=9,requests.storage=180Gi, limited: persistentvolumeclaims=9,requests.storage=180Gi",
+        ] {
+            ready.message = format!(
+                r#"Error seen: persistentvolumeclaims "workspace-tm-<name>" is forbidden: exceeded quota: sandbox-budget, {detail}"#
+            );
+            assert_eq!(trouble(std::slice::from_ref(&ready)), Some(Trouble::Quota));
+        }
+        ready.message = "403 Forbidden".into();
+        assert_eq!(trouble(&[ready]), None);
+    }
 
     fn condition(r#type: &str, status: &str, reason: &str) -> Condition {
         Condition {
@@ -2297,9 +2321,7 @@ impl Placement for SandboxAccess {
                 &operation,
             )
             .await?
-            .map_err(|status| {
-                crate::openshell::rpc::status_error("OpenShell access returned", &status)
-            })?;
+            .map_err(super::capacity::creation_error)?;
         // Access recomputes this header on replay; it is not the original receipt.
         let replayed = created
             .metadata()

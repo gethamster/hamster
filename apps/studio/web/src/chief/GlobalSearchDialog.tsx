@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { handleListboxKey } from "../components/listbox-keys";
+import { displayTitle } from "../display-title.mjs";
 import { knowledgeTypeLabel } from "../knowledge.mjs";
 import { markdownLinkLabels } from "../markdown.mjs";
 import { knowledgeUrl, navigate } from "../navigation.mjs";
@@ -29,7 +30,7 @@ import { intelligencePresentationKey, knowledgeSearchKey, releasesChangesKey } f
 const EMPTY_KNOWLEDGE: Knowledge[] = [];
 const EMPTY_CHANGES: ReleaseChange[] = [];
 
-type Knowledge = { id: string; title: string; type?: string; snippet?: string; standing?: string };
+type Knowledge = { id: string; title: string; path?: string; type?: string; snippet?: string; standing?: string };
 type Result =
   | { kind: "conversation"; id: string; title: string; waiting: number; score?: number; item: ChiefConversation }
   | { kind: "thread"; id: string; title: string; score?: number; item: ThreadSummary }
@@ -205,12 +206,13 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
     }
     const knowledgeResults: Result[] = [];
     for (const item of knowledge.items) {
-      const matchScore = trimmedQuery ? scoreSearchMatch(trimmedQuery, item.title, [item.snippet ?? "", knowledgeTypeLabel(item.type)]) : 1;
+      const title = displayTitle(item);
+      const matchScore = trimmedQuery ? scoreSearchMatch(trimmedQuery, title, [item.snippet ?? "", knowledgeTypeLabel(item.type)]) : 1;
       if (trimmedQuery && knowledge.isStale && matchScore === 0) continue;
       knowledgeResults.push({
         kind: "knowledge",
         id: item.id,
-        title: item.title,
+        title,
         score: trimmedQuery ? Math.max(1, matchScore) : 1,
         item,
       });

@@ -760,7 +760,7 @@ async fn postgres_a_failure_past_the_hourly_limit_is_counted_and_named() -> anyh
             .execute(&pool)
             .await?;
         assert!(summary().await?);
-        assert!(world.stub.shown("DOWNER").contains(prompts::CAUGHT_UP));
+        assert!(world.stub.shown("DOWNER").contains(&prompts::caught_up()));
         Ok(())
     })
     .await

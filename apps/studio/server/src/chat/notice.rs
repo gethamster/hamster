@@ -5,6 +5,7 @@ mod asked;
 pub(super) mod review;
 mod review_ask;
 
+use crate::chat::status::Status;
 use adam_channel_slack::card::{CardChild, CardElement, TextStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,57 +38,73 @@ fn is_notice(change: &str) -> bool {
     )
 }
 
-/// The card's stage name, tone-matched status dot, and fallback status line for a change.
+/// The card's stage name, status, and fallback status line for a change.
 /// Fixed words, never the event summary, which carries a raw link.
-/// Tone dots: ⚪ active/ended, 🔵 waiting/question/review, 🟠 held/blocked/failed, 🟢 done/merged.
-fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static str) {
+fn stage(change: &str, data: &Value) -> (&'static str, Option<Status>, &'static str) {
     match change {
-        "started" | "progress" => ("Working", "⚪", "work is in progress."),
-        "ready" => ("Waiting", "🔵", "it waits for a reply in this thread."),
+        "progress" if data["sandboxQueue"] == true => {
+            ("Queued", Some(Status::Queued), "waiting for a sandbox.")
+        }
+        "started" | "progress" => ("Working", Some(Status::InProgress), "work is in progress."),
+        "ready" => (
+            "Waiting",
+            Some(Status::Waiting),
+            "it waits for a reply in this thread.",
+        ),
         "question" => (
             "Question",
-            "🔵",
+            Some(Status::Waiting),
             "the delivery has a question for you. Reply in this thread to answer it.",
         ),
-        "answered" => ("Working", "⚪", "the question has an answer."),
+        "answered" => (
+            "Working",
+            Some(Status::InProgress),
+            "the question has an answer.",
+        ),
         "blocked" => (
             "Blocked",
-            "🟠",
+            Some(Status::Attention),
             "the delivery is blocked and needs a retry.",
         ),
-        "completed" => ("Done", "🟢", "the work is finished."),
-        "stopped" => ("Stopped", "⚪", "the delivery was stopped."),
+        "completed" => ("Done", Some(Status::Done), "the work is finished."),
+        "stopped" => ("Stopped", Some(Status::Ended), "the delivery was stopped."),
         "closed" => match data["closedAs"].as_str().map(CloseReason::parse) {
             Some(CloseReason::Finished) => (
                 CloseReason::Finished.label(),
-                "🟢",
+                Some(Status::Done),
                 "the thread is finished.",
             ),
             reason => (
                 reason.map_or("Closed", CloseReason::label),
-                "⚪",
+                Some(Status::Ended),
                 "the thread is closed.",
             ),
         },
-        "reopened" => ("Reopened", "🔵", "the thread was reopened."),
+        "reopened" => ("Reopened", None, "the thread was reopened."),
         "available" => (
             "Change ready",
-            "🔵",
+            Some(Status::Waiting),
             "a change is ready. Submit it for review.",
         ),
-        "submitted" => ("In review", "🔵", "a change is ready for review."),
-        "approved" => ("Approved", "🟢", "the change is approved."),
-        "rejected" => ("Rejected", "⚪", "the change was rejected."),
-        "merged" => ("Merged", "🟢", "the change is merged."),
-        "held" if data["sourceChange"]["heldReason"] == "conflict" => {
-            ("Held", "🟠", "the change conflicts with its base branch.")
-        }
+        "submitted" => (
+            "In review",
+            Some(Status::Waiting),
+            "a change is ready for review.",
+        ),
+        "approved" => ("Approved", Some(Status::Done), "the change is approved."),
+        "rejected" => ("Rejected", Some(Status::Ended), "the change was rejected."),
+        "merged" => ("Merged", Some(Status::Done), "the change is merged."),
+        "held" if data["sourceChange"]["heldReason"] == "conflict" => (
+            "Held",
+            Some(Status::Attention),
+            "the change conflicts with its base branch.",
+        ),
         "held" => (
             "Held",
-            "🟠",
+            Some(Status::Attention),
             "the change is held until its branch is up to date.",
         ),
-        _ => ("Failed", "🟠", "the delivery failed."),
+        _ => ("Failed", Some(Status::Attention), "the delivery failed."),
     }
 }
 
@@ -119,6 +136,9 @@ fn heading(data: &Value) -> &str {
 /// The plain text a notification and a client without cards show: what happened, no link.
 pub(crate) fn fallback(change: &str, data: &Value, muted: bool) -> String {
     let line = match stage(change, data).2 {
+        _ if change == "progress" && data["sandboxQueue"] == true => {
+            words(&data["progress"]).unwrap_or("waiting for a sandbox.")
+        }
         // A reply typed under a mute is dropped, so it isn't asked for.
         _ if muted && change == "question" => "the delivery has a question for you.",
         line => line,
@@ -187,7 +207,7 @@ impl CardState {
                     .filter_map(|q| q["id"].as_str()?.parse::<Uuid>().ok()),
             );
         }
-        if change != "progress" {
+        if change != "progress" || data["sandboxQueue"] == true {
             self.seen.retain(|seen| !seen.starts_with("progress:"));
         }
         self.seen.push(key.to_owned());
@@ -265,7 +285,12 @@ pub(crate) fn card_with_sync(
     is_dm: bool,
     sync_link: Option<&super::thread_list::SyncThreadLink>,
 ) -> CardElement {
-    let (stage_name, dot, line) = stage(change, data);
+    let (stage_name, status, line) = stage(change, data);
+    let label = format!("*{stage_name}*");
+    let stage_label = match status {
+        Some(status) => status.label(&label),
+        None => label,
+    };
     let status_line = match change {
         "started" | "progress" => {
             let progress = words(&data["progress"])
@@ -273,35 +298,37 @@ pub(crate) fn card_with_sync(
                 .filter(|cleaned| !cleaned.is_empty());
             match progress {
                 Some(cleaned) => {
-                    format!(
-                        "{dot} *{stage_name}* — {}",
-                        provider.escape(&cut(&cleaned, 180))
-                    )
+                    let limit = if data["sandboxQueue"] == true {
+                        320
+                    } else {
+                        180
+                    };
+                    format!("{stage_label} — {}", provider.escape(&cut(&cleaned, limit)))
                 }
                 None if change == "started" => {
-                    format!("{dot} *{stage_name}* — Starting delivery…")
+                    format!("{stage_label} — Starting delivery…")
                 }
-                None => format!("{dot} *{stage_name}*"),
+                None => stage_label,
             }
         }
-        "submitted" => format!("{dot} *{stage_name}*"),
+        "submitted" => stage_label,
         // Who stopped it, and why when they said: "Stopped by Max, taking over locally."
         "stopped" if words(&data["stoppedBy"]).is_some() => {
             let reason = words(&data["stoppedReason"])
                 .map(|reason| format!(", {}", provider.escape(&cut(&lowered(reason), 120))))
                 .unwrap_or_default();
             format!(
-                "{dot} *{stage_name}* — Stopped by {}{reason}.",
+                "{stage_label} — Stopped by {}{reason}.",
                 provider.mention(words(&data["stoppedBy"]).unwrap_or_default())
             )
         }
-        "question" => format!("{dot} *{stage_name}* — {}", asked::waiting_line()),
+        "question" => format!("{stage_label} — {}", asked::waiting_line()),
         // It waits on the person who started it, who answers by replying here.
         "ready" if starter.is_some() && !is_dm => format!(
-            "{dot} *{stage_name}* — Waiting for a reply from {} in this thread.",
+            "{stage_label} — Waiting for a reply from {} in this thread.",
             provider.mention(starter.unwrap_or_default())
         ),
-        _ => format!("{dot} *{stage_name}* — {}", capitalized(line)),
+        _ => format!("{stage_label} — {}", capitalized(line)),
     };
     let mut children = vec![CardChild::Text {
         content: format!(
@@ -480,6 +507,16 @@ pub(super) async fn settle(state: &AppState, delivery: Uuid) -> AppResult<()> {
     show_in_origins(state, delivery, &change, &key, &data, Some(&from)).await
 }
 
+// Ordinary progress edits share a key for a whole stage. A changed queue
+// explanation must reach the same card, even just after a generic wait.
+fn notice_key(change: &str, data: &Value) -> String {
+    if change == "progress" && data["sandboxQueue"] == true {
+        let message = data["progress"].as_str().unwrap_or_default();
+        return format!("progress:queue:{}", super::link::digest(message));
+    }
+    super::worker::bridge_key(change, data)
+}
+
 /// Show a thread update once per origin, even when several subscriptions report it.
 pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -508,7 +545,7 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
         data["sourceChange"] = Value::Null;
         change = linked;
     }
-    let key = super::worker::bridge_key(&change, &data);
+    let key = notice_key(&change, &data);
     show_in_origins(state, delivery, &change, &key, &data, None).await
 }
 
@@ -717,7 +754,10 @@ async fn claim(
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
     let last: Option<String> = row.get("last_notice");
-    if card.seen(key) || last.as_deref() == Some(key) || card.throttled(change, now) {
+    if card.seen(key)
+        || last.as_deref() == Some(key)
+        || (data["sandboxQueue"] != true && card.throttled(change, now))
+    {
         return Ok(None);
     }
     let mut next = card.clone();

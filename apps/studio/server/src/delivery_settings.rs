@@ -156,8 +156,9 @@ fn order(sizes: Vec<String>) -> Vec<String> {
 }
 
 /// Records the sizes the lifecycle owner says its host may place, from its poll for work.
-/// Unknown names are dropped; an unchanged offer writes nothing.
-pub async fn record_offer(pool: &PgPool, sizes: &Value) -> AppResult<()> {
+/// The same poll carries the owner's optional capacity report. Refresh a live
+/// report once a minute so that it expires when the owner stops reporting.
+pub async fn record_offer(pool: &PgPool, sizes: &Value, capacity: Option<&Value>) -> AppResult<()> {
     let Some(sizes) = sizes.as_array() else {
         return Ok(());
     };
@@ -168,8 +169,12 @@ pub async fn record_offer(pool: &PgPool, sizes: &Value) -> AppResult<()> {
             .map(str::to_owned)
             .collect(),
     );
-    sqlx::query("INSERT INTO delivery_sandbox_offer(id,sizes) VALUES(true,$1) ON CONFLICT (id) DO UPDATE SET sizes=EXCLUDED.sizes,reported_at=now() WHERE delivery_sandbox_offer.sizes IS DISTINCT FROM EXCLUDED.sizes")
+    sqlx::query("INSERT INTO delivery_sandbox_offer AS o(id,sizes,sandbox_capacity) VALUES(true,$1,$2)
+        ON CONFLICT (id) DO UPDATE SET sizes=EXCLUDED.sizes,sandbox_capacity=EXCLUDED.sandbox_capacity,reported_at=now()
+        WHERE o.sizes IS DISTINCT FROM EXCLUDED.sizes OR o.sandbox_capacity IS DISTINCT FROM EXCLUDED.sandbox_capacity
+        OR (EXCLUDED.sandbox_capacity IS NOT NULL AND o.reported_at < now()-interval '60 seconds')")
         .bind(&sizes)
+        .bind(capacity)
         .execute(pool)
         .await?;
     Ok(())

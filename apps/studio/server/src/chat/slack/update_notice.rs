@@ -105,13 +105,14 @@ pub(crate) fn settled_dm_payload(
     admin_name: Option<&str>,
 ) -> (String, Vec<Value>) {
     let by = admin_name.and_then(admin_label);
+    let check = crate::chat::status::Status::Done.icon();
     let (head, fallback) = match &by {
         Some(name) => (
-            format!("*✓ Updated to v{applied_version} by {name}*"),
+            format!("*{check} Updated to v{applied_version} by {name}*"),
             format!("Hamster Slack app updated to v{applied_version} by {name}. No action needed."),
         ),
         None => (
-            format!("*✓ Updated to v{applied_version}*"),
+            format!("*{check} Updated to v{applied_version}*"),
             format!("Hamster Slack app updated to v{applied_version}. No action needed."),
         ),
     };

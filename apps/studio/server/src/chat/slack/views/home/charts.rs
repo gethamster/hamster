@@ -5,6 +5,7 @@
 //! Slack shows an image block at most about 560 points wide, so the pulse is laid out at that
 //! width (drawn at twice the size for sharp screens) and no label is smaller than 12 points.
 use super::canvas::{Canvas, Rgba, Weight, alpha, rgb};
+use crate::chat::status::{PulseGlyph, Status};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -62,13 +63,13 @@ pub(super) fn pulse(p: &Pulse) -> Vec<u8> {
             p.needs,
             "need you",
             p.oldest.as_ref().map(|o| format!("oldest {o}")),
-            AMBER,
+            (Status::Waiting, AMBER),
         ),
         (
             p.building,
             "building now",
             p.freshest.as_ref().map(|f| format!("latest {f}")),
-            BLUE,
+            (Status::InProgress, BLUE),
         ),
         (
             p.merged_today,
@@ -77,16 +78,36 @@ pub(super) fn pulse(p: &Pulse) -> Vec<u8> {
                 "{} this week",
                 p.week.iter().map(|d| d.1).sum::<usize>()
             )),
-            GREEN,
+            (Status::Done, GREEN),
         ),
     ];
     let column = 104.0;
-    for (i, (count, label, detail, color)) in stats.into_iter().enumerate() {
+    for (i, (count, label, detail, (status, color))) in stats.into_iter().enumerate() {
         let x = PAD + i as f32 * column;
         let tone = if count == 0 { MUTED } else { color };
-        c.circle(x + 4.0, 59.0, 4.0, tone);
+        // The embedded Latin font lacks the status glyphs. Draw the three marks the pulse uses.
+        if count > 0
+            && let Some(glyph) = status.marks().1
+        {
+            match glyph {
+                PulseGlyph::Bubble => {
+                    c.rect(x, 54.0, 12.0, 9.0, 4.5, tone);
+                    c.circle(x + 3.0, 63.0, 1.5, tone);
+                    for offset in [3.0, 6.0, 9.0] {
+                        c.circle(x + offset, 58.5, 0.8, SURFACE_FROM);
+                    }
+                }
+                PulseGlyph::Dot => c.circle(x + 6.0, 59.0, 4.0, tone),
+                PulseGlyph::Check => {
+                    for i in 0..=10 {
+                        let dx = i as f32;
+                        c.circle(x + dx, 63.0 - (dx - 3.0).abs(), 1.2, tone);
+                    }
+                }
+            }
+        }
         c.text(
-            (x + 14.0, 70.0),
+            (x + 17.0, 70.0),
             &count.to_string(),
             30.0,
             Weight::Bold,

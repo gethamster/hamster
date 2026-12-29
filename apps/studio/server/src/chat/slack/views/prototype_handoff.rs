@@ -11,6 +11,7 @@
 //! 4. Ready Chief HTML prototype (`Kind::Html`, `State::Ready`, `is_chief_prototype`),
 //! 5. Reader or uploader access (`item.uploader == actor || media::can_read(...)`).
 use super::*;
+use crate::chat::status::Status;
 use crate::{
     chat::{audience, thread_list},
     knowledge_files::build,
@@ -422,6 +423,10 @@ fn receipt_blocks(
 ) -> Vec<Value> {
     let escaped_title = super::super::escaped(title);
     let url = thread_url(origin, thread_id);
+    let status = match destination {
+        Destination::Local => Status::Done,
+        Destination::Cloud => Status::InProgress,
+    };
     let (done, verb) = match (destination, reused_existing) {
         (Destination::Local, true) => ("sent to your local agent", "Queued on existing thread"),
         (Destination::Local, false) => (
@@ -441,7 +446,8 @@ fn receipt_blocks(
         .map(|url| format!(" · <{url}|Follow in Slack>"))
         .unwrap_or_default();
     vec![mrkdwn_section(&format!(
-        "*{escaped_title}* {done}.\n{verb}: <{url}|Open thread in Hamster>{follow}"
+        "*{escaped_title}* {} {done}.\n{verb}: <{url}|Open thread in Hamster>{follow}",
+        status.icon()
     ))]
 }
 

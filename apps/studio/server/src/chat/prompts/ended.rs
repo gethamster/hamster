@@ -2,7 +2,8 @@
 //! on, or the person dismissed it; see `questions`). Its card may still show buttons in Slack. A
 //! click or typed choice on it is never refused: in the thread that asked, the answer carries the
 //! conversation on as a follow-up, and the card says so plainly. Any other words there are an
-//! ordinary message, not an answer.
+//! ordinary message, not an answer. A question that only its Slack thread stopped following
+//! ([`is_over`]) takes no answer from Slack: typed words are a message, and a click says so.
 
 use super::{Prompt, chosen, prompt_options, settle, show_prompt_outcome, touch_summary, worker};
 use crate::{
@@ -38,11 +39,7 @@ pub(super) async fn is_ended(state: &AppState, prompt: &Prompt) -> AppResult<boo
 
 /// Whether `prompt`'s Slack thread no longer waits for its answer: the question ended, or the
 /// thread stopped following the ask that asked it (its limit passed, or a new ask took over).
-pub(super) async fn is_over(
-    state: &AppState,
-    prompt: &Prompt,
-    message: &Message,
-) -> AppResult<bool> {
+pub(super) async fn is_over(state: &AppState, prompt: &Prompt) -> AppResult<bool> {
     if prompt.kind != "discovery_input" || prompt.state != "open" {
         return Ok(false);
     }
@@ -52,14 +49,13 @@ pub(super) async fn is_over(
     if prompt.detail["inThread"] != true {
         return Ok(false);
     }
+    // An in-thread question keeps the thread it was asked in as its `message_ts`.
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 \
-           AND (invocation_id<>$4 OR state='failed'))",
+        "SELECT EXISTS(SELECT 1 FROM chat_prompts p JOIN chat_asks a ON a.install_id=p.install_id \
+           AND a.conversation_id=p.conversation_id AND a.thread_id=p.message_ts \
+         WHERE p.id=$1 AND (a.invocation_id<>p.target_id OR a.state='failed'))",
     )
-    .bind(prompt.install)
-    .bind(&message.conversation)
-    .bind(&message.thread)
-    .bind(prompt.target)
+    .bind(prompt.id)
     .fetch_one(&state.pool)
     .await?)
 }
@@ -90,6 +86,20 @@ pub(super) async fn pass_by(
     .execute(&state.pool)
     .await?;
     close_card(state, install, prompt, event_id).await
+}
+
+/// Refuses a click on the card of a question its thread stopped following: the thread would not
+/// show what Chief says to the answer. The card closes as an ended one does, nothing goes to the
+/// agent, and the person is told the returned sentence.
+pub(super) async fn refuse_click(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    event_id: &str,
+) -> AppResult<&'static str> {
+    close_card(state, install, prompt, event_id).await?;
+    let (_, sentence) = notes(false, carries_on(prompt));
+    Ok(sentence)
 }
 
 /// Closes `prompt`'s card with the plain ending.

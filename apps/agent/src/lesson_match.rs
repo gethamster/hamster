@@ -292,9 +292,6 @@ pub(crate) fn match_shell_result(
     index_path: &Path,
     state_path: &Path,
 ) -> Option<String> {
-    if !index_path.is_file() && !state_path.is_file() {
-        return None;
-    }
     let payload = json!({
         "tool_input": {"command": command},
         "exit_code": exit_code,
@@ -357,6 +354,53 @@ fn handle_hook(
     index_path: &Path,
     state_path: &Path,
 ) -> Option<Value> {
+    let input = &payload["tool_input"];
+    if (input["command"].is_string() || input["cmd"].is_string())
+        && let Some(root) = state_path.parent()
+        && let Some(hint) = memory_hint(
+            phase,
+            payload,
+            root,
+            crate::coding::memory::kills(),
+            crate::coding::memory::limit,
+        )
+    {
+        return Some(hint);
+    }
+    lesson(phase, payload, index_path, state_path)
+}
+
+fn memory_hint(
+    phase: &str,
+    payload: &Value,
+    root: &Path,
+    current: Option<u64>,
+    limit: impl FnOnce() -> Option<u64>,
+) -> Option<Value> {
+    crate::coding::memory::take(root, current)?;
+    let event = match (phase, payload["hook_event_name"].as_str()) {
+        ("pre", _) => "PreToolUse",
+        (_, Some("PostToolUseFailure")) => "PostToolUseFailure",
+        _ => "PostToolUse",
+    };
+    let response = &payload["tool_response"];
+    let output = [
+        response,
+        &response["stderr"],
+        &response["stdout"],
+        &payload["error"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .collect::<Vec<_>>()
+    .join("\n");
+    Some(json!({"hookSpecificOutput": {
+        "hookEventName": event,
+        "additionalContext": crate::coding::memory::notice(limit(), &output),
+    }}))
+}
+
+fn lesson(phase: &str, payload: &Value, index_path: &Path, state_path: &Path) -> Option<Value> {
     let input = payload.get("tool_input").unwrap_or(&Value::Null);
     if phase == "pre" {
         let raw_path = input
@@ -616,6 +660,32 @@ mod tests {
         });
         std::fs::write(&path, serde_json::to_string(&content).unwrap()).unwrap();
         path
+    }
+
+    #[test]
+    fn memory_stop_reaches_a_successful_pipeline_and_a_background_wake_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(crate::coding::memory::MARK), "6").unwrap();
+        let payload = json!({
+            "tool_input":{"command":"cargo test | tail"},
+            "tool_response":{"exit_code":0, "stderr":"rustc --test (signal: 9, SIGKILL: kill)"}
+        });
+        let hint = |phase, count| memory_hint(phase, &payload, root, count, || Some(16 << 30));
+        for count in [Some(6), None, Some(0)] {
+            assert!(hint("post", count).is_none());
+        }
+        let notice = hint("post", Some(7)).unwrap();
+        let text = notice["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        for expected in ["ran out of memory", "16 GiB", "rustc", "CARGO_BUILD_JOBS=1"] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(hint("post", Some(7)).is_none());
+        let pre = hint("pre", Some(8)).unwrap();
+        assert_eq!(pre["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert!(hint("post", Some(8)).is_none());
     }
 
     #[test]
