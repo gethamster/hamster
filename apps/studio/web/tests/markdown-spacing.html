@@ -27,6 +27,9 @@ const chiefMarkdown = [
 
 const cells = text => `| ${Array.from({ length: 12 }, (_, i) => `${text}-${i + 1}`).join(' | ')} |`;
 const wideTable = [cells('environment'), cells('---').replace(/-\d+/g, ''), cells('staging-eu-west')].join('\n');
+const smallTable = '| Region | Accounts |\n| --- | --- |\n| EU | 12 |';
+// Fits a desktop column and not a phone's, and has no header text.
+const midTable = '| | | | | |\n| --- | --- | --- | --- | --- |\n| environment | configuration | notifications | organization | administrator |';
 
 createRoot(document.getElementById('root')).render(
   h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '24px 16px' } },
@@ -35,6 +38,9 @@ createRoot(document.getElementById('root')).render(
       h(MarkdownView, { content: chiefMarkdown, compact: true, frontmatter: false }),
     ),
     h(MarkdownView, { content: wideTable, frontmatter: false }),
+    h(MarkdownView, { content: smallTable, frontmatter: false }),
+    h(MarkdownView, { content: midTable, frontmatter: false }),
+    h('button', null, 'After the tables'),
   ),
 );
 </script></body></html>

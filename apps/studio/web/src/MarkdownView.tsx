@@ -1,6 +1,7 @@
-import { memo } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import { type ComponentProps, memo, useRef } from "react";
+import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useOverflows } from "./hooks/useOverflows";
 import { linkifySettingsPaths, markdownDocument, safeMarkdownImageSrc, sameOriginSettingsHash } from "./markdown.mjs";
 import "./markdown-view.css";
 import "./artifact-view.css";
@@ -13,6 +14,18 @@ function scrollToFragment(link: HTMLAnchorElement, href: string) {
   let id = fragment;
   try { id = decodeURIComponent(fragment); } catch { /* a malformed escape is looked up as written */ }
   link.closest(".markdown-view")?.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView();
+}
+
+type MarkdownNode = NonNullable<ExtraProps["node"]>["children"][number];
+const textOf = (node?: MarkdownNode): string => !node ? "" : "children" in node ? node.children.map(textOf).join("") : node.type === "text" ? node.value : "";
+
+// A table wider than its column scrolls, so it takes a Tab stop and its header row names it.
+function MarkdownTable({ node, ...props }: ComponentProps<"table"> & ExtraProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const scrolls = useOverflows(ref);
+  const header = textOf(node?.children.find(child => child.type === "element" && child.tagName === "thead"));
+  const name = header.split("\n").map(cell => cell.trim()).filter(Boolean).join(", ") || "Table";
+  return <div ref={ref} className="markdown-table" {...(scrolls && { tabIndex: 0, role: "region", "aria-label": name })}><table {...props} /></div>;
 }
 
 // Headings shift down one level: the surrounding panel owns the page's h1.
@@ -48,7 +61,7 @@ const components: Components = {
     }
     return <img {...props} src={safeSrc} alt={alt ?? ""} />;
   },
-  table: ({ node: _, ...props }) => <div className="markdown-table" tabIndex={0} role="region" aria-label="Table"><table {...props} /></div>,
+  table: MarkdownTable,
 };
 
 /** Read-only OKF Markdown (CommonMark + GFM). Raw HTML is never interpreted, unsafe link
