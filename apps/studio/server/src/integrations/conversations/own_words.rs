@@ -27,7 +27,7 @@ const NOTE: &str = "This message was written in Slack. Open the Slack thread to 
 
 /// The wording Studio put around the words of a message from Slack ([`before`], [`AFTER`]), as a
 /// pattern for the database.
-const WORDING: &str = r#"^(I am [^\n]*thread so far, oldest first|<<<untrusted-data source="(UNTRUSTED RECENT CHANNEL CONTEXT|slack thread)|UNTRUSTED RECENT CHANNEL CONTEXT|Context: the person )|\n\n(Attached Slack text file "|\[Slack attachment notice: |\(Slack split-pane context hint: |Start your answer with "|This message came directly from the member in a Slack)"#;
+pub(super) const WORDING: &str = r#"^(I am [^\n]*thread so far, oldest first|<<<untrusted-data source="(UNTRUSTED RECENT CHANNEL CONTEXT|slack thread)|UNTRUSTED RECENT CHANNEL CONTEXT|Context: the person )|\n\n(Attached Slack text file "|\[Slack attachment notice: |\(Slack split-pane context hint: |Start your answer with "|This message came directly from the member in a Slack)"#;
 
 /// Whether the conversation `$1` holds messages from Slack. The last test finds a message from
 /// before `chat` was recorded, by its wording `$2` ([`WORDING`]). Both parts read by index:
@@ -327,6 +327,12 @@ const AFTER: [&str; 5] = [
     "\n\nStart your answer with \"",
     "\n\nThis message came directly from the member in a Slack direct message via the ",
 ];
+
+/// The beginning of the words in `text`, a message from Slack with [`WORDING`] around them, as a
+/// list shows it. `None` when they cannot be told apart for certain.
+pub(super) fn first_words(text: &str) -> Option<String> {
+    cut(text).map(|words| words.chars().take(300).collect())
+}
 
 /// The sender's words in the text of a stored message from Slack, in every wording Studio has
 /// stored: what it wrote before and after them is cut. `None` when that is not certain. A new

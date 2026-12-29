@@ -545,21 +545,29 @@ pub(crate) async fn list(
     let sql = format!(
         "WITH base AS (
            SELECT c.id,c.created_at,c.title,c.started_by,c.started_client,c.creation_operation,
-             (SELECT left(b.request->>'text',300) FROM backend_operations b WHERE b.resource_id=c.id AND b.org_id=c.org_id AND b.action='agent_message' AND b.actor_id=c.creator_id ORDER BY b.updated_at,b.operation_id LIMIT 1) AS first_ask,
+             CASE WHEN ask.slack AND ask.words IS NOT NULL THEN ask.words WHEN NOT (ask.slack AND ask.text ~ $8) THEN ask.text END AS first_ask,
+             ask.slack AND ask.words IS NULL AND ask.text ~ $8 AS wrapped,
+             sent.request,
              coalesce((SELECT jsonb_agg(jsonb_build_object('kind',o.kind,'id',o.target_id,'title',o.title) ORDER BY o.created_at,o.target_id) FROM agent_conversation_outputs o WHERE o.conversation_id=c.id),'[]'::jsonb) AS produced,
              (SELECT count(DISTINCT i.input_request_id) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$2 AND i.state='pending' AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND {open}) AS waiting,
              (SELECT count(DISTINCT i.input_request_id) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$2 AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND {ended} AND NOT {dismissed}) AS ended_questions,
              (SELECT s.state FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS session,
              (SELECT jsonb_build_object('requestId',i.input_request_id,'prompt',i.native_request->'prompt','options',i.native_request->'options','allowFreeform',i.native_request->'allowFreeform','context',i.native_request->'action'->'input'->'context','links',i.native_request->'action'->'input'->'links') FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$2 AND i.state='pending' AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND {open} ORDER BY i.created_at LIMIT 1) AS question
            FROM agent_conversations c
+           LEFT JOIN LATERAL (SELECT b.request FROM backend_operations b WHERE b.resource_id=c.id AND b.org_id=c.org_id AND b.action='agent_message' AND b.actor_id=c.creator_id ORDER BY b.updated_at,b.operation_id LIMIT 1) sent ON true
+           LEFT JOIN LATERAL (SELECT left(sent.request->>'text',300) AS text,left(sent.request->'chat'->>'words',300) AS words,
+             CASE WHEN jsonb_typeof(sent.request->'chat')='object' THEN sent.request->'chat'->>'place' IS DISTINCT FROM 'hamster' ELSE sent.request->>'sourceKind' IS NOT DISTINCT FROM 'external_agent' END AS slack) ask ON true
            WHERE c.org_id=$1 AND c.creator_id=$2 AND c.project_id=$3 AND c.thread_id IS NULL AND NOT c.isolated
              AND ($4::text IS NULL OR c.started_by=$4)
              AND authz_permission_valid(c.org_id,$2,c.id,'read',false,ARRAY[]::uuid[])
          )
-         SELECT * FROM base
-         WHERE NOT EXISTS(SELECT 1 FROM unnest($5::text[]) w WHERE NOT (coalesce(title,'')||' '||coalesce(first_ask,'')||' '||produced::text) ILIKE '%'||w||'%')
-           AND (NOT $6 OR waiting>0)
-         ORDER BY created_at DESC,id LIMIT $7"
+         SELECT id,created_at,title,started_by,started_client,creation_operation,first_ask,produced,waiting,ended_questions,session,question,
+           CASE WHEN wrapped THEN request->>'text' END AS wrapped_ask
+         FROM (SELECT * FROM base
+           WHERE NOT EXISTS(SELECT 1 FROM unnest($5::text[]) w WHERE NOT (coalesce(title,'')||' '||coalesce(first_ask,'')||' '||produced::text) ILIKE '%'||w||'%')
+             AND (NOT $6 OR waiting>0)
+           ORDER BY created_at DESC,id LIMIT $7) page
+         ORDER BY created_at DESC,id"
     );
     let rows = sqlx::query(&sql)
         .bind(org)
@@ -569,6 +577,7 @@ pub(crate) async fn list(
         .bind(&filter.words)
         .bind(filter.waiting)
         .bind(filter.limit.clamp(1, 100))
+        .bind(super::own_words::WORDING)
         .fetch_all(pool)
         .await?;
     Ok(rows
@@ -578,11 +587,18 @@ pub(crate) async fn list(
             let waiting: i64 = row.get("waiting");
             let ended: i64 = row.get("ended_questions");
             let session: Option<String> = row.get("session");
+            // Cut only here, for the conversations listed: a search finds such an older one by
+            // its title and what it produced.
+            let first_ask = row.get::<Option<String>, _>("first_ask").or_else(|| {
+                row.get::<Option<String>, _>("wrapped_ask")
+                    .and_then(|text| super::own_words::first_words(&text))
+            });
             let title = row
                 .get::<Option<String>, _>("title")
                 .or_else(|| {
-                    row.get::<Option<String>, _>("first_ask")
-                        .map(|t| first_sentence(&t))
+                    first_ask
+                        .as_deref()
+                        .map(first_sentence)
                         .filter(|t| !t.is_empty())
                 })
                 .unwrap_or_else(|| UNTITLED.to_owned());
@@ -615,7 +631,7 @@ pub(crate) async fn list(
                 "startedBy": row.get::<String, _>("started_by"),
                 "client": row.get::<Option<String>, _>("started_client"),
                 "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
-                "firstAsk": row.get::<Option<String>, _>("first_ask"),
+                "firstAsk": first_ask,
                 "produced": produced,
                 "waiting": waiting,
                 "endedQuestions": ended,

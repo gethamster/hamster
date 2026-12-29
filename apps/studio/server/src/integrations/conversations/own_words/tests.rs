@@ -532,6 +532,47 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     ];
     place.shows(&words).await?;
 
+    // The list begins with the words too: saved ones, and those cut from an older message.
+    sqlx::query("UPDATE agent_conversations SET title=NULL WHERE id=$1")
+        .bind(chief)
+        .execute(&pool)
+        .await?;
+    let listed = async |search: &str| {
+        summary::list(
+            &pool,
+            org,
+            project,
+            asker.user_id,
+            &summary::Filter {
+                words: summary::Filter::words(Some(search)),
+                limit: 25,
+                ..Default::default()
+            },
+            "http://localhost",
+        )
+        .await
+    };
+    for saved in [true, false] {
+        if !saved {
+            sqlx::query("UPDATE backend_operations SET request=request #- '{chat,words}' WHERE resource_id=$1 AND operation_id='now'")
+                .bind(chief)
+                .execute(&pool)
+                .await?;
+        }
+        let all = listed("").await?;
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0]["firstAsk"], "Edwin: What happened here?");
+        let title = all[0]["title"].as_str().unwrap();
+        assert!(title.starts_with("Edwin: What happened here"), "{title}");
+        assert!(!all[0].to_string().contains(EARLIER), "{all:?}");
+        assert!(listed("lunch").await?.is_empty(), "found by other words");
+    }
+    sqlx::query("UPDATE backend_operations SET request=jsonb_set(request,'{chat,words}','\"Edwin: What happened here?\"') WHERE resource_id=$1 AND operation_id='now'")
+        .bind(chief)
+        .execute(&pool)
+        .await?;
+    assert_eq!(listed("happened").await?.len(), 1);
+
     // The session ends. The next one goes on from the whole text, and nothing more is shown.
     place.harness.expire_sessions();
     place
