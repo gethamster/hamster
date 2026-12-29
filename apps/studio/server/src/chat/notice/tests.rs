@@ -150,6 +150,33 @@ fn dm_card_omits_started_by_while_shared_channel_keeps_it_in_muted_footer() {
 }
 
 #[test]
+fn sandbox_queue_updates_the_same_card_as_the_paused_count_arrives() {
+    let mut state = CardState::default();
+    let mut data = json!({"sandboxQueue":true,"progress":"No sandbox space is free."});
+    let first = notice_key("progress", &data);
+    state.record("progress", &first, &data, 1);
+    assert!(state.seen(&notice_key("progress", &data)));
+    let message = "All 9 sandbox places are taken. 8 are paused. Save any files you need elsewhere. Close a paused thread you no longer need to free a place. You stay in line.";
+    data["progress"] = json!(message);
+    let next = notice_key("progress", &data);
+    assert!(!state.seen(&next));
+    state.record("progress", &next, &data, 2);
+    assert!(!state.seen(&first));
+    let text = serde_json::to_string(&card(
+        Provider::Slack,
+        "progress",
+        &data,
+        &state,
+        None,
+        true,
+    ))
+    .unwrap();
+    assert!(text.contains("*Queued*"));
+    assert!(text.contains(message));
+    assert!(fallback("progress", &data, false).contains(message));
+}
+
+#[test]
 fn live_progress_collapses_whitespace_escapes_and_strips_raw_urls() {
     let state = CardState::default();
     let data = json!({

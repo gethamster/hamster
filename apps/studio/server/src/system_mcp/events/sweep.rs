@@ -1017,8 +1017,16 @@ pub(super) async fn observe<K: Observed>(
             now,
         ),
         THREAD_UPDATED => {
-            let mut changed =
-                store::changed_threads(&pool, &scopes.home, &projects, only, since).await?;
+            let mut changed = store::changed_threads(
+                &pool,
+                &scopes.home,
+                &projects,
+                only,
+                since,
+                subscription.origin == super::chat::ORIGIN
+                    || subscription.origin == super::thread_list_feed::ORIGIN,
+            )
+            .await?;
             // A rename or local-session join is not team work. Only the list mirror hears it;
             // other subscribers keep the delivery events they already had.
             if subscription.origin == super::thread_list_feed::ORIGIN {
@@ -1204,6 +1212,15 @@ pub(super) async fn observe<K: Observed>(
         // A thread's payload carries the preview links its read tool gives.
         if offer.name == THREAD_UPDATED {
             links::annotate(offer.operation, &mut status, &origin, grant.project_id);
+            // Only chat mirrors turn the wait into a progress edit. Keep the
+            // delivery agent's own progress and other subscribers unchanged.
+            if (subscription.origin == super::chat::ORIGIN
+                || subscription.origin == super::thread_list_feed::ORIGIN)
+                && status["attention"]["waitingFor"]["sandboxQueue"] == true
+            {
+                status["progress"] = status["attention"]["waitingFor"]["message"].clone();
+                status["sandboxQueue"] = json!(true);
+            }
         }
         let mut observed = K::of(&status);
         // A thread whose change couldn't be read this time, or whose live branch still waits

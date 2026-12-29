@@ -4856,7 +4856,23 @@ async fn receipt(
         receipt["attachedMediaIds"] = json!(attached_media_ids);
     }
     let lead = if receipt["startDelivery"] == true {
-        DELIVERY_NOTE.to_owned()
+        if capacity::budgeted()
+            && let Ok(mut conn) = state.pool.acquire().await
+            && let Ok(queue) = capacity::queued(&mut conn).await
+            && queue.threads.contains(&thread)
+        {
+            let count = queue.threads.len();
+            let waiting = if count == 1 {
+                "1 thread is".into()
+            } else {
+                format!("{count} threads are")
+            };
+            format!(
+                "Delivery is queued. {waiting} waiting for a sandbox in this workspace, including this one. It may take a long time to start. Tell the person and give them the thread link."
+            )
+        } else {
+            DELIVERY_NOTE.to_owned()
+        }
     } else if receipt["delivery"]["reason"] == delivery_gate::Hold::AskRisk.as_str() {
         ASK_RISK_NOTE.to_owned()
     } else if receipt["delivery"]["reason"] == delivery_gate::Hold::AwaitingApproval.as_str()

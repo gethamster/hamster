@@ -42,6 +42,7 @@ fn is_notice(change: &str) -> bool {
 /// Tone dots: ⚪ active/ended, 🔵 waiting/question/review, 🟠 held/blocked/failed, 🟢 done/merged.
 fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static str) {
     match change {
+        "progress" if data["sandboxQueue"] == true => ("Queued", "⚪", "waiting for a sandbox."),
         "started" | "progress" => ("Working", "⚪", "work is in progress."),
         "ready" => ("Waiting", "🔵", "it waits for a reply in this thread."),
         "question" => (
@@ -119,6 +120,9 @@ fn heading(data: &Value) -> &str {
 /// The plain text a notification and a client without cards show: what happened, no link.
 pub(crate) fn fallback(change: &str, data: &Value, muted: bool) -> String {
     let line = match stage(change, data).2 {
+        _ if change == "progress" && data["sandboxQueue"] == true => {
+            words(&data["progress"]).unwrap_or("waiting for a sandbox.")
+        }
         // A reply typed under a mute is dropped, so it isn't asked for.
         _ if muted && change == "question" => "the delivery has a question for you.",
         line => line,
@@ -187,7 +191,7 @@ impl CardState {
                     .filter_map(|q| q["id"].as_str()?.parse::<Uuid>().ok()),
             );
         }
-        if change != "progress" {
+        if change != "progress" || data["sandboxQueue"] == true {
             self.seen.retain(|seen| !seen.starts_with("progress:"));
         }
         self.seen.push(key.to_owned());
@@ -275,7 +279,14 @@ pub(crate) fn card_with_sync(
                 Some(cleaned) => {
                     format!(
                         "{dot} *{stage_name}* — {}",
-                        provider.escape(&cut(&cleaned, 180))
+                        provider.escape(&cut(
+                            &cleaned,
+                            if data["sandboxQueue"] == true {
+                                320
+                            } else {
+                                180
+                            }
+                        ))
                     )
                 }
                 None if change == "started" => {
@@ -480,6 +491,16 @@ pub(super) async fn settle(state: &AppState, delivery: Uuid) -> AppResult<()> {
     show_in_origins(state, delivery, &change, &key, &data, Some(&from)).await
 }
 
+// Ordinary progress edits share a key for a whole stage. A changed queue
+// explanation must reach the same card, even just after a generic wait.
+fn notice_key(change: &str, data: &Value) -> String {
+    if change == "progress" && data["sandboxQueue"] == true {
+        let message = data["progress"].as_str().unwrap_or_default();
+        return format!("progress:queue:{}", super::link::digest(message));
+    }
+    super::worker::bridge_key(change, data)
+}
+
 /// Show a thread update once per origin, even when several subscriptions report it.
 pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -508,7 +529,7 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
         data["sourceChange"] = Value::Null;
         change = linked;
     }
-    let key = super::worker::bridge_key(&change, &data);
+    let key = notice_key(&change, &data);
     show_in_origins(state, delivery, &change, &key, &data, None).await
 }
 
@@ -717,7 +738,10 @@ async fn claim(
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
     let last: Option<String> = row.get("last_notice");
-    if card.seen(key) || last.as_deref() == Some(key) || card.throttled(change, now) {
+    if card.seen(key)
+        || last.as_deref() == Some(key)
+        || (data["sandboxQueue"] != true && card.throttled(change, now))
+    {
         return Ok(None);
     }
     let mut next = card.clone();
