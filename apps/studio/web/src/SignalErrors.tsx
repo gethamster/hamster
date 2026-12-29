@@ -21,6 +21,9 @@ export type SignalError = {
   trace_id?: string;
 };
 
+/** The message may be empty; every error has a code. */
+const errorTitle = (item: SignalError) => item.message || item.error_code;
+
 export function SignalErrors({ items, selected, onOpen }: {
   items: SignalError[];
   selected: string;
@@ -29,7 +32,7 @@ export function SignalErrors({ items, selected, onOpen }: {
   return <Table surface="plain" className="signal-table" aria-label="Errors">
     <TableHeader><TableRow><TableHead>Error</TableHead><TableHead>Count</TableHead><TableHead>Last seen</TableHead></TableRow></TableHeader>
     <TableBody>{items.map(item => <TableRow key={item.event_id} data-state={item.event_id === selected ? 'selected' : undefined} onClick={() => onOpen(item)}>
-      <TableCell><SignalRowTitle title={item.message} detail={[item.component, item.environment].filter(Boolean).join(' · ')}
+      <TableCell><SignalRowTitle title={errorTitle(item)} detail={[item.component, item.environment].filter(Boolean).join(' · ')}
         selected={item.event_id === selected} onOpen={() => onOpen(item)} /></TableCell>
       <TableCell className="signal-number">{item.count}</TableCell>
       <TableCell><SignalTime value={item.last_seen} /></TableCell>
@@ -49,7 +52,7 @@ export function SignalErrorDetail({ item, project, onClose, alertScope, onCreate
   const canAlert = !!item.message && !!item.component && !!item.environment && item.scope === alertScope;
   const context = [item.component, item.environment].filter(Boolean).join(' · ');
   return <section className="signal-detail" aria-label="Error details" tabIndex={-1} ref={detailRef}>
-    <PanelContentHeader title={item.message} actions={<PanelActions ariaLabel="Error actions" items={[
+    <PanelContentHeader title={errorTitle(item)} actions={<PanelActions ariaLabel="Error actions" items={[
       { label: 'Close error', icon: X, onClick: onClose },
     ]} />} />
     {context && <p className="signal-context">{context}</p>}
