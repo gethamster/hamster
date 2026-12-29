@@ -49,14 +49,17 @@ export function updatesSummary(state) {
   return updatesWhere(state);
 }
 
-/** When the last update arrived, or that none has yet. */
+/** When the last update arrived, or that none has yet. A webhook's own row says what is wrong with it, so nothing is
+ * added here when only webhooks fail. */
 export function updatesLast(state, formatTime = dateAndSeconds) {
   const destinations = (state?.destinations ?? []).filter(destination => destination.profile !== 'none');
   if (!destinations.length) return '';
   const enabled = { ...state, destinations };
   if (!testable(enabled) && destinations.some(destination => destination.kind === 'slack' && destination.pending === 'link')) return `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`;
   if (!testable(enabled) && destinations.some(destination => destination.kind === 'slack' && destination.pending === 'starting')) return 'Slack direct messages are starting. Refresh to check their status.';
-  if (destinations.some(destination => destination.failing)) return testable(enabled)
+  const failing = destinations.filter(destination => destination.failing);
+  if (failing.length && failing.every(destination => destination.kind === 'webhook')) return '';
+  if (failing.length) return testable(enabled)
     ? 'The last delivery failed. Send a test to check.'
     : 'Notifications could not reach your connected agent. Check its connection.';
   const last = destinations.every(destination => destination.lastDeliveryAt !== undefined)

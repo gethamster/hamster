@@ -11,7 +11,7 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
 page.setDefaultTimeout(15000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
-const reply = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 // Wording that exists only in this fixture, so the page can only have read it from the API.
 const levels = [
   { value: 'all', label: 'All', meaning: 'Fixture: everything.' },
@@ -83,6 +83,65 @@ try {
   await page.getByRole('option', { name: 'None', exact: true }).click();
   await saved;
   assert.equal(profile, 'none');
+
+  // A webhook's row, its dot and its form all say what is wrong in the stored words, with no delivery beside it.
+  const failed = 'Not delivered. The webhook answered with a client error status.';
+  const lost = "This webhook's secret could not be restored. Set the webhook up again.";
+  const time = '2026-11-20T10:00:00Z';
+  const states = [
+    { id: 'new', lastDeliveryAt: null, lastDeliveryError: null, row: 'No events delivered yet' },
+    { id: 'delivered', lastDeliveryAt: time, lastDeliveryError: null, row: 'Last delivered', form: 'Last delivered' },
+    { id: 'failed', lastDeliveryAt: time, lastDeliveryError: failed, error: failed },
+    { id: 'lost-new', lastDeliveryAt: null, lastDeliveryError: lost, error: lost },
+    { id: 'lost-delivered', lastDeliveryAt: time, lastDeliveryError: lost, error: lost },
+  ];
+  const webhook = state => ({ host: 'hooks.example.test', events: ['thread.updated'], lastDeliveryAt: state.lastDeliveryAt, lastDeliveryError: state.lastDeliveryError });
+  await page.route('**/api/v1/organizations/org-1/updates', route => reply(route, { setUp: true, declined: false, lastDeliveredAt: time, slack: null,
+    destinations: states.map(state => ({ kind: 'webhook', connectionId: state.id, label: `Webhook ${state.id}`, standalone: true, profile: 'all', ...webhook(state), ...(state.error && { failing: true }) })) }));
+  for (const state of states) await page.route(`**/api/v1/agent-connections/${state.id}/webhook`, route => reply(route, { standalone: true, label: `Webhook ${state.id}`, webhook: { authorization: false, ...webhook(state) } }));
+  await page.reload();
+  const card = page.getByRole('region', { name: 'Webhooks & notifications', exact: true });
+  for (const state of states) {
+    const row = card.getByRole('listitem').filter({ has: page.getByText(`Webhook ${state.id}`, { exact: true }) });
+    await row.waitFor();
+    const said = await row.innerText();
+    assert.ok(said.includes(state.error ?? state.row), `${state.id}: the row says ${state.error ?? state.row}, got ${said}`);
+    assert.doesNotMatch(said, state.error ? /Last deliver|No events delivered/ : /Last delivery failed/, state.id);
+    const dot = row.getByTestId('webhook-status-dot');
+    assert.deepEqual([await dot.getAttribute('aria-label'), await dot.getAttribute('title')], [state.error ?? 'Active', state.error ?? 'Active'], state.id);
+    await row.getByRole('button', { name: 'Edit', exact: true }).click();
+    const form = row.getByRole('group', { name: 'Event webhook', exact: true });
+    await form.waitFor();
+    assert.deepEqual(await form.getByRole('alert').allInnerTexts(), state.error ? [state.error] : [], state.id);
+    if (state.form) await form.getByText(state.form, { exact: false }).waitFor();
+    else assert.equal(await form.getByText('Last delivered', { exact: false }).count(), 0, state.id);
+    await row.getByRole('button', { name: 'Edit', exact: true }).click();
+    await form.waitFor({ state: 'detached' });
+  }
+  assert.doesNotMatch(await card.innerText(), /The last delivery failed/, 'the card adds nothing about a failure its rows explain');
+  // A test does not touch the stored error, so its result shows beside the error and never in place of it. The same
+  // sentence from both shows once.
+  const sent = 'Test delivered to hooks.example.test.', refused = 'The webhook could not be reached.';
+  const tests = [
+    { id: 'delivered', test: { delivered: true }, lines: [sent], dot: ['active', 'Test delivered', sent] },
+    { id: 'failed', test: { delivered: true }, lines: [sent, failed], dot: ['error', failed, failed] },
+    { id: 'failed', test: { delivered: false, error: refused }, lines: [refused, failed], dot: ['error', failed, failed] },
+    { id: 'lost-delivered', status: 400, test: { error: lost }, lines: [lost], dot: ['error', lost, lost] },
+  ];
+  let testResult, testStatus;
+  await page.route('**/api/v1/agent-connections/*/webhook/test', route => reply(route, { host: 'hooks.example.test', ...testResult }, testStatus));
+  for (const { id, status = 200, test, lines, dot } of tests) {
+    [testResult, testStatus] = [test, status];
+    const row = card.getByRole('listitem').filter({ has: page.getByText(`Webhook ${id}`, { exact: true }) });
+    const refreshed = status === 200 && page.waitForResponse('**/api/v1/organizations/org-1/updates');
+    await row.getByRole('button', { name: /^Test/ }).click();
+    await refreshed;
+    await row.getByTestId('webhook-row-feedback').filter({ hasText: lines[0] }).waitFor();
+    const said = await row.innerText();
+    assert.deepEqual([sent, refused, failed, lost].flatMap(line => Array(said.split(line).length - 1).fill(line)), lines, `${id}: each sentence once after a test`);
+    const mark = row.getByTestId('webhook-status-dot');
+    assert.deepEqual(await Promise.all(['data-status', 'aria-label', 'title'].map(name => mark.getAttribute(name))), dot, id);
+  }
 
   assert.deepEqual(errors, []);
   console.log('PASS Notification levels: agent and Slack rows show the API meaning as text, the picker describes each option, choosing one updates the row; with no levels from the server the picker still offers all three and no meaning shows');
