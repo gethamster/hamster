@@ -3,7 +3,7 @@ import { cn } from 'cn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { NativeSelect } from '@/components/ui/native-select';
+import { PillPicker } from '@/components/PillPicker';
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { SettingsStatus } from '@/components/SettingsSection';
@@ -42,10 +42,8 @@ export function AccessGrants({ grants, name, email, scope, busy, onRevoke }: {
         <Switch id={switchId} size="sm" checked={showInherited} onCheckedChange={setShowInherited} />
         <Label htmlFor={switchId} className="text-sm font-normal">Show inherited</Label>
       </div>
-      <NativeSelect size="sm" aria-label="Filter by role" value={activeRole} onChange={event => setRole(event.target.value)}>
-        <option value="">All roles</option>
-        {roles.map(item => <option key={item} value={item}>{item}</option>)}
-      </NativeSelect>
+      <PillPicker variant="filter" ariaLabel="Filter by role" label="Role" value={activeRole} onChange={setRole}
+        options={[{ value: '', label: 'All roles' }, ...roles.map(item => ({ value: item, label: item }))]} />
     </div>
     {/* The same card as the Settings rows above it: hairline border, panel radius, subtle fill, rows inset from its edge. */}
     <div className="card-surface overflow-hidden rounded-panel border bg-surface-subtle">

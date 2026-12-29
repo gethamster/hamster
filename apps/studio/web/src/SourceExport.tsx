@@ -5,6 +5,7 @@ import {AlertTriangle,Upload} from 'lucide-react';
 import {request} from './api';
 import {Field, formClass, reloadWarning} from './admin/AdminControls';
 import {PanelAddAction} from './components/PanelAddAction';
+import {Alert} from './components/ui/alert';
 import {Button} from './components/ui/button';
 import {Input} from './components/ui/input';
 import {PillPicker} from './components/PillPicker';
@@ -158,7 +159,7 @@ function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;
  const conflictCount=conflicts.length;
 
  return <DetailRow icon={<Upload size={16}/>} title={name} meta={meta||'Not connected'} actions={actions} panel={panel}>
-  {!showForm&&(exportError||prError)&&<div role="alert" className="mt-2 space-y-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+  {!showForm&&(exportError||prError)&&<Alert variant="destructive" className="mt-2 gap-2">
    {exportError&&<div className="flex items-start gap-2">
     <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true"/>
     <div className="min-w-0 space-y-2">
@@ -196,7 +197,7 @@ function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;
      <p className="text-destructive/90">{prError}</p>
     </div>
    </div>}
-  </div>}
+  </Alert>}
   {notice&&!showForm&&<p role="status" className="mt-2 text-sm text-emerald-700 dark:text-emerald-400">{notice}</p>}
   {error&&!showForm&&<p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
   {showForm&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void connect()}}>

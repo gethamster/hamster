@@ -14,7 +14,7 @@ import { cn } from "cn";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { LoadingPulse } from "./components/LoadingPulse";
-import { Empty, EmptyDescription } from "./components/ui/empty";
+import { EmptyList } from "./components/EmptyList";
 import { toast } from "./components/ui/sonner";
 import type { DocumentView, HistoryEntry } from "./knowledge-types";
 import { dateAndTime, shortDate } from "./reader-dates.mjs";
@@ -65,7 +65,7 @@ export function KnowledgeVersions({ view, projectId, initial, uses }: {
     catch { toast.error("The link could not be copied.", { id: "knowledge:version-link" }); }
   }
 
-  if (!revision) return <Empty className="min-h-full"><EmptyDescription className="text-base">No versions yet.</EmptyDescription></Empty>;
+  if (!revision) return <div className="flex min-h-full"><EmptyList message="No versions yet." /></div>;
   return <div className="knowledge-versions min-w-0">
         <ol role="list" className="m-0 mb-4 max-h-60 min-w-0 list-none divide-y overflow-y-auto border-b p-0" aria-label="Versions">
           {history.map((item, index) => {
