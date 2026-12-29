@@ -567,15 +567,14 @@ fn numbered(summary: &str, steps: &[String]) -> String {
 /// The receipt carries setup values only in the states where they apply: `envLines`
 /// and endpoints in the application states, `threadBrief` only with `offerThread`.
 pub(crate) fn receipt(facts: &GuideFacts) -> Value {
-    let actionable = facts.actionable();
+    let another = facts.another();
+    // The steps, variables and thread come with the setup, once the person confirms it.
+    let actionable = facts.actionable() && another.is_none();
     let repository = match &facts.repository {
         RepositoryChoice::One(repo) if actionable => Some(repo.label.as_str()),
         _ => None,
     };
     let copy = copy_for(facts);
-    let another = facts.another();
-    // The steps and variables come with the setup, once the person confirms it.
-    let actionable = actionable && another.is_none();
     let mut guide = json!({
         "state": facts.audience_can_read.then_some(facts.state.as_str()),
         "applications": facts.actionable()
