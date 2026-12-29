@@ -198,7 +198,8 @@ pub(super) async fn carry_on(
         && follow_up(state, install, grant, prompt, message, words, event_id).await?;
     let (card, reply) = notes(sent);
     if sent {
-        sqlx::query("UPDATE chat_prompts SET detail=jsonb_set(detail,'{outcome,note}',to_jsonb($2::text)) WHERE id=$1")
+        // `show_next` may have drawn the plain ending while the follow-up was on its way.
+        sqlx::query("UPDATE chat_prompts SET detail=jsonb_set(detail-'shown','{outcome,note}',to_jsonb($2::text)) WHERE id=$1")
             .bind(prompt.id)
             .bind(card)
             .execute(&state.pool)
