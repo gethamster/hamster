@@ -18,7 +18,8 @@ const errors = [], writes = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
-const projects = [{ id: 'p1', name: 'Descubre' }, { id: 'p2', name: 'Atlas' }, { id: 'p3', name: 'Old storefront', archived: true }];
+const projects = [{ id: 'p1', name: 'Descubre' }, { id: 'p2', name: 'Atlas' }, { id: 'p3', name: 'Old storefront', archived: true },
+  { id: 'p4', name: 'Customer onboarding and support portal for Europe, the Middle East and Africa 2026' }, { id: 'p5', name: 'Customer onboarding and support portal for Europe, the Middle East and Africa 2027' }];
 const tiers = [
   { id: 'admin', name: 'Admin', tier: 3, actions: ['read', 'manage_org'], canGrant: true },
   { id: 'contributor', name: 'Contributor', tier: 2, actions: ['read', 'edit'], canGrant: true },
@@ -97,6 +98,15 @@ try {
     // Pending invitations say what each grants.
     await dialog.getByText('Descubre · Contributor · With a note', { exact: true }).waitFor();
     await dialog.getByText('Every project · Contributor', { exact: true }).waitFor();
+
+    // Two long names that differ only at the end can be told apart.
+    const form = dialog.getByRole('form', { name: 'Invite a member', exact: true });
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const cut = await form.locator('label').filter({ hasText: 'Customer onboarding' }).locator('span').last().evaluate(name => name.scrollWidth - name.clientWidth);
+      assert.ok(cut <= 1, `A project's whole name shows at ${width}px`);
+    }
+    await page.setViewportSize({ width: 1280, height: 1000 });
 
     // A pasted list, Read only, Descubre only, with a note: one invitation per address.
     const invite = dialog.getByRole('form', { name: 'Invite a member', exact: true });
