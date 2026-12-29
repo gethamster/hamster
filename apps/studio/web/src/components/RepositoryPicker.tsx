@@ -6,6 +6,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { createPortal } from 'react-dom';
 import { Field, formClass } from '../admin/AdminControls';
 import { SearchInput } from './SearchInput';
+import { Alert } from './ui/alert';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 
@@ -453,7 +454,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
             : visible.map(renderEmbeddedRepository)}
       </fieldset>
       {replaceNotice && <div className="px-3.5 pb-2">
-        <p role="status" className="m-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300">{replaceNotice}</p>
+        <Alert role="status" variant="warning">{replaceNotice}</Alert>
       </div>}
       {notes && <div className="px-3.5 pb-2">{notes}</div>}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3.5 py-2.5">
@@ -498,7 +499,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
             </div>)
           : visible.map(renderRepository)}
     </fieldset>
-    {replaceNotice && <p role="status" className="m-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300">{replaceNotice}</p>}
+    {replaceNotice && <Alert role="status" variant="warning">{replaceNotice}</Alert>}
     {notes}
     <SettingsActions>
       <Button size="sm" type="submit" disabled={busy}>Save</Button>
