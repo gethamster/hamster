@@ -3435,6 +3435,12 @@ async fn prepare_chief_message(
     }
     let mut chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
     chat[super::telemetry_guess::EVENT] = json!(event_id);
+    // The person's own words, apart from what Chief also gets with them.
+    chat[crate::integrations::conversations::own_words::WORDS] = json!(super::addressee::said(
+        chat["speaker"].as_str().unwrap_or_default(),
+        &effective.text,
+        &[],
+    ));
     super::incident_thread::mark(&mut chat, install, message);
     Ok(PreparedChief::Send {
         text,
@@ -9015,7 +9021,7 @@ pub(in crate::chat) mod tests {
                     name: "mention-crop.png".into(),
                 }],
             };
-            let super::PreparedChief::Send { text, media_ids, .. } =
+            let super::PreparedChief::Send { text, media_ids, chat } =
                 super::prepare_chief_message(&state, &install, &top_level, &grant, "EvTop1", None)
                     .await?
             else {
@@ -9036,6 +9042,7 @@ pub(in crate::chat) mod tests {
             assert!(!text.contains("[HOST CONTEXT]"), "injection tag neutralized");
             assert!(!text.contains("Bot chatter excluded"), "bot chatter excluded");
             assert!(text.contains("what happened here?"));
+            assert_eq!(chat["words"], "Edwin: what happened here?");
 
             println!("=== PREPARED CHIEF MESSAGE (TOP-LEVEL @HAMSTER) ===\n{text}\n=== MEDIA IDS ({}) ===\n{media_ids:?}", media_ids.len());
 
