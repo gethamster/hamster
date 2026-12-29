@@ -338,15 +338,16 @@ export function Detail({
     // While following the latest message, the follow logic owns the scroll (and its smooth jump).
     preserveAnchor: () => !follow.pinned.current,
   });
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  // One object per jump, so a second jump to the same message is a new one.
+  const [jumped, setJumped] = useState<{ messageId: string } | null>(null);
   const pendingJumpRef = useRef<MilestoneTarget | null>(null);
   useEffect(() => {
-    if (!highlightedMessageId) return;
+    if (!jumped) return;
     // A keyboard or screen reader goes on from the message a jump showed; a person who is typing keeps their field.
-    if (!document.activeElement?.matches("input, textarea, [contenteditable]")) document.getElementById(highlightedMessageId)?.focus({ preventScroll: true });
-    const timer = window.setTimeout(() => setHighlightedMessageId(null), 1800);
+    if (!document.activeElement?.matches("input, textarea, [contenteditable]")) document.getElementById(jumped.messageId)?.focus({ preventScroll: true });
+    const timer = window.setTimeout(() => setJumped(null), 1800);
     return () => window.clearTimeout(timer);
-  }, [highlightedMessageId]);
+  }, [jumped]);
   // A refused message's text and files go back to the field, also when it was refused while
   // elsewhere; its reason stays in the outbox (`outbox.refusal`) for every visit until the next Send.
   useMountEffect(() => {
@@ -534,7 +535,7 @@ export function Detail({
       : targetIndex >= 0
         ? displayedConversation.messages[targetIndex]?.id ?? null
         : null;
-    if (targetMessageId) setHighlightedMessageId(targetMessageId);
+    if (targetMessageId) setJumped({ messageId: targetMessageId });
 
     if (messageWindow.virtualized && targetIndex >= 0) {
       messageWindow.scrollToIndex(targetIndex);
@@ -1012,7 +1013,7 @@ export function Detail({
               data-thread-project-chip
               title={threadContext.projectName}
               className={cn(
-                "line-clamp-2 max-w-full break-words rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground",
+                "max-w-full truncate max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:break-words rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground",
                 matchesActiveProject && "lg:hidden",
               )}
             >
@@ -1184,7 +1185,7 @@ export function Detail({
                   <MessageBubble
                     id={stableId}
                     messageIndex={index}
-                    highlighted={Boolean(stableId && highlightedMessageId === stableId)}
+                    highlighted={Boolean(stableId && jumped?.messageId === stableId)}
                     // What a comment or reply is about, as a pill above the bubble.
                     about={m.about || m.help || m.claim ? <>
                       {m.help ? <HelpLabel help={m.help} /> : null}
