@@ -429,7 +429,7 @@ pub(crate) struct Progress {
     /// An enforced task cannot change its acceptance scope during a delivery round.
     enforced_scope: Option<String>,
     process_retries: u32,
-    /// Checks a memory stop ruled out for this round, by checkout and argv.
+    /// Checks that saw one sandbox memory stop this round, by checkout and argv.
     memory_checks: Vec<String>,
     report_retries: u32,
     /// Times this round asked the session to rewrite its question (`QUESTION_RETRIES`).
@@ -1687,19 +1687,6 @@ async fn check<E: Effects>(
     for (index, check) in report.checks.iter().enumerate() {
         let operation_id = format!("{}:check:{}:{index}", input.operation_id, progress.turns);
         let command = check.argv.join(" ");
-        let key = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&(&check.directory, &check.argv))?)
-        );
-        if progress.memory_checks.contains(&key) {
-            return Ok(Err(Step::Done(failed(
-                format!(
-                    "Check {} already ran out of memory in this sandbox.",
-                    index + 1
-                ),
-                "Do not repeat this command. Report the unverified check and ask how to proceed.",
-            ))));
-        }
         let ran = effects
             .validate(Run {
                 operation_id: operation_id.clone(),
@@ -1730,20 +1717,40 @@ async fn check<E: Effects>(
                 .await));
             }
         };
-        if result["passed"] == true {
-            runs.push(operation_id);
-            continue;
-        }
         if let Some(reason) = result["environment"]["memoryStop"].as_str() {
+            // The counter covers the whole sandbox, and job limits can change
+            // without changing argv. Only a second observed stop rules out a retry.
+            let key = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(&check.directory, &check.argv))?)
+            );
+            if progress.memory_checks.contains(&key) {
+                return Ok(Err(Step::Done(failed(
+                    format!(
+                        "The sandbox ran out of memory twice during check {}. The check remains unverified.",
+                        index + 1
+                    ),
+                    "Do not repeat this command. Report the unverified check and ask how to proceed.",
+                ))));
+            }
             progress.memory_checks.push(key);
-            let problem = format!("Check {} could not finish. {reason}", index + 1);
+            let mut problem = format!("Check {} could not be verified. {reason}", index + 1);
+            if progress.fix_rounds < FIX_ROUNDS {
+                problem.push_str(
+                    " You can retry this check once after reducing memory use. A second memory stop during the same check ends this delivery.",
+                );
+            }
             return Ok(Err(fix(
                 effects,
                 progress,
-                "A check ran out of memory",
+                "The sandbox ran out of memory during a check",
                 problem,
             )
             .await));
+        }
+        if result["passed"] == true {
+            runs.push(operation_id);
+            continue;
         }
         if let Some(tool) = result["missingToolchain"].as_str() {
             return Ok(Err(Step::Done(failed(

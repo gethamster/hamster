@@ -42,7 +42,7 @@ pub(crate) fn notice(bytes: Option<u64>, output: &str) -> String {
         "The system stopped a process in this sandbox."
     };
     format!(
-        "The sandbox ran out of memory.{limit} {stopped} Check the output even if the shell reported success. Do not repeat the same command unchanged. Build fewer jobs at once (CARGO_BUILD_JOBS=1) or choose a smaller target."
+        "The sandbox ran out of memory.{limit} {stopped} Check the output even if the shell reported success. Before retrying, reduce memory use by running fewer jobs at once (CARGO_BUILD_JOBS=1) or choosing a smaller target."
     )
 }
 

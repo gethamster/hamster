@@ -1329,29 +1329,84 @@ async fn memory_stop_at_idle_keeps_the_finished_report_with_or_without_a_retry_l
     }
 }
 
+fn stopped_check() -> Value {
+    json!({
+        "passed": false,
+        "exitCode": null,
+        "environment": {
+            "memoryStop": crate::coding::memory::notice(Some(16 << 30), ""),
+            "commandExitCode": 0
+        }
+    })
+}
+
 #[tokio::test]
-async fn memory_stop_in_a_check_does_not_repeat_the_unchanged_command() {
-    let fake = Fake {
-        offered: one_repository(),
-        ..Fake::default()
+async fn memory_stop_allows_the_same_check_again_and_only_cites_a_clean_run() {
+    // Lowering the job count in the checkout leaves directory and argv unchanged.
+    // An ordinary failure on the retry still gets the remaining repair round.
+    for retry_passes in [true, false] {
+        let fake = Fake {
+            offered: one_repository(),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"; 3])
+        .with_reports(vec![delivered(), delivered(), delivered()])
+        .with_checks(&[false, retry_passes, true]);
+        fake.validations.lock().unwrap()[0] = stopped_check();
+        let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        let attempts = if retry_passes { 2 } else { 3 };
+        assert_eq!(result["state"], "completed", "{result}");
+        assert_eq!(fake.count("validate:"), attempts);
+        assert_eq!(fake.count("steer:"), attempts - 1);
+        assert_eq!(
+            result["validationRuns"],
+            json!([format!("memory:check:{attempts}:0")])
+        );
+        assert!(fake.calls().iter().any(|call| call.starts_with("steer:")
+            && call.contains("16 GiB")
+            && call.contains("retry this check once")));
     }
-    .with_sessions(&["idle", "idle"])
-    .with_reports(vec![delivered(), delivered()])
-    .with_checks(&[false]);
-    fake.validations.lock().unwrap()[0]["environment"] = json!({
-        "memoryStop": crate::coding::memory::notice(Some(16 << 30), ""),
-        "commandExitCode": 0
-    });
-    let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
-        .await
-        .unwrap();
-    assert_eq!(result["state"], "failed");
-    assert_eq!(fake.count("validate:"), 1);
-    assert_eq!(fake.count("steer:"), 1);
-    assert!(fake.calls().iter().any(|call| call.starts_with("steer:")
-        && call.contains("16 GiB")
-        && !call.contains("Rerun the same check")));
-    assert!(fake.completions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_second_memory_stop_ends_delivery_only_for_the_same_check() {
+    // Leave a passing third run queued to catch an unbounded retry.
+    for same_check in [true, false] {
+        let mut second = delivered().unwrap();
+        if !same_check {
+            second.checks[0].argv.push("--small".into());
+        }
+        let fake = Fake {
+            offered: one_repository(),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"; 3])
+        .with_reports(vec![delivered(), Ok(second), delivered()])
+        .with_checks(&[false, false, true]);
+        fake.validations.lock().unwrap()[0] = stopped_check();
+        fake.validations.lock().unwrap()[1] = stopped_check();
+        let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        if same_check {
+            assert_eq!(result["state"], "failed", "{result}");
+            assert!(
+                result["what"]
+                    .as_str()
+                    .unwrap()
+                    .contains("out of memory twice")
+            );
+            assert_eq!(fake.count("validate:"), 2);
+            assert_eq!(fake.count("steer:"), 1);
+            assert!(fake.completions.lock().unwrap().is_empty());
+        } else {
+            assert_eq!(result["state"], "completed", "{result}");
+            assert_eq!(fake.count("validate:"), 3);
+            assert_eq!(result["validationRuns"], json!(["memory:check:3:0"]));
+        }
+    }
 }
 
 #[tokio::test]
