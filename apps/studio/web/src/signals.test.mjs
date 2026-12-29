@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceErrorNote, traceRows, traceSpanKey, thresholdComparison, productFailure, evidenceTitle, errorRowKey, sourceChoices } from "./signals.mjs";
+import { feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceErrorNote, traceRows, traceSpanKey, thresholdComparison, productFailure, evidenceTitle, errorRowKey, sourceChoices, unitLabel } from "./signals.mjs";
 
 test("Signals detail routes preserve the selected view and trace across navigation", () => {
   const key = "abc123:def456";
@@ -89,6 +89,11 @@ test("A product incident reads as its failed share or error-log count and is nam
   assert.equal(evidenceTitle({ service: "mailer", evidence: { product: { route: "" } } }), "mailer");
   assert.equal(evidenceTitle({ evidence: { name: "http.duration" } }), "http.duration");
   assert.notEqual(errorRowKey({ group_id: "g", release: "2.4.1" }), errorRowKey({ group_id: "g", release: "2.4.0" }));
+});
+
+test("the unit 1 reads as no unit", () => {
+  assert.deepEqual(["1", "", "ms", "10"].map(unit => unitLabel(unit)), ["", "", "ms", "10"]);
+  assert.deepEqual(["1", "", "ms"].map(unit => unitLabel(unit, true)), ["per second", "per second", "ms/s"]);
 });
 
 test("source choices offer only the sources the project can read", () => {

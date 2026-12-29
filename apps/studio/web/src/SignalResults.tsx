@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { EmptyList } from "./components/EmptyList";
 import { BusyLabel } from "./components/BusyLabel";
 import { LoadingPulse } from "./components/LoadingPulse";
@@ -48,12 +48,13 @@ export function SignalRowTitle({ title, displayTitle = title, detail, selected, 
   onOpen: () => void;
   mobile?: ReactNode;
 }) {
+  const time = useId();
   return <TableTitle className="signal-row-title h-auto whitespace-normal" onClick={onOpen} title={title}
-    aria-label={`Open ${title}`} aria-current={selected ? "true" : undefined}>
+    aria-label={`Open ${title}`} aria-describedby={mobile ? time : undefined} aria-current={selected ? "true" : undefined}>
     <span>
       <strong><TableTitleText className="wrap-anywhere">{displayTitle}</TableTitleText></strong>
       {detail && <span>{detail}</span>}
-      {mobile && <span className="signal-mobile-time">{mobile}</span>}
+      {mobile && <span id={time} className="contents"><span className="signal-mobile-time">{mobile}</span></span>}
     </span>
   </TableTitle>;
 }
