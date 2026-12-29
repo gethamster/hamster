@@ -1,5 +1,6 @@
 //! One setup receipt for Chief, MCP `read signals`, `not_configured` recovery, and the
 //! Telemetry page. It never carries a token: env lines use the placeholder `<your token>`.
+use super::application::NewApplication;
 use super::sending::{self, Application, Status};
 use crate::{
     AppState,
@@ -21,6 +22,10 @@ macro_rules! flush {
 const TOKEN_PLACEHOLDER: &str = "<your token>";
 const APP_PLACEHOLDER: &str = "<your app>";
 const NAMED_ADMINS: i64 = 3;
+/// The guide's `another`: a new application was asked for in a project that has one already.
+pub(crate) const ANOTHER: &str = "offer";
+/// The guide's `another`: the application asked for is there already.
+pub(crate) const ANOTHER_EXISTS: &str = "exists";
 
 /// The six states that drive setup copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +71,8 @@ pub(crate) struct GuideFacts {
     pub told: Told,
     /// Only the asker reads the answer, so it may name them.
     pub names_told: bool,
+    /// The application the person asked to add.
+    pub new_application: Option<NewApplication>,
 }
 
 impl GuideFacts {
@@ -76,6 +83,14 @@ impl GuideFacts {
                 self.state,
                 SetupState::NoApplication | SetupState::WaitingFirstBatch | SetupState::Sending
             )
+    }
+
+    /// The application asked for, when the project has one already: the person confirms it
+    /// before any setup steps. The first application's setup stays as it is.
+    fn another(&self) -> Option<&NewApplication> {
+        self.new_application
+            .as_ref()
+            .filter(|_| self.actionable() && !self.applications.is_empty())
     }
 }
 
@@ -103,13 +118,15 @@ async fn setup_guide(
         project,
         KnownCredentials::Fetch,
         None,
+        None,
         true,
     )
     .await
 }
 
 /// Build the setup guide for one actor and audience. A DM uses the asker alone. `credentials`
-/// are what the caller already read, `named` the repository the person named. `only_asker` is
+/// are what the caller already read, `named` the repository the person named, `new_application`
+/// the application they asked to add. `only_asker` is
 /// whether the asker alone is certain to read the answer: `audience` cannot tell, as it leaves
 /// out people Hamster does not know.
 #[allow(clippy::too_many_arguments)]
@@ -121,6 +138,7 @@ pub(crate) async fn setup_guide_with(
     project: Uuid,
     credentials: KnownCredentials<'_>,
     named: Option<&str>,
+    new_application: Option<&NewApplication>,
     only_asker: bool,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
@@ -145,6 +163,7 @@ pub(crate) async fn setup_guide_with(
     )
     .await?;
     facts.names_told = only_asker && asker_alone;
+    facts.new_application = new_application.cloned();
     if facts.actionable() {
         let repositories = connected_repositories(&state.pool, org, project).await?;
         facts.repository = RepositoryChoice::of(&repositories, named);
@@ -237,6 +256,7 @@ async fn gather(
         audience_can_read,
         told: Told::default(),
         names_told: false,
+        new_application: None,
     };
     if facts.actionable() {
         facts.can_add = can_manage;
@@ -467,6 +487,24 @@ pub(crate) fn env_block(lines: &[String]) -> String {
 /// The answer when a card with its setup button follows it in Slack: the state, the button and
 /// one link to do it by hand. The setup reply then gives the variables, once, with real values.
 pub(crate) fn answer_above_card(guide: &Value, direct: bool) -> String {
+    let by_hand = format!(
+        "To do it by hand, open {}.",
+        md_link(
+            "Settings → Telemetry",
+            // For another application, the page with its form open.
+            guide["form"]
+                .as_str()
+                .or(guide["link"].as_str())
+                .unwrap_or_default()
+        )
+    );
+    // It asks the question, and the button under it is the yes.
+    if guide["another"] == ANOTHER {
+        return format!(
+            "{}\n\n{by_hand}",
+            guide["summary"].as_str().unwrap_or_default()
+        );
+    }
     let who = if direct {
         "Use"
     } else {
@@ -478,18 +516,18 @@ pub(crate) fn answer_above_card(guide: &Value, direct: bool) -> String {
         ""
     };
     format!(
-        "{}\n\nHamster can set it up from here. {who} the button below{choose}.\n\nTo do it by hand, open {}.",
+        "{}\n\nHamster can set it up from here. {who} the button below{choose}.\n\n{by_hand}",
         guide["summary"].as_str().unwrap_or_default(),
-        md_link(
-            "Settings → Telemetry",
-            guide["link"].as_str().unwrap_or_default()
-        )
     )
 }
 
 /// The full answer of a guide whose own answer is short, from the same summary and steps: what
-/// Slack gets when the card with the button does not reach it. `None` when it is not short.
+/// Slack gets when the card with the button does not reach it. `None` when it is not short, and
+/// for another application: nobody gets the long guide before they confirm it.
 pub(crate) fn full_answer_if_short(guide: &Value) -> Option<String> {
+    if guide["another"].is_string() {
+        return None;
+    }
     let steps: Vec<String> = serde_json::from_value(guide["steps"].clone()).ok()?;
     let full = numbered(guide["summary"].as_str()?, &steps);
     (guide["answer"].as_str()? != full).then_some(full)
@@ -535,18 +573,21 @@ pub(crate) fn receipt(facts: &GuideFacts) -> Value {
         _ => None,
     };
     let copy = copy_for(facts);
-    json!({
+    let another = facts.another();
+    // The steps and variables come with the setup, once the person confirms it.
+    let actionable = actionable && another.is_none();
+    let mut guide = json!({
         "state": facts.audience_can_read.then_some(facts.state.as_str()),
-        "applications": actionable
+        "applications": facts.actionable()
             .then(|| facts.applications.iter().map(Application::json).collect::<Vec<_>>()),
-        "productionState": actionable.then(|| sending::production_state(&facts.applications)),
+        "productionState": facts.actionable().then(|| sending::production_state(&facts.applications)),
         "link": facts.link,
         "studioUrl": facts.link,
         "endpoint": actionable.then_some(&facts.endpoint),
         "grpcEndpoint": actionable.then_some(&facts.grpc_endpoint),
         "envLines": actionable.then(|| env_lines(&facts.endpoint)),
-        "canAdd": actionable && facts.can_add,
-        "whoCanAdd": if actionable { facts.who_can_add.clone() } else { vec![] },
+        "canAdd": facts.actionable() && facts.can_add,
+        "whoCanAdd": if facts.actionable() { facts.who_can_add.clone() } else { vec![] },
         "offerThread": repository.is_some(),
         "threadBrief": repository.map(thread_brief),
         "chooseRepository": actionable
@@ -557,7 +598,20 @@ pub(crate) fn receipt(facts: &GuideFacts) -> Value {
         "answer": copy.answer,
         "permissionNote": copy.permission_note,
         "nextStep": {"action": copy.next_action, "studioUrl": facts.link},
-    })
+    });
+    if let Some(new) = another {
+        if existing(facts, new).is_some() {
+            guide["another"] = json!(ANOTHER_EXISTS);
+        } else {
+            guide["another"] = json!(ANOTHER);
+            guide["form"] = json!(new.form_link(&facts.link));
+        }
+    }
+    guide
+}
+
+fn existing<'a>(facts: &'a GuideFacts, new: &NewApplication) -> Option<&'a Application> {
+    facts.applications.iter().find(|app| app.is(new))
 }
 
 struct Copy {
@@ -627,8 +681,52 @@ fn copy_for(facts: &GuideFacts) -> Copy {
             "Signals did not answer.",
         ),
         SetupState::NoApplication | SetupState::WaitingFirstBatch | SetupState::Sending => {
-            application_copy(facts, &telemetry)
+            match facts.another() {
+                Some(new) => another_copy(facts, new, &telemetry),
+                None => application_copy(facts, &telemetry),
+            }
         }
+    }
+}
+
+/// The answer to a request for another application: what is connected now, then the question.
+/// It is the whole answer where no button follows it, so there the link opens the filled form.
+fn another_copy(facts: &GuideFacts, new: &NewApplication, telemetry: &str) -> Copy {
+    if let Some(app) = existing(facts, new) {
+        let other = if new.environment.is_none() {
+            " To add it in another environment, tell me which one."
+        } else {
+            ""
+        };
+        return Copy::single(
+            format!(
+                "{} already has this application: {} See it in {telemetry}.{other}",
+                facts.project_name,
+                app.sentence()
+            ),
+            "This application is already there.",
+        );
+    }
+    let status = sending::summary(&facts.project_name, &facts.applications, telemetry);
+    let what = new.as_another();
+    let summary = format!("{status}\n\nDo you want to add {what}?");
+    let form = md_link("Settings → Telemetry", &new.form_link(&facts.link));
+    let (answer, next_action) = if facts.can_add {
+        let add = format!("Add it in {form}.");
+        (format!("{summary} {add}"), add)
+    } else {
+        let ask = format!(
+            "Adding {what} needs a project admin. {} can do it here: {form}.",
+            who_phrase(facts)
+        );
+        (format!("{status}\n\n{ask}"), ask)
+    };
+    Copy {
+        summary,
+        steps: vec![],
+        answer,
+        permission_note: "Adding an application needs a project admin.".into(),
+        next_action,
     }
 }
 
@@ -782,6 +880,139 @@ mod tests {
             audience_can_read: audience,
             told: Told::default(),
             names_told: false,
+            new_application: None,
+        }
+    }
+
+    fn asked(name: Option<&str>, environment: Option<&str>) -> Option<NewApplication> {
+        let new = NewApplication {
+            name: name.map(str::to_owned),
+            environment: environment.map(str::to_owned),
+        };
+        Some(new.cleaned())
+    }
+
+    /// Noodler with `noodler` (production) sending, as its admin asked it in Slack.
+    fn noodler(new_application: Option<NewApplication>, can_add: bool) -> GuideFacts {
+        let mut facts = facts(SetupState::Sending, can_add, true);
+        facts.project_name = "Noodler".into();
+        facts.applications = sending::applications(
+            &[
+                json!({"name":"noodler","environment":"production","last_received_at":"2026-12-30T10:00:00Z"}),
+            ],
+            "2026-12-30T10:05:00Z".parse().unwrap(),
+        );
+        facts.new_application = new_application;
+        facts
+    }
+
+    const NOODLER: &str =
+        "`noodler` (production) is sending telemetry, last received 30 Dec 2026, 10:00 UTC.";
+
+    #[test]
+    fn another_application_is_confirmed_before_any_setup_steps() {
+        let form = format!("{LINK}?add=noodler-cloudflare&environment=production");
+        let new = || asked(Some(" `noodler-cloudflare` "), Some("prod"));
+        let guide = receipt(&noodler(new(), true));
+        let question =
+            "Do you want to add `noodler-cloudflare` (production) as another application?";
+        assert_eq!(
+            guide["answer"],
+            format!(
+                "In Noodler, {NOODLER}\n\n{question} Add it in [Settings → Telemetry]({form})."
+            )
+        );
+        // Above the card, the button is the yes.
+        assert_eq!(
+            answer_above_card(&guide, true),
+            format!(
+                "In Noodler, {NOODLER}\n\n{question}\n\nTo do it by hand, open [Settings → Telemetry]({form})."
+            )
+        );
+        // Someone who cannot add it is told who can, not asked.
+        let member = receipt(&noodler(new(), false));
+        assert_eq!(
+            member["answer"],
+            format!(
+                "In Noodler, {NOODLER}\n\nAdding `noodler-cloudflare` (production) as another application needs a project admin. Maya Lee can do it here: [Settings → Telemetry]({form})."
+            )
+        );
+        for guide in [guide, member] {
+            assert_eq!(guide["another"], ANOTHER);
+            assert_eq!(guide["offerThread"], false);
+            // No path leads from it to the long guide.
+            assert_eq!(full_answer_if_short(&guide), None);
+            let text = guide.to_string();
+            assert!(!text.contains("OTEL_") && !text.contains("<your"), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_the_person_left_out_is_not_made_up() {
+        for (new, question) in [
+            (
+                asked(Some("jobs"), None),
+                "add `jobs` as another application?",
+            ),
+            (
+                asked(Some("jobs"), Some("eu-1")),
+                "add `jobs` as another application?",
+            ),
+            (
+                asked(None, Some("staging")),
+                "add another application in staging?",
+            ),
+            (asked(Some(" "), None), "add another application?"),
+        ] {
+            let guide = receipt(&noodler(new, true));
+            let answer = guide["answer"].as_str().unwrap();
+            assert!(answer.contains(question), "{answer}");
+        }
+    }
+
+    #[test]
+    fn an_application_that_exists_is_linked_and_not_offered_again() {
+        for (environment, more) in [
+            (Some("production"), ""),
+            (
+                None,
+                " To add it in another environment, tell me which one.",
+            ),
+        ] {
+            let guide = receipt(&noodler(asked(Some("Noodler"), environment), true));
+            assert_eq!(guide["another"], ANOTHER_EXISTS);
+            assert_eq!(
+                guide["answer"],
+                format!(
+                    "Noodler already has this application: {NOODLER} See it in [Settings → Telemetry]({LINK}).{more}"
+                )
+            );
+        }
+        let staging = receipt(&noodler(asked(Some("noodler"), Some("staging")), true));
+        assert_eq!(staging["another"], ANOTHER);
+    }
+
+    #[test]
+    fn a_plain_question_and_the_first_application_keep_the_guide() {
+        let plain = receipt(&noodler(None, true));
+        assert!(plain.get("another").is_none());
+        let answer = plain["answer"].as_str().unwrap();
+        assert!(
+            answer.starts_with(&format!("In Noodler, {NOODLER} Hamster takes")),
+            "{answer}"
+        );
+        assert!(answer.contains("OTEL_SERVICE_NAME=<your app>"), "{answer}");
+        for (state, audience) in [
+            (SetupState::NoApplication, true),
+            (SetupState::Unreachable, true),
+            (SetupState::NotConnected, true),
+            // Readers outside the project never learn what it has.
+            (SetupState::Sending, false),
+        ] {
+            let today = facts(state, true, audience);
+            let mut new = today.clone();
+            new.new_application = asked(Some("shop"), Some("production"));
+            assert_eq!(receipt(&new), receipt(&today), "{state:?}");
         }
     }
 
@@ -1210,6 +1441,7 @@ mod postgres_tests {
             false,
             None,
             None,
+            None,
             true,
         )
         .await?;
@@ -1272,6 +1504,7 @@ mod postgres_tests {
                 false,
                 Some(asker),
                 None,
+                None,
                 true,
             )
             .await?;
@@ -1316,6 +1549,7 @@ mod postgres_tests {
                 is_admin: true,
                 keeps_tokens: true,
             }),
+            None,
             None,
             true,
         )
@@ -1763,6 +1997,7 @@ mod postgres_tests {
                 project,
                 KnownCredentials::Fetch,
                 Some("a-library"),
+                None,
                 true,
             )
             .await?;

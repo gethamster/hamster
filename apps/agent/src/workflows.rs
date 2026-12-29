@@ -219,6 +219,23 @@ pub struct SetupHelpQuery {
     /// name of a repository. Never guess one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
+    /// Only for `telemetry`, and only when the person asks to add or create an application, also
+    /// when they give no name for it. Omit for a question and for plain telemetry setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_application: Option<NewApplication>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewApplication {
+    /// The name they gave the application, as they wrote it. The project it goes in is not its
+    /// name. Omit when they gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The environment they gave: `production`, `staging`, `preview` or `development`. Omit when
+    /// they gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -16,7 +16,7 @@ const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https
 ] };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
-async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = [], others = []) {
+async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = [], others = [], link = '') {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
@@ -30,7 +30,7 @@ async function open(canManageAccess, items, binding = { backendProjectId: 'backe
   await page.route('**/telemetry/keys', route => keys ? reply(route, { items: keys }) : reply(route, { error: 'Fixture keys failure' }, 409));
   await page.route('**/telemetry/handoff', route => reply(route, { on: false, canManage: canManageAccess }));
   await page.route('**/telemetry/incident-destinations*', route => reply(route, { notifyAdmins: true, notifyAdders: true, channel: null, channelStopped: false, canManage: canManageAccess, slackConnected: false, channels: [], channelsError: null, ...incidents }));
-  await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
+  await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html${link}`);
   await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
   return { page, errors, telemetry: page.getByRole('region', { name: 'Telemetry', exact: true }) };
 }
@@ -61,6 +61,20 @@ try {
     assert.equal(await empty.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application when nothing is listed`);
     assert.deepEqual(empty.errors, []);
     await empty.page.close();
+  }
+  // A link from Chief's answer opens the form with the application it names, for a person who may add it.
+  for (const canManageAccess of [true, false]) {
+    const asked = await open(canManageAccess, [credential], undefined, {}, {}, [], [], '#settings/projects/project-1/telemetry?add=web-worker&environment=production');
+    await asked.telemetry.getByText('web', { exact: true }).waitFor();
+    const name = asked.telemetry.getByLabel('Application name');
+    if (canManageAccess) {
+      assert.equal(await name.inputValue(), 'web-worker');
+      assert.equal(await asked.telemetry.getByRole('textbox', { name: /^Environment/ }).inputValue(), 'production');
+      await asked.telemetry.locator('form').getByRole('button', { name: 'Cancel', exact: true }).click();
+    }
+    assert.equal(await name.count(), 0);
+    assert.deepEqual(asked.errors, []);
+    await asked.page.close();
   }
   // A hosted project has no repository connection; the instance's Signals still serves it.
   const unconnected = await open(true, [], { backendProjectId: null, telemetryConfigured: true });

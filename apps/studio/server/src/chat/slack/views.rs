@@ -179,6 +179,9 @@ enum Request {
         /// stays as it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         card: Option<String>,
+        /// The card offered another application, so a failure shows that offer again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        another: bool,
     },
 }
 
@@ -884,7 +887,12 @@ pub(crate) async fn submit(
             )
             .await
         }
-        Request::TelemetrySetUp { source, card, .. } => {
+        Request::TelemetrySetUp {
+            source,
+            card,
+            another,
+            ..
+        } => {
             telemetry_setup::submit(
                 state,
                 install,
@@ -892,6 +900,7 @@ pub(crate) async fn submit(
                 &grant,
                 source,
                 card.as_deref(),
+                another,
                 fields,
             )
             .await

@@ -382,6 +382,8 @@ pub(crate) async fn settle(
         Some(conversation),
     )
     .await?;
+    let new_application: Option<crate::telemetry::application::NewApplication> =
+        serde_json::from_value(result["telemetrySetup"]["newApplication"].clone()).unwrap_or(None);
     let guide = crate::intelligence::workspace::setup_help::telemetry_help(
         state,
         grant.actor_id,
@@ -391,6 +393,7 @@ pub(crate) async fn settle(
         false,
         asker,
         result["telemetrySetup"]["repository"].as_str(),
+        new_application.as_ref(),
         only_asker,
     )
     .await?;
@@ -403,12 +406,13 @@ pub(crate) async fn settle(
     Ok(Some(format!("Project: {name}")))
 }
 
-/// The guide's answer, which always says how to get the code change done.
+/// The guide's answer, which always says how to get the code change done. A question about
+/// another application comes first: its setup offers the code change.
 fn with_code_change(guide: &Value) -> String {
     let answer = guide["answer"].as_str().unwrap_or_default();
     let offered = (guide["offerThread"] == true || guide["chooseRepository"] == true)
         && crate::telemetry::full_answer_if_short(guide).is_none();
-    if offered {
+    if offered || guide["another"].is_string() {
         answer.to_owned()
     } else {
         format!("{answer}\n\n{CODE_CHANGE}")
@@ -483,6 +487,9 @@ mod tests {
         for said in [guide(full, false), guide("Use the button below.", true)] {
             assert!(with_code_change(&said).ends_with(CODE_CHANGE), "{said}");
         }
+        let mut another = guide("Do you want to add `jobs`?", false);
+        another["another"] = json!("offer");
+        assert_eq!(with_code_change(&another), "Do you want to add `jobs`?");
         assert!(asks_for_work(
             "Open a thread that adds OpenTelemetry to my app"
         ));

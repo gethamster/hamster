@@ -194,9 +194,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Native ops through L45. L46 opt-in projectFiles version, policyRevision, opaque removal keys. L47 team.delegate gate, receipt delivery. L48 projects.read by path or without projectId. L49 setup_help repo. L50 model.selection job, budget codingModel. L51 incidents.list, .get. L52 vocabulary.dream_snapshot terms. L53 model.selection packagedKeyMissing. L54 memory.dream_snapshot facts.",
+      "summary": "Native ops through L45. L46 opt-in projectFiles version, policyRevision, removal keys. L47 team.delegate gate, receipt delivery. L48 projects.read by path or no projectId. L49 setup_help repo. L50 model.selection job, budget codingModel. L51 incidents.list, .get. L52 vocabulary.dream_snapshot terms. L53 model.selection packagedKeyMissing. L54 memory.dream_snapshot facts. L55 setup_help app.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 54},
+      "serves": {"min": 30, "max": 55},
       "consumers": {
         "agent": {"speaks": 40}
       }

@@ -10,6 +10,7 @@ use crate::{
     error::{AppError, AppResult},
     intelligence::ExecutionContext,
     system_mcp::links::{self, ProjectSettingsPage, SettingsPage},
+    telemetry::{ANOTHER, application::NewApplication},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +25,9 @@ struct Input {
     /// The connected repository the person said their app runs from.
     #[serde(default)]
     repository: Option<String>,
+    /// The application the person asked to add, with the name and environment they gave.
+    #[serde(default)]
+    new_application: Option<NewApplication>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,7 +117,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let input: Input = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid(
-            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry), and with telemetry an optional repository name."
+            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry), and with telemetry an optional repository name and new application (name, environment)."
                 .into(),
         )
     })?;
@@ -156,6 +160,7 @@ pub async fn execute(
             guess,
             asker,
             input.repository.as_deref(),
+            input.new_application.map(NewApplication::cleaned).as_ref(),
             only_asker,
         )
         .await;
@@ -199,7 +204,7 @@ pub async fn execute(
 /// The project's setup guide. Without a project, [`build_help`] answers (no new picker).
 /// `asker` is set only when Studio can post a card under this turn's answer. `repository` is the
 /// one the person named; the guide uses it only when it matches one connected repository.
-/// `only_asker`: see [`crate::telemetry::setup_guide_with`].
+/// `new_application` is the one they asked to add. `only_asker`: see [`crate::telemetry::setup_guide_with`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn telemetry_help(
     state: &AppState,
@@ -210,6 +215,7 @@ pub(crate) async fn telemetry_help(
     guess: bool,
     asker: Option<Asker>,
     repository: Option<&str>,
+    new_application: Option<&NewApplication>,
     only_asker: bool,
 ) -> AppResult<Value> {
     let mut guide = crate::telemetry::setup_guide_with(
@@ -220,6 +226,7 @@ pub(crate) async fn telemetry_help(
         project,
         crate::telemetry::KnownCredentials::Fetch,
         repository,
+        new_application,
         only_asker,
     )
     .await?;
@@ -232,11 +239,20 @@ pub(crate) async fn telemetry_help(
     {
         guide["setUp"]["repository"] = json!(repository);
     }
+    // The dialog opens with the name and environment the person gave.
+    if let Some(new) = new_application
+        && guide["setUp"].is_object()
+    {
+        guide["setUp"]["newApplication"] = json!(new);
+        if guide["another"].is_string() {
+            guide["setUp"]["another"] = guide["another"].clone();
+        }
+    }
     // The card's button leads to the variables, so the answer above it has none. No button,
     // no short answer: the full guide stays. It also stays for a project that already has an
-    // application, whose reader is finishing or checking a setup, not starting one.
+    // application, whose reader is finishing or checking a setup, unless they asked for another.
     if guide["setUp"].is_object()
-        && guide["state"] == "no_application"
+        && (guide["state"] == "no_application" || guide["another"] == ANOTHER)
         && let Some(asker) = asker.filter(|asker| asker.sees_set_up())
     {
         guide["answer"] = json!(crate::telemetry::answer_above_card(&guide, asker.direct));
@@ -261,7 +277,7 @@ fn offer_set_up(guide: &mut Value, project: Uuid, guess: bool) {
             ));
         }
         guide["note"] = json!(GUESSED_PROJECT_NOTE);
-    } else if guide["envLines"].is_array() {
+    } else if guide["envLines"].is_array() || guide["another"].is_string() {
         guide["setUp"] = json!({ "projectId": project });
     }
 }

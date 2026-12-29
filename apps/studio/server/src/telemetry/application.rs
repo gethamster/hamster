@@ -2,15 +2,83 @@
 //! the Slack Set it up dialog both come here, so both check `manage_access`, open the same
 //! diagnostics thread and record who created the key.
 use super::{Clients, add_refusal, scope};
+use crate::chat::incident_notice::code;
 use crate::{
     AppState,
     error::{AppError, AppResult},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Environments the Slack dialog offers, production first. Settings takes any name.
 pub(crate) const ENVIRONMENTS: [&str; 4] = ["production", "staging", "preview", "development"];
+
+/// The dialog's name field takes no more, and Slack refuses a dialog that opens with more.
+pub(crate) const NAME_MAX: usize = 128;
+
+/// An environment as the dialog names it, from the short form people type.
+pub(super) fn environment(typed: &str) -> String {
+    match typed.trim().to_ascii_lowercase().as_str() {
+        "prod" => "production".into(),
+        "stage" => "staging".into(),
+        "dev" => "development".into(),
+        other => other.into(),
+    }
+}
+
+/// The application a person asked to add, in their own words. What they left out is `None`, and
+/// the form asks for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NewApplication {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+}
+
+impl NewApplication {
+    /// Only what the form can open with. A name Signals would refuse stays: the form says why.
+    pub(crate) fn cleaned(self) -> Self {
+        let name = self.name.map(|name| {
+            let name = name.replace('`', "");
+            name.split_whitespace().collect::<Vec<_>>().join(" ")
+        });
+        Self {
+            name: name.filter(|name| {
+                !name.is_empty()
+                    && name.chars().count() <= NAME_MAX
+                    && !name.chars().any(char::is_control)
+            }),
+            environment: self
+                .environment
+                .map(|typed| environment(&typed))
+                .filter(|name| ENVIRONMENTS.contains(&name.as_str())),
+        }
+    }
+
+    /// "`shop` (staging) as another application", or what is known of it.
+    pub(crate) fn as_another(&self) -> String {
+        match (&self.name, &self.environment) {
+            (Some(name), Some(environment)) => {
+                format!("{} ({environment}) as another application", code(name))
+            }
+            (Some(name), None) => format!("{} as another application", code(name)),
+            (None, Some(environment)) => format!("another application in {environment}"),
+            (None, None) => "another application".into(),
+        }
+    }
+
+    /// The Telemetry page's link with its form open and filled in.
+    pub(super) fn form_link(&self, page: &str) -> String {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("add", self.name.as_deref().unwrap_or_default())
+            .extend_pairs(self.environment.iter().map(|value| ("environment", value)))
+            .finish();
+        format!("{page}?{query}")
+    }
+}
 
 /// Creates the application and its key under the actor's `manage_access`, once per
 /// `operation`. The result holds the key (`token`) only on the first answer: a replay
