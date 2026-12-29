@@ -251,6 +251,10 @@ try{
   await page.getByRole('button',{name:'Clear search',exact:true}).click();
   assert.equal(await page.getByRole('checkbox').count(),10,'clearing the search brings every repository back');
   assert.equal(await filter.evaluate(input=>input===document.activeElement),true);
+  await filter.fill('platform-3');
+  await filter.press('Escape');
+  assert.equal(await filter.inputValue(),'','Escape empties the search');
+  assert.equal(await page.getByRole('checkbox').count(),10);
   // A save takes the picker's controls with it: the search keeps its text until the save ends.
   await filter.fill('platform-3');
   readDelay=1500;

@@ -407,7 +407,10 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
     }));
   }
   const filter = <SearchInput label="Filter repositories" value={query} onChange={setQuery} inputProps={{
-    role: 'searchbox', disabled: busy, onKeyDown: event => { if (event.key === 'Enter') event.preventDefault(); },
+    role: 'searchbox', disabled: busy, onKeyDown: event => {
+      if (event.key === 'Enter') event.preventDefault();
+      if (event.key === 'Escape' && !event.nativeEvent.isComposing) setQuery('');
+    },
   }} />;
   if (embedded) {
     const renderEmbeddedRepository = (repository: PickerRepository) => {
