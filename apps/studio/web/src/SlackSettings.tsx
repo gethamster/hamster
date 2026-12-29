@@ -471,10 +471,10 @@ function SlackWorkCard({
       </Button>
       <Button size="sm" variant="secondary" disabled={busy} aria-expanded={manageOpen} onClick={onManage}>{manageLabel}</Button>
     </div>
-    {(manageBody || hints) && <div className="grid gap-3 px-(--card-inset) pb-3">{manageBody}{hints}</div>}
-    {problem && <p role="alert" className="m-0 px-(--card-inset) pb-3 text-sm text-destructive">{action === 'permissions' ? linkOAuthPermissions(problem, appId) : problem}</p>}
-    {action === 'update' && <div className="px-(--card-inset) pb-3"><Button size="sm" type="button" disabled={busy} onClick={onUpdate}>Update the Slack app</Button></div>}
-    {projects.length === 0 && <p className="m-0 px-(--card-inset) pb-3 text-sm">
+    {(manageBody || hints) && <div className="grid gap-3 px-(--card-inset) py-3">{manageBody}{hints}</div>}
+    {problem && <p role="alert" className="m-0 px-(--card-inset) py-3 text-sm text-destructive">{action === 'permissions' ? linkOAuthPermissions(problem, appId) : problem}</p>}
+    {action === 'update' && <div className="px-(--card-inset) py-3"><Button size="sm" type="button" disabled={busy} onClick={onUpdate}>Update the Slack app</Button></div>}
+    {projects.length === 0 && <p className="m-0 px-(--card-inset) py-3 text-sm">
       <a className="underline underline-offset-4" href="#settings/projects">Create a project in {PRODUCT_NAME}</a>
       {' '}before choosing Slack channels.
     </p>}
