@@ -1010,7 +1010,7 @@ export function Detail({
               data-thread-project-chip
               title={threadContext.projectName}
               className={cn(
-                "max-w-full truncate rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground",
+                "line-clamp-2 max-w-full break-words rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground",
                 matchesActiveProject && "lg:hidden",
               )}
             >

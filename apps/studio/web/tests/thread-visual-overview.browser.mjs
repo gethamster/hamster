@@ -873,7 +873,7 @@ try {
   await setTheme(page, 'dark');
   await capture(page, 'overview-active-narrow-dark.png');
   await setTheme(page, 'light');
-  // A project name can be 200 characters: it ends in an ellipsis instead of widening the page.
+  // A project name can be 200 characters: it takes two lines and ends in an ellipsis instead of widening the page.
   // Only light pictures here, so the before-and-after card has one switch and not two.
   projectName = 'Customer onboarding & Benachrichtigungseinstellungen (EMEA) 2026, with the billing move and the new sign-in';
   currentThread = { ...currentThread, media: currentThread.media.filter(item => !/dark/i.test(item.pair ?? '')) };
@@ -884,6 +884,8 @@ try {
   assert.equal(await longChip.getAttribute('title'), projectName, 'A cut project name can still be read in full');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'A long project name does not widen the page at 390px');
   assert.ok(await longChip.evaluate(chip => chip.getBoundingClientRect().right <= window.innerWidth), 'A long project name stays on the page at 390px');
+  const chipLines = await longChip.evaluate(chip => { const style = getComputedStyle(chip); return Math.round((chip.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight)); });
+  assert.equal(chipLines, 2, 'A long project name takes two lines at 390px, where nothing can hover to read the rest');
   // The card says the whole of what was built, with its view switch under it.
   const builtLabel = await asBuiltCard.locator('[data-visual-card-header="asbuilt"]').evaluate(header => {
     const label = header.querySelector('.font-semibold').getBoundingClientRect();
