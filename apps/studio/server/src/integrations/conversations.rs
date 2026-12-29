@@ -2177,7 +2177,7 @@ async fn history_from(
     // sends a person's words, and the page shows it under its recorded sender only. The most
     // recent 500, which covers every message a page shows. Only messages sent on to Chief:
     // a refused or withdrawn one stays its sender's.
-    let said: Vec<(Option<String>, Option<String>, Uuid, Option<Value>)> = sqlx::query_as(
+    let said: Vec<Said> = sqlx::query_as(
         "SELECT b.request->>'text',u.name,b.actor_id,b.request->'attachments' FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' AND b.state IN ('dispatching','unknown','complete') ORDER BY b.updated_at DESC LIMIT 500",
     )
     .bind(conversation.org)
@@ -2236,6 +2236,9 @@ async fn history_from(
     }
     Ok(projection)
 }
+/// A message on record: its text, its sender's name and id, and the pictures sent with it.
+type Said = (Option<String>, Option<String>, Uuid, Option<Value>);
+
 // A stream stays with the binding that opened it. Checking its liveness is read-only
 // so arriving chunks cannot contend on the workspace's activity row.
 async fn active_stream_route(state: &AppState, binding: Option<Uuid>) -> AppResult<bool> {

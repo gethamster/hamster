@@ -419,10 +419,13 @@ const AFTER: [&str; 5] = [
     "\n\nThis message came directly from the member in a Slack direct message via the ",
 ];
 
-/// The beginning of the words in `text`, a message from Slack with [`WORDING`] around them, as a
-/// list shows it. `None` when they cannot be told apart for certain.
-pub(super) fn first_words(text: &str) -> Option<String> {
-    cut(text).map(|words| words.chars().take(300).collect())
+/// The beginning of the words of a message from Slack that may hold [`WORDING`], as a list shows it:
+/// of the `words` it keeps, or else of those in its `text`. `None` when they cannot be told apart
+/// for certain.
+pub(super) fn first_words(text: &str, words: Option<&str>) -> Option<String> {
+    words
+        .map_or_else(|| cut(text), without_decision)
+        .map(|words| words.chars().take(300).collect())
 }
 
 /// The sender's words in the text of a stored message from Slack, in every wording Studio has

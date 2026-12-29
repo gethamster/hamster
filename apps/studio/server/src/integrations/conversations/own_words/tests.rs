@@ -733,6 +733,50 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     assert_eq!(listed("happened").await?.len(), 1);
 
+    // The list of conversations, its search and a title before there is one hold no more.
+    let mut lists = Vec::new();
+    for word in [None, Some("happened"), Some("lunch")] {
+        let filter = summary::Filter {
+            words: summary::Filter::words(word),
+            limit: 25,
+            ..Default::default()
+        };
+        let (pool, asker) = (&place.state.pool, place.asker.user_id);
+        lists.push(summary::list(pool, org, project, asker, &filter, "http://localhost").await?);
+    }
+    let seen = json!(lists).to_string();
+    assert_eq!((lists[0].len(), lists[1].len()), (1, 1), "{seen}");
+    let opening = lists[0][0]["firstAsk"].as_str().unwrap_or_default();
+    assert!(opening.ends_with("What happened here?"), "{seen}");
+    assert!(!seen.contains(EARLIER), "{seen}");
+    assert!(
+        lists[2].is_empty(),
+        "found by another person's word: {seen}"
+    );
+
+    // Words saved before the line about a decision was left out of them.
+    sqlx::query("UPDATE backend_operations SET request=jsonb_set(request,'{chat,words}',to_jsonb($2::text)) WHERE resource_id=$1 AND operation_id='now'")
+        .bind(chief)
+        .bind("Edwin: [Context: Team decision proposal \"Use one queue\" (documentId: 1, standing: open)]\nWhat happened here?")
+        .execute(&pool)
+        .await?;
+    let filter = summary::Filter {
+        limit: 25,
+        ..Default::default()
+    };
+    let (db, member) = (&place.state.pool, place.asker.user_id);
+    let listed = summary::list(db, org, project, member, &filter, "http://localhost").await?;
+    let listed = json!(listed).to_string();
+    let page = place.read(place.asker).await?;
+    assert!(
+        page.iter().all(|(_, seen)| !seen.contains("Use one queue")),
+        "DECISION LINE ON THE PAGE"
+    );
+    assert!(
+        !listed.contains("Use one queue"),
+        "DECISION LINE IN THE LIST: {listed}"
+    );
+
     // The session ends. The next one goes on from the whole text, and nothing more is shown.
     place.harness.expire_sessions();
     place
