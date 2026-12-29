@@ -62,6 +62,8 @@ pub(crate) use spend::instance_settings_page;
 mod start_image;
 pub(crate) mod usage;
 mod validation;
+#[cfg(test)]
+pub(crate) use validation::tests::check_refresh_completion;
 mod verdict_refresh;
 pub(crate) use verdict_refresh::check_has_no_sandbox;
 pub use verdict_refresh::settle_checks_without_sandbox;
