@@ -58,7 +58,7 @@ impl EventOutcome {
 }
 /// How long an ask may stay open (working or waiting for answers in Studio) before the thread
 /// stops following it.
-const ASK_LIMIT_HOURS: i32 = 24;
+pub(super) const ASK_LIMIT_HOURS: i32 = 24;
 /// How often finished rows are deleted.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 /// Delay after startup before the first Slack app update notice check.

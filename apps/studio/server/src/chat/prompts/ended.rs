@@ -29,6 +29,20 @@ const NOT_SENT: &str = "This question ended, so your answer was not sent. Send i
 /// As [`NOT_SENT`], where Slack cannot carry the conversation on.
 const NOT_SENT_HERE: &str = "This question ended, so your answer was not sent.";
 
+/// The card's note when only its Slack thread stopped following the question: it is still open.
+const UNFOLLOWED: &str = "Slack stopped following this question after 24 hours. Answer it in Hamster, or send your answer as a message in this thread.";
+
+/// As [`UNFOLLOWED`], where Slack cannot carry the conversation on.
+const UNFOLLOWED_HERE: &str =
+    "Slack stopped following this question after 24 hours. Answer it in Hamster.";
+
+/// What the person is told beside the [`UNFOLLOWED`] card.
+const NOT_TAKEN: &str =
+    "Your answer was not sent. Answer in Hamster, or send it as a message in this thread.";
+
+/// As [`NOT_TAKEN`], where Slack cannot carry the conversation on.
+const NOT_TAKEN_HERE: &str = "Your answer was not sent. Answer in Hamster.";
+
 /// Whether `prompt` is an open Chief question that can no longer be answered.
 pub(super) async fn is_ended(state: &AppState, prompt: &Prompt) -> AppResult<bool> {
     if prompt.kind != "discovery_input" || prompt.state != "open" {
@@ -85,31 +99,38 @@ pub(super) async fn pass_by(
     .bind(prompt.target)
     .execute(&state.pool)
     .await?;
-    close_card(state, install, prompt, event_id).await
+    close_card(state, install, prompt, event_id, ENDED).await
 }
 
 /// Refuses a click on the card of a question its thread stopped following: the thread would not
-/// show what Chief says to the answer. The card closes as an ended one does, nothing goes to the
-/// agent, and the person is told the returned sentence.
+/// show what Chief says to the answer. The card closes and says where the question can still be
+/// answered, nothing goes to the agent, and the person is told the returned sentence.
 pub(super) async fn refuse_click(
     state: &AppState,
     install: &Install,
     prompt: &Prompt,
     event_id: &str,
 ) -> AppResult<&'static str> {
-    close_card(state, install, prompt, event_id).await?;
-    let (_, sentence) = notes(false, carries_on(prompt));
+    let (card, sentence) = if carries_on(prompt) {
+        (UNFOLLOWED, NOT_TAKEN)
+    } else {
+        (UNFOLLOWED_HERE, NOT_TAKEN_HERE)
+    };
+    close_card(state, install, prompt, event_id, card).await?;
     Ok(sentence)
 }
 
-/// Closes `prompt`'s card with the plain ending.
+/// Closes `prompt`'s card with `note`.
 async fn close_card(
     state: &AppState,
     install: &Install,
     prompt: &Prompt,
     event_id: &str,
+    note: &str,
 ) -> AppResult<()> {
-    if settle(&state.pool, prompt.id, "closed", outcome(event_id)).await? {
+    let mut outcome = outcome(event_id);
+    outcome["note"] = json!(note);
+    if settle(&state.pool, prompt.id, "closed", outcome).await? {
         touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
     }
     if let Err(error) = show_prompt_outcome(state, install, prompt.id).await {
@@ -146,7 +167,7 @@ pub(super) async fn reply(
         pass_by(state, install, prompt, event_id).await?;
     } else {
         // The agent refused a teammate's answer to a private question: only their card closes.
-        close_card(state, install, prompt, event_id).await?;
+        close_card(state, install, prompt, event_id, ENDED).await?;
     }
     Ok(None)
 }
@@ -300,6 +321,14 @@ mod tests {
         assert_eq!(notes(true, true), (CARRIED_ON, ""));
         // A teammate's question, or one asked in Hamster: no step that Slack cannot take.
         assert_eq!(notes(false, false), (ENDED, NOT_SENT_HERE));
+    }
+
+    #[test]
+    fn a_question_slack_stopped_following_names_the_limit_and_never_reads_as_ended() {
+        let limit = format!("after {} hours", worker::ASK_LIMIT_HOURS);
+        for card in [UNFOLLOWED, UNFOLLOWED_HERE] {
+            assert!(card.contains(&limit) && !card.contains("ended"), "{card}");
+        }
     }
 
     #[test]
