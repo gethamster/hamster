@@ -27,6 +27,7 @@
 .markdown-view img { max-width: 100%; height: auto; border-radius: var(--radius-control); }
 .markdown-view .markdown-image-fallback { color: var(--muted-foreground); font-style: italic; }
 .markdown-table { overflow-x: auto; margin: 0 0 var(--space-3); }
+.markdown-table:focus-visible { box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 50%, transparent); }
 .markdown-table table { border-collapse: collapse; font-size: var(--text-body); line-height: var(--text-body--line-height); overflow-wrap: normal; }
 .markdown-table :is(th, td) { border: 1px solid var(--border); padding: var(--space-1) var(--space-2); text-align: left; vertical-align: top; }
 .markdown-table th { background: var(--muted); font-weight: var(--weight-semibold); }

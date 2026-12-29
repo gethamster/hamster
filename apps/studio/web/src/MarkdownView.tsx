@@ -48,7 +48,7 @@ const components: Components = {
     }
     return <img {...props} src={safeSrc} alt={alt ?? ""} />;
   },
-  table: ({ node: _, ...props }) => <div className="markdown-table"><table {...props} /></div>,
+  table: ({ node: _, ...props }) => <div className="markdown-table" tabIndex={0} role="region" aria-label="Table"><table {...props} /></div>,
 };
 
 /** Read-only OKF Markdown (CommonMark + GFM). Raw HTML is never interpreted, unsafe link
