@@ -9,7 +9,7 @@ import { FilterPill } from './components/FilterPill';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
-import { SettingsStatus, SettingsActions, SettingsNote, SettingsRow } from './components/SettingsSection';
+import { SettingsStatus, SettingsActions, SettingsLoadError, SettingsNote, SettingsRow } from './components/SettingsSection';
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { LoadingPulse } from './components/LoadingPulse';
 import { PanelAddAction } from './components/PanelAddAction';
@@ -191,7 +191,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} disabled={alertsBusy} onChange={setFilterEnvironment}
       options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !data.addRefusal && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
     <div className="grid min-w-0 gap-5">
-    {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
+    {error && <SettingsLoadError message={error} onRetry={!data && !refused ? () => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); } : undefined} />}
     {canManageAccess && data?.addRefusal && <SettingsNote>{data.addRefusal}{elsewhere && <> <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(elsewhere.id)}/telemetry`}>Open Telemetry in {elsewhere.name}</a></>}</SettingsNote>}
     {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}
     {loading && <LoadingPulse label="Loading telemetry credentials…" />}

@@ -12,7 +12,7 @@ import { Textarea } from './components/ui/textarea';
 import { PanelAddAction } from './components/PanelAddAction';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
-import { SettingsRow, SettingsSection, SettingsStatus, SettingsActions } from './components/SettingsSection';
+import { SettingsLoadError, SettingsRow, SettingsSection, SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -112,7 +112,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     </>} />
     {records && !secretsAvailable && <div id={secretStoreId}><SettingsStatus label="Secret store unavailable" /></div>}
     <SettingsSection className="gap-3">
-    {error && errorTarget === 'variables' && !form && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!records && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => { setError(''); void load().catch(failure => setError(userMessage(failure))); }}>Try again</Button>}</div>}
+    {error && errorTarget === 'variables' && !form && <SettingsLoadError message={error} onRetry={!records ? () => { setError(''); void load().catch(failure => setError(userMessage(failure))); } : undefined} />}
     <StatusRegion className={notice ? 'text-sm' : 'sr-only'}>{notice}</StatusRegion>
     {form && <form className={formClass} aria-describedby={error && errorTarget === 'variables' ? errorId : undefined} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : undefined); }}>
       <Field label="Name"><Input required autoFocus maxLength={128} pattern="[A-Z_][A-Z0-9_]*" value={form.name}

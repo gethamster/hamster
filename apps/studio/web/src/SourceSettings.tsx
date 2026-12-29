@@ -18,7 +18,7 @@ import {PillPicker} from './components/PillPicker';
 import {ProjectSettings, type ProjectSettingsProps} from './components/ProjectSettings';
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
-import {SettingsActions,SettingsNote,SettingsRow,SettingsSection,SettingsStatus} from './components/SettingsSection';
+import {SettingsActions,SettingsLoadError,SettingsNote,SettingsRow,SettingsSection,SettingsStatus} from './components/SettingsSection';
 import {CopyValue} from './components/CopyValue';
 import {PanelAddAction} from './components/PanelAddAction';
 import {LoadingPulse} from './components/LoadingPulse';
@@ -233,7 +233,7 @@ function OurGit({org,project,source:data,githubReady,canAdminister,refresh}:{org
  const choices=names.map(fullName=>({key:fullName,fullName,defaultBranch:current.find(repo=>repo.fullName===fullName)?.defaultBranch??data.ourGitRepositories.find(repo=>repo.fullName===fullName)?.baseBranch??'main'}));
  const loading=enrollment&&(availableQuery.isLoading||(!availableQuery.data&&availableQuery.isFetching));
  return <div className="grid gap-5" aria-busy={busy}>{error&&!form&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
-  {listError&&<div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{listError}</p><Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>void availableQuery.refetch()}>Try again</Button></div>}
+  {listError&&<SettingsLoadError message={listError} onRetry={()=>void availableQuery.refetch()} />}
   <SettingsSection label="Repositories" className="[&>div:first-child]:flex-wrap" actions={<>
    {!form&&!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>{setError('');setEditing(true)}}>Select repositories</Button>}
    {!editing&&data.ourGitCreationAvailable&&<>
