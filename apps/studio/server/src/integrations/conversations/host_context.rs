@@ -64,8 +64,8 @@ pub(crate) fn speaker_name(raw: &str) -> String {
 }
 
 /// `system_shared` fence markers, mirrored for the same reason as [`PREFIX`].
-const FENCE_OPEN: &str = "<<<untrusted-data";
-const FENCE_CLOSE: &str = "<<<end-untrusted-data>>>";
+pub(super) const FENCE_OPEN: &str = "<<<untrusted-data";
+pub(super) const FENCE_CLOSE: &str = "<<<end-untrusted-data>>>";
 const MAX_LABEL_CHARS: usize = 120;
 
 const MAX_DIRECTORY_PROJECTS: usize = 20;

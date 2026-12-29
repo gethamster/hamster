@@ -34,6 +34,7 @@ mod delivery_lock_smoke;
 pub(crate) mod fake_harness;
 mod followed;
 pub(crate) mod host_context;
+pub(crate) mod own_words;
 pub(crate) mod questions;
 pub(crate) mod reader_tool;
 pub(crate) mod readers;
@@ -2144,6 +2145,8 @@ async fn history_from(
         });
     }
     let page = transcripts::events(&state.pool, id, before).await?;
+    // Read after the events, so that every message in them has its record.
+    let shown = own_words::load(&state.pool, id).await?;
     // The stored title, so a reader (who has no list entry for it) sees the same title, and
     // for a reader the starter's name, whose messages are theirs and not the reader's.
     let (title, starter): (Option<String>, Option<String>) = sqlx::query_as(
@@ -2183,7 +2186,7 @@ async fn history_from(
             .rev()
             .filter_map(|(text, name, sender)| {
                 Some(json!({
-                    "text": text?,
+                    "text": shown.message(&text?),
                     "speaker": name
                         .map(|n| host_context::speaker_name(&n))
                         .filter(|n| !n.is_empty()),
@@ -2192,8 +2195,21 @@ async fn history_from(
             })
             .collect::<Vec<_>>()
     );
-    projection["events"] = json!(page.events);
-    projection["pendingMessages"] = json!(admission::pending(state, conversation, actor).await?);
+    projection["events"] = page
+        .events
+        .into_iter()
+        .map(|event| shown.event(event))
+        .collect();
+    projection["pendingMessages"] = admission::pending(state, conversation, actor)
+        .await?
+        .into_iter()
+        .map(|mut pending| {
+            if let Some(text) = pending["text"].as_str() {
+                pending["text"] = json!(shown.message(text));
+            }
+            pending
+        })
+        .collect();
     // Older stored events remain; fetch them with `?before=` (never from the harness).
     projection["before"] = json!(page.before);
     // A required-fresh read can wait on the harness while access or source audiences
@@ -2350,6 +2366,7 @@ async fn stream(
         ));
     }
     let route_binding = conversation.minion.as_ref().map(|route| route.binding);
+    let pool = state.pool.clone();
     // An open thread page asks for nothing else while it has a stream, so it must learn that the
     // workspace stopped, or that the conversation goes on in a newer session. Chief's own page
     // wakes Chief when its stream ends: there it stays open.
@@ -2402,6 +2419,7 @@ async fn stream(
         },
     );
     let stream = crate::intelligence::outbound_connections::redacted_stream(stream);
+    let stream = own_words::live(stream, pool, id);
     let mut output = (StatusCode::OK, Body::from_stream(stream)).into_response();
     output.headers_mut().insert(
         header::CONTENT_TYPE,

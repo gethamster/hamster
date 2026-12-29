@@ -202,7 +202,7 @@ export type AgentMessage = {id:string;role:string;author?:string;text:string;mod
  * `AgentMessage` changes in a way an older kept copy cannot render. */
 export const CONVERSATION_SLOT = {
   name: "conversation",
-  version: 1,
+  version: 2,
   valid: (kept: AgentMessage[]) => Array.isArray(kept) && kept.every(message => typeof message?.id === "string" && typeof message.text === "string"),
 };
 
