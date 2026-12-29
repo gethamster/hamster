@@ -6368,12 +6368,14 @@ pub(super) async fn route_reply(
                 )
                 .await?;
                 // Words under questions the thread no longer waits on are an ordinary message.
-                // Only a choice one of them offered is still meant for it.
+                // Only a choice that an ended one offered is still meant for it: it carries the
+                // conversation on (`ended::reply`). A question the thread stopped following takes
+                // no words from here, because nobody would post what Chief says to the answer.
                 let (mut over, mut asking) = (Vec::new(), Vec::new());
                 for row in open_rows {
-                    if ended::is_over(state, &row, message).await? {
+                    if ended::is_ended(state, &row).await? {
                         over.push(row);
-                    } else {
+                    } else if !ended::is_over(state, &row, message).await? {
                         asking.push(row);
                     }
                 }
