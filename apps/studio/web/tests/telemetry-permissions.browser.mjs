@@ -195,7 +195,7 @@ try {
   const replaced = await open(true, [shop, { ...shop, id: 'credential-6', name: 'new-shop' }, { ...shop, id: 'credential-7', revoked_at: '2026-12-23T14:30:00Z', last_received_at: '2026-12-23T14:00:00Z' }], undefined, {}, {
     applications: [{ name: 'shop', environment: 'production', state: 'stopped', lastReceivedAt: '2026-12-23T14:00:00Z' }, { name: 'new-shop', environment: 'production', state: 'never_sent', lastReceivedAt: null }],
   });
-  await replaced.telemetry.getByText(/^production · Last received .*2026.* with another token\. Check that your app uses this one\./).waitFor();
+  await replaced.telemetry.getByText(/^production · Last received Dec 2[34](, 2026)?, \d+:\d\d:00\s[AP]M with another token\. Check that your app uses this one\./).waitFor();
   assert.equal(await replaced.telemetry.getByText('production · Waiting for the first telemetry batch', { exact: false }).count(), 1, 'Only the application that never sent waits for its first batch');
   assert.deepEqual(replaced.errors, []);
   await replaced.page.close();

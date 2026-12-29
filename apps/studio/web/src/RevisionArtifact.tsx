@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { revisionVersions } from "./thread-timeline.mjs";
 import type { RevisionStep, RunEntry } from "./revision-runs.mjs";
 import type { DocumentView } from "./knowledge-types";
+import { dateAndTime } from "./reader-dates.mjs";
 
 const meta = "text-xs text-muted-foreground";
 
@@ -39,7 +40,7 @@ export function RevisionArtifact({ projectId, entry, onOpenCurrent, onClose, loa
   const before = useVersion(projectId, versions?.previousDocumentId, versions?.previousRevision, loaded);
   const body = (found?: string) => found ? splitFrontmatter(found).body : "";
   const title = entry.about?.title || "Proposal";
-  const when = new Date(entry.at).toLocaleString();
+  const when = dateAndTime(entry.at);
   // The tabs and actions stay put, as a knowledge document's do; the title, summary and text scroll below them.
   return <section className="knowledge-document flex h-full min-h-0 w-full flex-col">
     <DocumentPaneToolbar title={<PageTabs<Mode> ariaLabel="Revision views" value={mode} onChange={setMode} items={[

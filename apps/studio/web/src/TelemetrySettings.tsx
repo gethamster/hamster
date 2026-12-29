@@ -26,6 +26,7 @@ import { SignalsHandoff } from './SignalsHandoff';
 import { TelemetryKeys } from './TelemetryKeys';
 import { IncidentDestinationsForm, useIncidentDestinations } from './IncidentDestinations';
 import { incidentAlertSummary, isProductionEnvironment } from './incident-destinations.mjs';
+import { dateAndSeconds } from './reader-dates.mjs';
 
 export { isProductionEnvironment };
 
@@ -172,10 +173,10 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const incidents = useIncidentDestinations(base, configured && hasProduction);
   const alerts = incidents.state;
   function received(item: RecordRow) {
-    if (item.last_received_at) return `Last received ${new Date(item.last_received_at).toLocaleString()}`;
+    if (item.last_received_at) return `Last received ${dateAndSeconds(item.last_received_at)}`;
     const application = item.scope === 'product' && data?.applications?.find(app => app.name === item.name?.trim() && app.environment === item.environment);
     if (!application || application.state !== 'stopped' || !application.lastReceivedAt) return 'Waiting for the first telemetry batch';
-    return `Last received ${new Date(application.lastReceivedAt).toLocaleString()} with another token. Check that your app uses this one.`;
+    return `Last received ${dateAndSeconds(application.lastReceivedAt)} with another token. Check that your app uses this one.`;
   }
   const isOpen = (item: RecordRow, task: 'alerts' | 'revoke') => panel?.id === item.id && panel.task === task;
   const toggle = (item: RecordRow, task: 'alerts' | 'revoke') => { setRevokedNotice(''); setPanel(isOpen(item, task) ? null : { id: item.id, task }); };

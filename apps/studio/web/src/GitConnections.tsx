@@ -17,23 +17,23 @@ import {
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { PRODUCT_NAME } from './product-name.mjs';
+import { dateAndSeconds, shortDate } from './reader-dates.mjs';
 
 const LABEL_MAX = 120;
 const ceilings = [{ id: 'write', name: 'Read and push' }, { id: 'read', name: 'Read only' }];
 const lifetimes = [{ id: '30', name: '30 days' }, { id: '7', name: '7 days' }];
-const day = (at: string) => new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 /** Where a connection was last used, or that it never was. */
 function lastUse(connection: GitConnection) {
   if (!connection.lastUsedAt) return 'Not used yet';
-  const when = new Date(connection.lastUsedAt).toLocaleString();
+  const when = dateAndSeconds(connection.lastUsedAt);
   return connection.lastUsedAddress ? `Last used ${when} from ${connection.lastUsedAddress}` : `Last used ${when}`;
 }
 
 function meta(connection: GitConnection) {
   const access = connection.ceiling === 'write' ? 'Read and push' : 'Read only';
-  const ends = connection.status === 'expired' ? `Expired ${day(connection.expiresAt)}` : `Expires ${day(connection.expiresAt)}`;
-  return `${access} · Created ${day(connection.createdAt)} · ${ends}`;
+  const ends = connection.status === 'expired' ? `Expired ${shortDate(connection.expiresAt)}` : `Expires ${shortDate(connection.expiresAt)}`;
+  return `${access} · Created ${shortDate(connection.createdAt)} · ${ends}`;
 }
 
 /**
@@ -113,7 +113,7 @@ export function GitConnections() {
         <p className="text-muted-foreground">Copy the token now. {PRODUCT_NAME} shows the token only one time.</p>
         <p>Copy the clone address from the project's Source page. Then run:</p>
         <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{gitSetupLines(data.gitUrl).join('\n')}</pre>
-        <p className="text-muted-foreground">Use the token as your Git password. It expires on {day(access.connection.expiresAt)}.</p>
+        <p className="text-muted-foreground">Use the token as your Git password. It expires on {shortDate(access.connection.expiresAt)}.</p>
         <Button type="button" size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={close}>Done</Button>
       </fieldset>}
     </form>}

@@ -12,6 +12,7 @@ import { EmptyList } from './components/EmptyList';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
+import { dateAndTime } from './reader-dates.mjs';
 
 type Email = { id: string; digest: string; subject: string; targetTitle: string; sender: string; text: string; expiresAt: string };
 
@@ -52,7 +53,7 @@ export function EmailConfirmations() {
       {emails.map(email => <DetailRow key={email.id} icon={<Mail size={18} />} title={email.subject || 'No subject'} meta={`From ${email.sender} · ${email.targetTitle}`} actions={<div className="flex gap-2">
         <Button variant="outline" disabled={!!busy} onClick={() => void respond(email, 'decline')}>{busy?.id === email.id && busy.decision === 'decline' ? 'Declining…' : 'Decline'}</Button>
         <Button disabled={!!busy || Date.parse(email.expiresAt) <= Date.now()} onClick={() => void respond(email, 'confirm')}>{busy?.id === email.id && busy.decision === 'confirm' ? 'Sending…' : 'Send to my agent'}</Button>
-      </div>}><div className="whitespace-pre-wrap break-words">{email.text}</div><p className="text-sm text-muted-foreground">Expires {new Date(email.expiresAt).toLocaleString()}</p></DetailRow>)}
+      </div>}><div className="whitespace-pre-wrap break-words">{email.text}</div><p className="text-sm text-muted-foreground">Expires {dateAndTime(email.expiresAt)}</p></DetailRow>)}
     </DividedList>}
   </PageContent></PageShell></div>;
 }

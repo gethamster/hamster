@@ -22,6 +22,10 @@ export const shortDate = (at, locale, now = new Date()) => written(at, locale, {
 export const dateAndTime = (at, locale, now = new Date(), more = {}) =>
   written(at, locale, { ...DAY, ...CLOCK, ...yearApart(at, now), ...more });
 
+/** "Nov 5, 5:32:05 PM", for a time a person compares with a log, such as a delivery.
+ * @param {string | Date | null | undefined} at */
+export const dateAndSeconds = at => dateAndTime(at, undefined, undefined, { second: "2-digit" });
+
 /** "5:32 PM". @param {string | Date | null | undefined} at @param {string} [locale] */
 export const clockTime = (at, locale) => written(at, locale, CLOCK);
 
