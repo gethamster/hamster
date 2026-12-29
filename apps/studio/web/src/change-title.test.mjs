@@ -33,6 +33,7 @@ test('a change shows its own description on the thread and its timeline, or none
 test('a list row reads a description as one line of plain text', () => {
   assert.equal(plainText('Adds **Save for later** and `count()`.\n\n- See [the cart](https://x.test/cart)'),
     'Adds Save for later and count(). See the cart');
+  assert.equal(plainText('Set `NODE_ENV`, keep ~40 connections and drop ~~the _old_ file~~.'), 'Set NODE_ENV, keep ~40 connections and drop the old file.');
 });
 
 test('a description under a row keeps its lines as plain text', () => {
