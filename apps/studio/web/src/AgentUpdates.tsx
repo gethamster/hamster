@@ -456,11 +456,9 @@ export function AgentUpdates({
             const delivery = deliveryStatus(destination, dateAndTime);
             const problem = delivery && !delivery.ok ? delivery.text : '';
 
-            const isError = feedback
-              ? !feedback.ok
-              : Boolean(problem);
-            const dotLabel = feedback ? feedback.label : problem || 'Active';
-            const dotTitle = feedback ? feedback.text : problem || 'Active';
+            const isError = Boolean(problem) || feedback?.ok === false;
+            const dotLabel = problem || feedback?.label || 'Active';
+            const dotTitle = problem || feedback?.text || 'Active';
             const statusDot = (
               <span
                 role="img"
@@ -502,7 +500,7 @@ export function AgentUpdates({
                         {feedback.text}
                       </span>
                     )}
-                    {!feedback && problem && <span className="text-destructive">{problem}</span>}
+                    {problem && <span className="text-destructive">{problem}</span>}
                     <span>
                       {[
                         eventsSummary,

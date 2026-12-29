@@ -119,6 +119,19 @@ try {
     await form.waitFor({ state: 'detached' });
   }
   assert.doesNotMatch(await card.innerText(), /The last delivery failed/, 'the card adds nothing about a failure its rows explain');
+  // A test that arrives does not touch the stored error, so it shows beside the error and never in place of it.
+  await page.route('**/api/v1/agent-connections/*/webhook/test', route => reply(route, { delivered: true, host: 'hooks.example.test' }));
+  for (const state of states.filter(state => state.id === 'failed' || state.id === 'delivered')) {
+    const row = card.getByRole('listitem').filter({ has: page.getByText(`Webhook ${state.id}`, { exact: true }) });
+    const refreshed = page.waitForResponse('**/api/v1/organizations/org-1/updates');
+    await row.getByRole('button', { name: /^Test/ }).click();
+    await refreshed;
+    await row.getByTestId('webhook-row-feedback').filter({ hasText: 'Test delivered to hooks.example.test.' }).waitFor();
+    const dot = row.getByTestId('webhook-status-dot');
+    assert.equal(await row.getByText(failed, { exact: true }).count(), state.error ? 1 : 0, `${state.id}: the stored error after a test`);
+    assert.deepEqual([await dot.getAttribute('data-status'), await dot.getAttribute('aria-label'), await dot.getAttribute('title')],
+      state.error ? ['error', failed, failed] : ['active', 'Test delivered', 'Test delivered to hooks.example.test.'], state.id);
+  }
 
   assert.deepEqual(errors, []);
   console.log('PASS Notification levels: agent and Slack rows show the API meaning as text, the picker describes each option, choosing one updates the row; with no levels from the server the picker still offers all three and no meaning shows');
