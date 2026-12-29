@@ -44,9 +44,12 @@ retained sandbox/supervisor OCI archives. The controller stages their exact
 successful build outputs using `openshell-runtime-images.json`; the importer’s
 `--runtime-images` input verifies those archives before recording complete payload
 provenance. The signed component includes the image bytes, so installation needs
-no private registry login. Local preparation checks the platform and pinned image
-references, loads the archives into Docker, and configures the gateway with their
-measured local image identities.
+no private registry login. The launcher first compares the component with its
+checksum in the signed catalog. Local preparation then checks the platform, accepts
+only image names from our release repository with a full digest, loads the archives
+into Docker, and configures the gateway with their measured local image identities.
+The names stand only in `openshell-runtime-images.json`: a component with new images
+needs no change in the launcher.
 
 The local owner initializer resumes the explicit P384 sandbox-key migration
 before the owner starts. It preserves sandbox IDs and workspace storage, retains

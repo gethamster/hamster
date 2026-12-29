@@ -166,6 +166,24 @@ fn readiness_urls(url: &str) -> Vec<String> {
 }
 const LIVENESS_PATH: &str = "/minio/health/live";
 const CLUSTER_PATH: &str = "/minio/health/cluster";
+/// `launch::command` checks the package of the program it runs. An initializer from another
+/// package can read the service's own one: `system sandbox prepare` takes the image names from
+/// the OpenShell package. So compare that package with its checksum in the signed catalog before
+/// the initializer reads it.
+fn verify_package_it_reads(catalog: &Catalog, init: &Initialise, state: &Path) -> Result<()> {
+    let own = &catalog.profile.services[&init.service].artifact;
+    let package = &catalog.profile.artifacts[own];
+    let runs_another = init.artifact.as_ref().is_some_and(|program| program != own);
+    let reads_own = init
+        .arguments
+        .iter()
+        .any(|argument| argument.contains(&package.sha256));
+    if runs_another && reads_own {
+        let root = paths::under(state, &format!("artifacts/{}", package.sha256))?;
+        native_profile::verify_prepared(&root, package)?;
+    }
+    Ok(())
+}
 fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
     for init in catalog
         .initialise
@@ -189,6 +207,7 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
             service.executable = executable.clone();
         }
         profile.validate()?;
+        verify_package_it_reads(catalog, init, state)?;
         let log_path = state.join(format!("{}-initialize.log", init.service));
         let deadline = Instant::now() + INITIALIZE_PATIENCE;
         loop {
@@ -1622,3 +1641,6 @@ mod identity_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod initializer_tests;
