@@ -161,6 +161,8 @@ export function useVirtualWindow({
   // Newly measured heights move every row below them, so the old scroll offset would pick other rows. The window
   // stays around the row a jump is heading for, or the one the reader is held at.
   const heldOffset = (scrollOffset: number, viewportHeight: number, averageRowHeight?: number) => {
+    // A row past the end of a list that got shorter never mounts, and would hold the window there.
+    if ((pendingScrollIndexRef.current ?? 0) >= count) pendingScrollIndexRef.current = null;
     const target = pendingScrollIndexRef.current;
     const anchor = target == null && anchoring && holdsAnchor() ? anchorRef.current : null;
     if (target == null && !anchor) return scrollOffset;
