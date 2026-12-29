@@ -718,6 +718,10 @@ try {
     // Clear filter: both noodler and alpha-service are still checked!
     await filter.fill('');
     assert.equal(await log.getByRole('checkbox', { name: 'noodler' }).isChecked(), true, 'initial selection survives filtering.');
+    await filter.fill('ALPHA');
+    await filter.press('Escape');
+    assert.equal(await filter.inputValue(), '', 'Escape empties the search and leaves the picker open.');
+    assert.equal(await log.getByRole('checkbox', { name: 'noodler' }).isChecked(), true, 'initial selection survives Escape.');
     assert.equal(await log.getByRole('checkbox', { name: 'alpha-service' }).isChecked(), true, 'new selection survives filtering.');
     // Toggling a repo from gethamster shows cross-org replace warning.
     await log.getByRole('checkbox', { name: 'oss-system' }).check();
