@@ -145,8 +145,21 @@ try {
     }, `entry:message-${waiting}`);
     assert.ok(landed.bubble && landed.bubble[0] >= landed.pane[0] && landed.bubble[1] <= landed.pane[1],
       `Answer shows message ${waiting} of ${count} at ${viewport.width}px${fromKeyEvents ? ' after Key events' : ''}: ${JSON.stringify(landed)}`);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), `entry:message-${waiting}`, `Focus is on message ${waiting} of ${count} at ${viewport.width}px`);
     await capture(`answer-${waiting}-of-${count}-${viewport.width}${fromKeyEvents ? '-after-key-events' : ''}`);
   }
+  // A person who is typing when the message shows keeps their field.
+  await page.setViewportSize(desktop);
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${threadId}`);
+  const answer = chat.locator('[data-overview-milestone-key^="help:message-"]').filter({ hasText: 'Answer' }).last();
+  await answer.waitFor();
+  const field = chat.locator('.chat-composer textarea');
+  await field.focus();
+  await answer.evaluate(button => button.click());
+  await chat.locator('.chat-message[data-highlighted]').waitFor();
+  await page.keyboard.type('One retry');
+  assert.equal(await field.inputValue(), 'One retry', 'A jump does not take the field from a person who is typing');
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

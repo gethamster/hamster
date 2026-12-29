@@ -342,6 +342,8 @@ export function Detail({
   const pendingJumpRef = useRef<MilestoneTarget | null>(null);
   useEffect(() => {
     if (!highlightedMessageId) return;
+    // A keyboard or screen reader goes on from the message a jump showed; a person who is typing keeps their field.
+    if (!document.activeElement?.matches("input, textarea, [contenteditable]")) document.getElementById(highlightedMessageId)?.focus({ preventScroll: true });
     const timer = window.setTimeout(() => setHighlightedMessageId(null), 1800);
     return () => window.clearTimeout(timer);
   }, [highlightedMessageId]);
