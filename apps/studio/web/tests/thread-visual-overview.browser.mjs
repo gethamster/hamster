@@ -343,7 +343,7 @@ const server = createServer(async (req, res) => {
       user: { id: 'u-max', name: 'Max Tuzzolino' },
       csrfToken: 'fixture',
       organizations: [{ id: 'org-1', name: 'Hamster' }],
-      projects: [{ id: 'proj-sys', orgId: 'org-1', name: 'System' }],
+      projects: [{ id: 'proj-sys', orgId: 'org-1', name: projectName }],
     });
   }
   if (path === '/api/v1/intelligence/presentation') return json({});
@@ -418,6 +418,7 @@ const base = `http://127.0.0.1:${port}`;
 
 let browser;
 const consoleErrors = [];
+let projectName = 'System';
 const pageErrors = [];
 
 async function setTheme(page, theme) {
@@ -872,6 +873,23 @@ try {
   await setTheme(page, 'dark');
   await capture(page, 'overview-active-narrow-dark.png');
   await setTheme(page, 'light');
+  // The before-and-after header keeps the whole of what was built, with its view switch under it.
+  const builtLabel = await asBuiltCard.locator('[data-visual-card-header="asbuilt"]').evaluate(header => {
+    const label = header.querySelector('.font-semibold').getBoundingClientRect();
+    const view = header.lastElementChild.getBoundingClientRect();
+    return { label: [label.left, label.right, label.bottom].map(Math.round), view: [view.left, view.top].map(Math.round) };
+  });
+  assert.ok(builtLabel.view[1] >= builtLabel.label[2] || builtLabel.view[0] >= builtLabel.label[1], `The view switch does not cover what was built (${JSON.stringify(builtLabel)})`);
+  // A project name can be 200 characters: it ends in an ellipsis instead of widening the page.
+  projectName = 'Customer onboarding & Benachrichtigungseinstellungen (EMEA) 2026, with the billing move and the new sign-in';
+  await page.goto('about:blank');
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  const longChip = page.locator('[data-thread-project-chip]');
+  await longChip.waitFor();
+  assert.equal(await longChip.getAttribute('title'), projectName, 'A cut project name can still be read in full');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'A long project name does not widen the page at 390px');
+  assert.ok(await longChip.evaluate(chip => chip.getBoundingClientRect().right <= window.innerWidth), 'A long project name stays on the page at 390px');
+  projectName = 'System';
   await page.setViewportSize({ width: 1440, height: 1000 });
 
   // 2. Heavy settled scenario — Needs attention collapses completely when remaining === 0, >6 Completed overflow, >6 Discussion earlier disclosure.
