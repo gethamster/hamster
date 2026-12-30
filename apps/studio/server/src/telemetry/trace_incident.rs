@@ -11,16 +11,18 @@ use uuid::Uuid;
 const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 const ROUTE_MAX: usize = 200;
 /// A part of a route template: a word, a version, or a placeholder such as `{id}` or `:id`.
-/// Signals names traces by the same rule. Some applications send a raw path as the route, so
-/// any other part, such as a number or an ID, is hidden.
+/// Some applications send a raw path as the route, so any other part, such as a number or an
+/// ID, is hidden, and so is a part with three or more digits. Signals names traces by the same
+/// rule.
 static ROUTE_PART: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[A-Za-z][A-Za-z_-]*|v[0-9]+|[*]+|[\[{(<:$][A-Za-z0-9_.:<>(){}\[\]*-]*)$")
         .expect("route part pattern")
 });
 
 /// The newest open incident of this project whose evidence names `trace`, from one bounded
-/// read made as `actor`. `None` when there is none or it cannot be read: an investigation
-/// never waits for it or fails with it.
+/// read made as `actor`. `None` when there is none or it cannot be read within
+/// [`READ_LIMIT`]: the investigation then starts without it, so a slow read can delay the start
+/// by that long but never fails it.
 pub(super) async fn matching(
     state: &AppState,
     actor: Uuid,
@@ -85,7 +87,7 @@ fn summary(origin: &str, project: Uuid, incident: &Value) -> Option<Value> {
         summary.insert("requests".into(), json!(requests));
     }
     // A shortened list of groups would give too low a count.
-    if product["errors_truncated"] != true {
+    if product["errors_truncated"] != true && evidence["fleet"]["errors_truncated"] != true {
         let count = errors(incident)
             .iter()
             .filter_map(|error| error["count"].as_u64())
@@ -99,7 +101,8 @@ fn summary(origin: &str, project: Uuid, incident: &Value) -> Option<Value> {
 fn masked(route: &str) -> String {
     let path = route.split(['?', '#']).next().unwrap_or_default();
     let parts = path.split('/').map(|part| {
-        if part.is_empty() || ROUTE_PART.is_match(part) {
+        let digits = part.bytes().filter(u8::is_ascii_digit).count();
+        if part.is_empty() || (digits < 3 && ROUTE_PART.is_match(part)) {
             part
         } else {
             "*"
@@ -120,9 +123,24 @@ mod tests {
             ("/internal/models/claim", "/internal/models/claim"),
             ("/api/v1/orders/{id}/:item", "/api/v1/orders/{id}/:item"),
             ("/orders/48213/ann@example.com?token=x", "/orders/*/*"),
+            ("/orders/v88231234/:9f8a7b6c", "/orders/*/*"),
             ("/runs/2f1c0c9e-8a55-4f0e-9d0e-5f3c1f0a7b11", "/runs/*"),
         ] {
             assert_eq!(masked(route), shown);
+        }
+    }
+
+    #[test]
+    fn a_shortened_list_of_errors_gives_no_count() {
+        for group in ["product", "fleet"] {
+            let mut incident = json!({"id":Uuid::new_v4(),"evidence":{}});
+            incident["evidence"][group] = json!({"errors":[{"count":5}]});
+            let count = |incident| {
+                summary("http://localhost", Uuid::new_v4(), incident).unwrap()["errors"].clone()
+            };
+            assert_eq!(count(&incident), 5);
+            incident["evidence"][group]["errors_truncated"] = json!(true);
+            assert_eq!(count(&incident), Value::Null);
         }
     }
 

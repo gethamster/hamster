@@ -1377,7 +1377,8 @@ fn parse_analysis(text: &str, incident: bool) -> Option<Analysis> {
             .any(|id| !known.contains(&id.as_str()))
         || result.evidence_ids.len() > known.len()
         || (result.outcome == Outcome::Suggested
-            && (result.evidence_ids.is_empty() || result.observations.is_empty()))
+            && (!result.evidence_ids.iter().any(|id| id == "evidence-1")
+                || result.observations.is_empty()))
     {
         return None;
     }
@@ -1796,6 +1797,10 @@ mod tests {
         assert!(parse_analysis(&reply(json!([])), false).is_none());
         let both = reply(json!(["evidence-1", "evidence-2"]));
         assert!(parse_analysis(&both, true).is_some());
+        assert!(
+            parse_analysis(&reply(json!(["evidence-2"])), true).is_none(),
+            "a suggestion rests on the trace itself"
+        );
         assert!(
             parse_analysis(&both, false).is_none(),
             "no incident was attached"
