@@ -516,6 +516,21 @@ impl ThreadKey {
         }
         out
     }
+
+    /// The one change that says where the thread stands now, whatever came before it. Work that
+    /// ended without finishing says so unless its change merged; an open question comes before
+    /// everything else that still runs; else the newest step, which is where its change stands.
+    pub fn standing(&self) -> Option<&'static str> {
+        let changes = Self::changes(None, self);
+        let says = |change: &'static str| changes.contains(&change).then_some(change);
+        let newest = changes.last().copied();
+        match self.state.as_str() {
+            "completed" => newest,
+            "failed" | "stopped" => says("merged").or(says("failed")).or(says("stopped")),
+            "blocked" => says("question").or(says("merged")).or(says("blocked")),
+            _ => says("question").or(newest),
+        }
+    }
 }
 
 impl ThreadKey {
@@ -552,6 +567,14 @@ impl ThreadKey {
             .filter(|(_, source)| !(said_merged && *source == "merged"))
             .filter_map(|(id, source)| Some((source_event(source)?, id.clone())))
             .collect()
+    }
+}
+
+/// Puts a thread's wait in line for a sandbox where its chat card reads what it does now.
+pub fn show_sandbox_wait(status: &mut Value) {
+    if status["attention"]["waitingFor"]["sandboxQueue"] == true {
+        status["progress"] = status["attention"]["waitingFor"]["message"].clone();
+        status["sandboxQueue"] = json!(true);
     }
 }
 
@@ -2381,6 +2404,44 @@ mod tests {
             None => Value::Null,
         };
         status
+    }
+
+    /// Read once, a thread says where it stands now, not each step that led there.
+    #[test]
+    fn a_thread_stands_where_it_is_now() {
+        let open = json!([{"id":"q","question":"Which?","answer":null}]);
+        let stands = |state: &str, questions: &Value, change: Option<&str>| {
+            let mut status = delivered(change.map(|state| (state, true)));
+            status["state"] = json!(state);
+            status["questions"] = questions.clone();
+            ThreadKey::of(&status).standing()
+        };
+        let none = json!([]);
+        for (state, questions, change, says) in [
+            ("queued", &none, None, None),
+            ("running", &none, None, Some("started")),
+            ("running", &none, Some("pending"), Some("submitted")),
+            ("running", &open, Some("pending"), Some("question")),
+            ("waiting", &open, None, Some("question")),
+            ("ready", &none, None, Some("ready")),
+            ("ready", &none, Some("approved"), Some("approved")),
+            ("blocked", &none, Some("pending"), Some("blocked")),
+            ("blocked", &open, None, Some("question")),
+            ("failed", &open, Some("pending"), Some("failed")),
+            ("failed", &none, Some("merged"), Some("merged")),
+            ("stopped", &none, Some("pending"), Some("stopped")),
+            ("completed", &none, None, Some("completed")),
+            ("completed", &open, None, Some("completed")),
+            ("completed", &none, Some("pending"), Some("submitted")),
+            ("completed", &none, Some("held"), Some("held")),
+            ("completed", &none, Some("merged"), Some("merged")),
+        ] {
+            assert_eq!(
+                stands(state, questions, change),
+                says,
+                "{state}, change {change:?}"
+            );
+        }
     }
 
     /// A thread whose changes span two repositories has no `sourceChange`; each change in

@@ -173,7 +173,7 @@ export function startAgentConversation({
     onMessages(currentMessages, keep);
     if (typeof latestTurnFailure === "function") {
       const failure = latestTurnFailure(combined);
-      if (failure) onFailedTurn(typeof failureSentence === "function" ? failureSentence(failure) : stoppedTurn, failure.code || "");
+      if (failure) onFailedTurn(typeof failureSentence === "function" ? failureSentence(failure) : stoppedTurn, failure.code || "", failure.refusedKey);
       else onFailedTurn("", "");
     }
   };

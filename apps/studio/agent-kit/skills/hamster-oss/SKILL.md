@@ -358,8 +358,9 @@ broken build, an outage), place a hold on the thread it affects:
 what is wrong in body. It counts from the next promotion pass, and the thread's owner hears at
 once. A hold stops a release only where this instance's release controller reads holds, and
 most do not yet. If you cannot tell, treat it as a notice: it is recorded and the owner hears
-of it, but do not rely on it to stop a release. A `rollout` hold does not reach other installs
-yet. It ends when that thread closes (or, with `cause=check:<buildId>:<target>`, when that
+of it, but do not rely on it to stop a release.
+A `rollout` hold does not reach any installed Hamster yet, this one included.
+It ends when that thread closes (or, with `cause=check:<buildId>:<target>`, when that
 check passes), when it is lifted, or at a backstop of a few hours; renew it with a reason if it
 is still needed. Never pause, stop or object to someone else's work another way: no file edits
 on a host, no hand-set pauses, no arguing it in your own thread.
