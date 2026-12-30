@@ -186,7 +186,7 @@ export function Detail({
   togglePin: () => void;
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
-  const {messages:agentMessages,failedTurn,failedReason,refusal:agentRefusal,expectMessage}=useAgentConversation(agentId ?? undefined,agent);
+  const {messages:agentMessages,failedTurn,failedReason,refusedKey,refusal:agentRefusal,expectMessage}=useAgentConversation(agentId ?? undefined,agent);
   const messageArtifacts =
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
@@ -1298,7 +1298,7 @@ export function Detail({
                   {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
                 </Fragment>
               ))}
-              <FailedTurn message={failedTurn} conversationId={agentId} />
+              <FailedTurn message={failedTurn} refusedKey={refusedKey} conversationId={agentId} threadFailed={ownConversation && thread.teamWork?.state === "failed"} />
               <ModelFallbackAsk conversationId={agentId} reason={failedReason} reasonSentence={failedTurn} />
               {agentRefusal && <p role="alert">{agentRefusal}</p>}
               {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
@@ -1339,7 +1339,7 @@ export function Detail({
                       {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
                     </Fragment>
                   ))}
-                  {surfaceMode === "overview" && <FailedTurn message={failedTurn} conversationId={agentId} />}
+                  {surfaceMode === "overview" && <FailedTurn message={failedTurn} refusedKey={refusedKey} conversationId={agentId} threadFailed={ownConversation && thread.teamWork?.state === "failed"} />}
                   {surfaceMode === "overview" && <ModelFallbackAsk conversationId={agentId} reason={failedReason} reasonSentence={failedTurn} />}
                   {surfaceMode === "overview" && agentRefusal && <p role="alert">{agentRefusal}</p>}
                 </PageContent>

@@ -11,6 +11,7 @@ pub(crate) mod fallback;
 pub(crate) mod outage;
 pub(crate) mod rate_limit_hint;
 mod reasoning;
+pub(crate) mod refused_key;
 pub(crate) mod saved_openrouter;
 mod selection;
 mod settings;

@@ -163,6 +163,42 @@ try {
     assert.equal(patch.path, '/api/v1/identity/org-1/invitations/inv-2');
     assert.deepEqual(patch.body.projects, ['p2']);
 
+    // A project archived after the invitation was sent stays listed, and blocks saving until it is taken off.
+    invitations.push({ id: 'inv-archived', subject: '4003', name: 'Noa', email: 'noa@example.test', expiresAt: '2026-12-18T00:00:00Z', access: { scope: 'projects', role: 'Contributor', projects: [{ projectId: 'p3', name: 'Old storefront' }] }, note: null });
+    await openPeople();
+    await page.reload();
+    await dialog.getByRole('tab', { name: 'Invitations', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Edit access for Ines' }).click();
+    assert.equal(await dialog.getByRole('region', { name: 'Edit access for Ines', exact: true }).getByText('Old storefront').count(), 0, 'an archived project the invitation does not name is not offered');
+    await dialog.getByRole('button', { name: 'Edit access for Noa' }).click();
+    const archived = dialog.getByRole('region', { name: 'Edit access for Noa', exact: true });
+    const old = archived.getByRole('checkbox', { name: 'Invite to Old storefront Old storefront · Archived', exact: true });
+    const save = archived.getByRole('button', { name: 'Save access' });
+    const reason = 'Remove archived projects from this invitation or restore them in Projects.';
+    await archived.getByText('Old storefront · Archived', { exact: true }).waitFor();
+    assert.equal(await old.isChecked(), true);
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await save.evaluate(button => document.getElementById(button.getAttribute('aria-describedby'))?.textContent), reason);
+    await archived.scrollIntoViewIfNeeded();
+    await capture('people-edit-archived');
+    // The sentence's link opens the page that restores a project.
+    await archived.getByRole('link', { name: 'Projects', exact: true }).click();
+    await dialog.getByRole('heading', { name: 'Projects', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '#settings/projects');
+    await openPeople();
+    await dialog.getByRole('button', { name: 'Edit access for Noa' }).click();
+    await old.click();
+    await archived.getByText('None chosen: they join every project.', { exact: true }).waitFor();
+    assert.equal(await archived.getByText(reason).count(), 0);
+    assert.equal(await save.isDisabled(), false);
+    await old.click();
+    assert.equal(await save.isDisabled(), true, 'it can be ticked again');
+    await old.click();
+    await archived.getByRole('checkbox', { name: 'Invite to Atlas Atlas', exact: true }).click();
+    await save.click();
+    await page.getByText('Access updated for Noa.', { exact: true }).waitFor();
+    assert.deepEqual(writes.filter(write => write.method === 'PATCH').at(-1).body.projects, ['p2']);
+
     // Members with project roles only read as such.
     await dialog.getByRole('tab', { name: 'Members', exact: true }).click();
     await dialog.getByText('Chosen projects only', { exact: false }).waitFor();

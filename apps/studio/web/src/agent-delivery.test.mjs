@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentDeliveryError, agentFailureReason, agentResponseError, askAdministrator, failureParts, latestTurnFailure, namedModel, turnFailure } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError, askAdministrator, failureParts, latestTurnFailure, namedConnection, namedModel, onFailedThread, turnFailure } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
 
@@ -157,6 +157,53 @@ test("a rate limit names the model by the display name Settings shows, without t
     { text: "choose another model in Settings", href: "#settings/instance-inference?tab=models" });
 });
 
+// Studio reads the server's answer and decides (`failed_event::key_refused`).
+test("a refused key is told from other refusals, by Studio's decision", () => {
+  const [settings, rejected] = ["model_configuration_invalid", "model_call_rejected"];
+  const read = (code, details, upstreamStatus, modelId = "openai/stand-in-1") => latestTurnFailure([
+    { type: "step.started", data: { turnId: "t", stepIndex: 0, modelId } },
+    { type: "turn.failed", meta: { id: "e1", at: "2026-12-30T10:00:00.000Z" }, data: { turnId: "t", code: "MODEL_CALL_FAILED", message: UPSTREAM, details,
+      failure: { success: false, code, effect: "none", retryable: false, upstreamStatus } } },
+  ]);
+  for (const [code, details, upstreamStatus] of [
+    [settings, { statusCode: 401, upstreamType: "authentication_error", keyRefused: true }],
+    [rejected, { keyRefused: true }, 401],
+    [rejected, { statusCode: 403, keyRefused: true }, 403],
+  ]) {
+    const failure = read(code, details, upstreamStatus);
+    assert.deepEqual(failure.refusedKey, { provider: "openai", at: "2026-12-30T10:00:00.000Z" }, JSON.stringify([code, details]));
+    assert.equal(failureParts(failure.reason)[0].text, turnFailures.failures[code].reason, "the sentence is the code's until Studio names the connection");
+  }
+  for (const [code, details, modelId] of [
+    [rejected, { statusCode: 403, upstreamType: "permission_error" }],
+    [rejected, { statusCode: 403, keyRefused: "true" }],
+    [settings, { statusCode: 400 }],
+    [settings, {}],
+    ["model_access_refused", { statusCode: 401, keyRefused: true }],
+    [settings, { statusCode: 401, keyRefused: true }, "dynamic"],
+  ]) assert.equal(read(code, details, undefined, modelId).refusedKey, undefined, JSON.stringify([code, details]));
+});
+
+test("a refused key reads with Studio's words for its connection, links the page and keeps the error id", () => {
+  const words = turnFailures.refusedKey;
+  const reason = words.named.replace("{name}", "Lab server");
+  for (const code of ["model_configuration_invalid", "model_call_rejected"]) {
+    const own = `${line(turnFailures.failures[code])} (Error e1)`;
+    for (const [next, page, href] of [
+      [words.replace, "Settings → Instance → Inference → Connections", "#settings/instance-inference?tab=connections"],
+      [words.ask, "Settings → Instance → Inference → Connections", "#settings/instance-inference?tab=connections"],
+      [words.own, "Settings → Personal → Inference → Connections", "#settings/personal-inference?tab=connections"],
+    ]) {
+      const shown = namedConnection(own, { reason, next });
+      assert.equal(shown, `${reason} ${next} (Error e1)`);
+      assert.deepEqual(failureParts(shown).filter(part => part.href), [{ text: page, href }]);
+    }
+    // The installation's own key, or no answer: the sentence stays.
+    for (const none of [null, undefined, {}, { reason }]) assert.equal(namedConnection(own, none), own);
+  }
+  assert.equal(namedConnection(MODEL_FAILED, { reason, next: words.ask }), MODEL_FAILED);
+});
+
 test("a team share that is full says the team is making too many calls, with no Settings step", () => {
   const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: UPSTREAM,
     details: { personFacingReason: "team_model_calls_full", retryable: false } } };
@@ -282,4 +329,24 @@ test("an unconfirmed operation requires reconciliation instead of another Slack 
     assert.equal(agentFailureReason(event), `${line(turnFailures.failures.session_effect_outcome_unknown)} (Error interrupted-operation)`);
     assert.doesNotMatch(agentFailureReason(event), /Send a message|usage handoff|UPSTREAM/);
   }
+});
+
+test("a failed thread takes no message, so its line names the retry", () => {
+  const { replace, ask, own, memberNext } = turnFailures.refusedKey;
+  const steps = [...Object.values(turnFailures.failures), turnFailures.unknown].map(({ next }) => next);
+  for (const next of [...steps, replace, ask, own, memberNext]) {
+    const said = onFailedThread(`It failed. ${next} (Error e1)`);
+    const step = /\bsend\b|new conversation/i;
+    assert.doesNotMatch(said, step, next);
+    assert.equal(/ask Chief to/i.test(said), step.test(next), next);
+    assert.ok(said.startsWith("It failed. ") && said.endsWith(" (Error e1)"), said);
+  }
+  assert.equal(onFailedThread(`${MODEL_FAILED} (Error e1)`),
+    "A model call failed. The work before it stands. Ask Chief to retry this thread. (Error e1)");
+  assert.equal(onFailedThread(line(turnFailures.failures.model_request_refused)),
+    "The model refused this request. Ask Chief to start a new thread with a changed request.");
+  assert.equal(onFailedThread(line(turnFailures.failures.conversation_too_long)),
+    "This thread does not fit in the model's context. Ask Chief to start a new thread with a smaller request, or choose a model with a larger context in Settings.");
+  assert.equal(onFailedThread("The agent stopped before it finished. Send your message again."),
+    "The agent stopped before it finished. Ask Chief to retry this thread.");
 });

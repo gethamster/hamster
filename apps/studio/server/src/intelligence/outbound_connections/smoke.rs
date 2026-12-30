@@ -19,6 +19,32 @@ async fn shared_stream_redacts_split_and_coalesced_authorization_frames() {
     assert!(!text.contains("private") && !text.contains("secret-hook"));
     assert!(text.contains("attempt") && text.contains("ordinary work"));
 }
+/// The browser reads the agent's events live through this stream: a model server's own words
+/// are not in it, and the page still learns that the key was refused.
+#[tokio::test]
+async fn shared_stream_takes_a_model_servers_answer_out() {
+    use futures::StreamExt;
+    let failed = json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+        "message":"Incorrect API key provided: made-up-key",
+        "details":{"errorId":"e1","statusCode":401,"upstreamMessage":"Incorrect API key provided: made-up-key",
+            "responseBodySnippet":"{\"error\":\"made-up-key\"}"},
+        "failure":{"success":false,"code":"model_configuration_invalid","effect":"none","retryable":false}}});
+    let helper = json!({"type":"subagent.event","data":{"event":failed.clone()}});
+    for (event, at) in [(failed, "/data"), (helper, "/data/event/data")] {
+        let input = futures::stream::iter(vec![Ok(format!("{event}\n").into_bytes())]);
+        let output: Vec<_> = redacted_stream(input).collect().await;
+        let bytes: Vec<_> = output.into_iter().flat_map(|x| x.unwrap()).collect();
+        let shown: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(!shown.to_string().contains("made-up-key"), "{shown}");
+        let data = shown.pointer(at).unwrap();
+        assert_eq!(data["details"]["keyRefused"], true, "{shown}");
+        assert_eq!(data["details"]["errorId"], "e1", "{shown}");
+        assert_eq!(
+            data["failure"]["code"], "model_configuration_invalid",
+            "{shown}"
+        );
+    }
+}
 #[test]
 fn synthetic_only_loopback_transport_and_exact_executor_audience() {
     assert!(provider_url("http://127.0.0.1:17514/resource", true).is_ok());

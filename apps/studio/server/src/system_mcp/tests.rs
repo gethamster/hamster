@@ -3556,7 +3556,7 @@ async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::
             {"type":"session.waiting"}
         ]}))
         .expect("a failed turn has a failure line");
-        let sentence = "This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Hamster installation.";
+        let sentence = "This installation’s model access was unavailable, so the work stopped. Ask Chief to retry this thread. If it fails again, ask the people who run this Hamster installation.";
         assert_eq!(progress, format!("Delivery execution failed: {sentence}"));
         sqlx::query("UPDATE team_work SET state='failed',progress=$2 WHERE thread_id=$1")
             .bind(thread).bind(&progress).execute(&pool).await?;
@@ -3573,7 +3573,7 @@ async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::
             assert_eq!(status["progress"], json!(progress), "{result}");
             assert_eq!(
                 status["attention"]["waitingFor"]["message"],
-                json!(format!("{progress} An authorized teammate can retry it.")),
+                json!(progress),
                 "{result}"
             );
             assert!(result["content"][0]["text"].as_str().is_some_and(|text| text.contains(sentence)), "{result}");

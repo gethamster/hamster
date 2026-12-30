@@ -978,27 +978,20 @@ fn member_origin(state: &AppState) -> MessageOrigin {
     })
 }
 
-/// [`send`] for a message that failed, with the `chat` facts its first send recorded.
+/// [`send`] for a message that failed, with the files and the `chat` facts of its first send.
 pub(crate) async fn resend(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
     operation: &str,
     text: &str,
+    files: &[Value],
+    file_ids: &[Uuid],
     chat: Option<&Value>,
 ) -> AppResult<Value> {
     let origin = member_origin(state);
     send_scoped(
-        state,
-        actor,
-        id,
-        operation,
-        text,
-        &[],
-        &[],
-        None,
-        origin,
-        chat,
+        state, actor, id, operation, text, files, file_ids, None, origin, chat,
     )
     .await
 }
@@ -1301,13 +1294,16 @@ async fn send_scoped(
     } else {
         operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
     }
-    if result.is_ok() && provenance.is_none() {
-        let org = conversation.org;
+    if result.is_ok()
+        && provenance.is_none()
+        && let Some(words) = own_words::evidence(text, chat, operation)
+    {
+        let (org, words) = (conversation.org, words.as_str());
         tokio::join!(
             async {
                 if source_kind == "human" {
                     crate::intelligence::memory::evidence::capture_message(
-                        state, org, actor, id, operation, text,
+                        state, org, actor, id, operation, words,
                     )
                     .await;
                 }
@@ -1315,7 +1311,7 @@ async fn send_scoped(
             async {
                 if personal {
                     crate::vocabulary::evidence::capture_message(
-                        state, org, actor, id, operation, text,
+                        state, org, actor, id, operation, words,
                     )
                     .await;
                 }
@@ -2147,8 +2143,6 @@ async fn history_from(
         });
     }
     let page = transcripts::events(&state.pool, id, before).await?;
-    // Read after the events, so that every message in them has its record.
-    let shown = own_words::load(&state.pool, id).await?;
     // The stored title, so a reader (who has no list entry for it) sees the same title, and
     // for a reader the starter's name, whose messages are theirs and not the reader's.
     let (title, starter): (Option<String>, Option<String>) = sqlx::query_as(
@@ -2176,19 +2170,33 @@ async fn history_from(
     // sends a person's words, and the page shows it under its recorded sender only. The most
     // recent 500, which covers every message a page shows. Only messages sent on to Chief:
     // a refused or withdrawn one stays its sender's.
-    let said: Vec<(Option<String>, Option<String>, Uuid)> = sqlx::query_as(
-        "SELECT b.request->>'text',u.name,b.actor_id FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' AND b.state IN ('dispatching','unknown','complete') ORDER BY b.updated_at DESC LIMIT 500",
+    let said: Vec<Said> = sqlx::query_as(
+        "SELECT b.request->>'text',u.name,b.actor_id,b.request->'attachments' FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' AND b.state IN ('dispatching','unknown','complete') ORDER BY b.updated_at DESC LIMIT 500",
     )
     .bind(conversation.org)
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
+    let pending = admission::pending(state, conversation, actor).await?;
+    // Most conversations hold nothing that is shown in another way, and need no look at their
+    // records. Read last, so that every message above has its record.
+    let dressed = page.events.iter().any(own_words::event_dressed)
+        || said
+            .iter()
+            .filter_map(|(text, ..)| text.as_deref())
+            .chain(pending.iter().filter_map(|sent| sent["text"].as_str()))
+            .any(own_words::dressed);
+    let shown = if dressed {
+        own_words::load(&state.pool, id).await?
+    } else {
+        own_words::Shown::default()
+    };
     projection["said"] = json!(
         said.into_iter()
             .rev()
-            .filter_map(|(text, name, sender)| {
+            .filter_map(|(text, name, sender, media)| {
                 Some(json!({
-                    "text": shown.message(&text?),
+                    "text": shown.sent(&text?, media.as_ref()),
                     "speaker": name
                         .map(|n| host_context::speaker_name(&n))
                         .filter(|n| !n.is_empty()),
@@ -2202,8 +2210,7 @@ async fn history_from(
         .into_iter()
         .map(|event| shown.event(event))
         .collect();
-    projection["pendingMessages"] = admission::pending(state, conversation, actor)
-        .await?
+    projection["pendingMessages"] = pending
         .into_iter()
         .map(|mut pending| {
             if let Some(text) = pending["text"].as_str() {
@@ -2222,6 +2229,9 @@ async fn history_from(
     }
     Ok(projection)
 }
+/// A message on record: its text, its sender's name and id, and the pictures sent with it.
+type Said = (Option<String>, Option<String>, Uuid, Option<Value>);
+
 // A stream stays with the binding that opened it. Checking its liveness is read-only
 // so arriving chunks cannot contend on the workspace's activity row.
 async fn active_stream_route(state: &AppState, binding: Option<Uuid>) -> AppResult<bool> {

@@ -393,7 +393,9 @@ pub fn credential(args: &[String]) -> Result<()> {
     if operation != "get" {
         return Ok(());
     }
-    let token = authorized_token(key, std::io::stdin().lock()).unwrap_or_default();
+    let answer = authorized_token(key, std::io::stdin().lock());
+    let why = no_credential(&answer);
+    let token = answer.unwrap_or_default();
     if let Some(token) = token.filter(|value| {
         value
             .strip_prefix("openshell:resolve:env:")
@@ -413,8 +415,30 @@ pub fn credential(args: &[String]) -> Result<()> {
     } else {
         // Git must stop even when another inherited credential helper is available.
         println!("quit=1");
+        // Git passes this on, and says itself only that it was told to stop.
+        eprintln!("{why}");
     }
     Ok(())
+}
+
+/// Why Git got no credential, in fixed words without an address. A Verdict check reads them
+/// to name its cause (`validation::review`).
+pub(crate) const CREDENTIAL_REFUSED: &str = "Studio refused this sandbox access to the repository.";
+pub(crate) const CREDENTIAL_UNANSWERED: &str =
+    "Studio did not answer for access to the repository.";
+pub(crate) const CREDENTIAL_ABSENT: &str =
+    "This sandbox has no usable credential for the repository.";
+
+fn no_credential(answer: &Result<Option<String>>) -> &'static str {
+    let asked = answer
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<reqwest::Error>());
+    match asked {
+        Some(error) if error.status() == Some(reqwest::StatusCode::FORBIDDEN) => CREDENTIAL_REFUSED,
+        Some(_) => CREDENTIAL_UNANSWERED,
+        None => CREDENTIAL_ABSENT,
+    }
 }
 
 pub(crate) fn valid_github_path(path: &str) -> bool {
@@ -594,6 +618,42 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("still being prepared"));
         assert!(start.elapsed() >= super::PREPARATION_WAIT);
+    }
+
+    #[tokio::test]
+    async fn a_missing_credential_says_whether_studio_refused_it() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let app = axum::Router::new()
+            .route(
+                "/refused",
+                axum::routing::get(|| async { axum::http::StatusCode::FORBIDDEN }),
+            )
+            .route(
+                "/busy",
+                axum::routing::get(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let ask = |path: &'static str| async move {
+            let answer = async {
+                reqwest::get(format!("http://{address}/{path}"))
+                    .await?
+                    .error_for_status()?;
+                Ok(None)
+            };
+            no_credential(&answer.await)
+        };
+        assert_eq!(ask("refused").await, CREDENTIAL_REFUSED);
+        assert_eq!(ask("busy").await, CREDENTIAL_UNANSWERED);
+        server.abort();
+        let _ = server.await;
+        assert_eq!(ask("refused").await, CREDENTIAL_UNANSWERED);
+        assert_eq!(no_credential(&Ok(None)), CREDENTIAL_ABSENT);
+        assert_eq!(
+            no_credential(&Err(anyhow::anyhow!("no file"))),
+            CREDENTIAL_ABSENT
+        );
+        Ok(())
     }
 
     #[test]

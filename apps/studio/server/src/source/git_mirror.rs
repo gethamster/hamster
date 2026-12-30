@@ -386,12 +386,8 @@ impl Drop for MirrorLease {
 }
 
 /// Acquire both the in-process per-repository async mutex and cross-process advisory
-/// file lock for `remote` within the configured lock timeout. Never holds the map
-/// mutex across `.await`.
-pub(super) async fn lock(remote: &str) -> AppResult<MirrorLease> {
-    lock_in_root(&cache_root(), remote, lock_timeout()).await
-}
-
+/// file lock for `remote` under `root` within `timeout`. Never holds the map mutex
+/// across `.await`.
 pub(super) async fn lock_in_root(
     root: &Path,
     remote: &str,

@@ -9,6 +9,7 @@ pub mod credentials;
 pub mod db_pool;
 pub mod env;
 pub mod error;
+pub mod failed_event;
 pub mod http;
 pub mod message_seal;
 pub mod model_access_config;

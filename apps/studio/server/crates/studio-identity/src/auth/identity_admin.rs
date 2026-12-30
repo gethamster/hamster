@@ -281,6 +281,21 @@ struct CreateUser {
     #[serde(default)]
     recovery: bool,
 }
+impl CreateUser {
+    fn validate(&self) -> AppResult<()> {
+        if self.name.trim().is_empty()
+            || self.name.chars().count() > 200
+            || self.email.len() > 200
+            || !self.email.contains('@')
+            || self.password.len() > 1024
+        {
+            return Err(AppError::Invalid(
+                "Enter a name, email and initial password.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
 async fn create_user(
     State(s): State<AppState>,
     u: CurrentUser,
@@ -288,16 +303,7 @@ async fn create_user(
     Json(i): Json<CreateUser>,
 ) -> AppResult<Json<Value>> {
     let z = authorize_identity(&s, &u, org).await?;
-    if i.name.trim().is_empty()
-        || i.name.len() > 200
-        || i.email.len() > 200
-        || !i.email.contains('@')
-        || i.password.len() > 1024
-    {
-        return Err(AppError::Invalid(
-            "Enter a name, email and initial password.".into(),
-        ));
-    }
+    i.validate()?;
     if z.config.hosted && !i.recovery {
         return Err(AppError::Invalid("Hosted members sign in through SSO. Create only designated local recovery accounts here.".into()));
     }
@@ -834,6 +840,20 @@ struct Provider {
     client_id: String,
     client_secret: String,
 }
+impl Provider {
+    fn validate(&self) -> AppResult<()> {
+        if self.name.trim().is_empty()
+            || self.name.chars().count() > 200
+            || self.client_id.is_empty()
+            || self.client_secret.is_empty()
+        {
+            return Err(AppError::Invalid(
+                "Enter the provider name, issuer and client credentials.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
 async fn create_provider(
     State(s): State<AppState>,
     u: CurrentUser,
@@ -842,15 +862,7 @@ async fn create_provider(
 ) -> AppResult<Json<Value>> {
     let z = authorize_identity(&s, &u, org).await?;
     super::identity::validate_origin(&i.issuer, false)?;
-    if i.name.trim().is_empty()
-        || i.name.len() > 200
-        || i.client_id.is_empty()
-        || i.client_secret.is_empty()
-    {
-        return Err(AppError::Invalid(
-            "Enter the provider name, issuer and client credentials.".into(),
-        ));
-    }
+    i.validate()?;
     let inherited = z
         .request(HttpMethod::GET, "/management/v1/policies/login", None)
         .await?;
@@ -1421,4 +1433,50 @@ pub async fn revoke_invitation_as(s: &AppState, actor: Uuid, org: Uuid, id: Uuid
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_members_name_is_measured_in_characters() {
+        let validate = |length| {
+            CreateUser {
+                name: "名".repeat(length),
+                email: "ana@example.com".into(),
+                password: "fixture".into(),
+                recovery: false,
+            }
+            .validate()
+        };
+        assert!(validate(41).is_ok());
+        assert!(validate(200).is_ok());
+        let Err(AppError::Invalid(message)) = validate(201) else {
+            panic!("a name of 201 characters is refused");
+        };
+        assert_eq!(message, "Enter a name, email and initial password.");
+    }
+
+    #[test]
+    fn a_sign_in_providers_name_is_measured_in_characters() {
+        let validate = |length| {
+            Provider {
+                name: "名".repeat(length),
+                issuer: "https://login.example.com".into(),
+                client_id: "fixture".into(),
+                client_secret: "fixture".into(),
+            }
+            .validate()
+        };
+        assert!(validate(41).is_ok());
+        assert!(validate(200).is_ok());
+        let Err(AppError::Invalid(message)) = validate(201) else {
+            panic!("a name of 201 characters is refused");
+        };
+        assert_eq!(
+            message,
+            "Enter the provider name, issuer and client credentials."
+        );
+    }
 }

@@ -1297,7 +1297,7 @@ async fn send(
                     abort.cancel();
                     Err(ModelError::Aborted)
                 }
-                result = remote.stream(request) => result,
+                result = remote.stream(request) => crate::model_answer::kept(result),
             }
         })
         .await

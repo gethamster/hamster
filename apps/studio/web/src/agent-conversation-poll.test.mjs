@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { startAgentConversation } from "./agent-conversation-poll.mjs";
 import { agentMessages, mergeAgentHistory, eventKey, agentStreamStart, STOPPED_TURN } from "./agent-events.ts";
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
-import { agentFailureReason } from "./agent-delivery.mjs";
+import { agentFailureReason, failureSentence, latestTurnFailure } from "./agent-delivery.mjs";
 
 function createHarness({ hidden = false, conversationResponse = { events: [] } } = {}) {
   let isHidden = hidden;
@@ -606,4 +606,36 @@ test("an old session's stream that went silent is let go, and the new one stays"
   assert.equal(harness.streams.length, 3, "a silent stream on the new session is opened again");
   assert.equal(harness.openStreams, 1, "the old one is not");
   harness.controller.stop();
+});
+
+test("the thread page learns which key was refused, and forgets it when the next turn starts", async () => {
+  const told = [];
+  const turn = [
+    { type: "turn.started", meta: { id: "start" }, data: { turnId: "t" } },
+    { type: "step.started", meta: { id: "step" }, data: { turnId: "t", stepIndex: 0, modelId: "openai/stand-in-1" } },
+    { type: "turn.failed", meta: { id: "failed", at: "2026-12-30T10:00:00.000Z" }, data: { turnId: "t", code: "MODEL_CALL_FAILED",
+      // Only Studio's decision tells this 403 from one that is about something else.
+      details: { statusCode: 403, upstreamType: "invalid_request_error", keyRefused: true },
+      failure: { success: false, code: "model_call_rejected", effect: "none", retryable: false } } },
+  ];
+  let reads = [{ events: turn }, { events: [...turn, { type: "turn.started", meta: { id: "next" }, data: { turnId: "t2" } }] }];
+  let tick;
+  const controller = startAgentConversation({
+    id: "conv-1",
+    request: async () => { const [next, ...rest] = reads; if (rest.length) reads = rest; return next; },
+    consumeNdjson: () => new Promise(() => {}),
+    mergeAgentHistory, agentMessages, eventKey, agentStreamStart, agentFailureReason, latestTurnFailure, failureSentence,
+    stoppedTurn: STOPPED_TURN, isAccessRefusal, userMessage,
+    onMessages: () => {}, onLoaded: () => {}, onBefore: () => {}, onRefusal: () => {},
+    onFailedTurn: (sentence, code, refusedKey) => told.push({ sentence, code, refusedKey }),
+    isHidden: () => false, addVisibilityListener: () => {}, removeVisibilityListener: () => {},
+    setIntervalFn: (fn) => { tick = fn; return 1; }, clearIntervalFn: () => {},
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(told.at(-1).code, "model_call_rejected");
+  assert.deepEqual(told.at(-1).refusedKey, { provider: "openai", at: "2026-12-30T10:00:00.000Z" });
+  tick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(told.at(-1), { sentence: "", code: "", refusedKey: undefined });
+  controller.stop();
 });
