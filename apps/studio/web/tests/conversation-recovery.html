@@ -2,12 +2,21 @@
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { SystemConversation } from '/src/SystemConversation.tsx';
+    import { AuthBoundary } from '/src/auth/AuthBoundary.tsx';
+    import { GlobalSearchDialog } from '/src/chief/GlobalSearchDialog.tsx';
     import { Toaster } from '/src/components/ui/sonner.tsx';
-    import { setApiSession } from '/src/api.ts';
+    import '/src/index.css';
+    import { systemHash, systemRoute } from '/src/system-route.mjs';
     import { readThreadActivity } from '/src/thread-activity.mjs';
     const unavailableActivity=()=>readThreadActivity({activity:null,response:{receivedAt:null},now:Date.now()});
-    setApiSession({user:{id:'recovery-user',name:'Recovery test',email:null},csrfToken:'test',organizations:[{id:'org',name:'Org'}],projects:[]});
-    createRoot(document.getElementById('root')).render(React.createElement(React.Fragment, null,
-      React.createElement(SystemConversation,{active:true,orgId:'org',projectId:'project',threads:[],getThreadActivity:unavailableActivity,onThreadReferencesChange:has=>{document.body.dataset.hasThreadReferences=String(has);},onOpenThread:()=>{},onConnectAgent:()=>{}}),
-      React.createElement(Toaster)));
+    // As the app does: the address names the open conversation, and search opens an earlier one.
+    function Page(){
+      const [conversation,setConversation]=React.useState(()=>systemRoute(location.hash).conversation);
+      const [searching,setSearching]=React.useState(false);
+      const open=id=>{history.pushState(null,'',`#${systemHash({conversation:id})}`);setConversation(id);};
+      return React.createElement(React.Fragment,null,
+        React.createElement(SystemConversation,{active:true,orgId:'org',projectId:'project',threads:[],getThreadActivity:unavailableActivity,onThreadReferencesChange:has=>{document.body.dataset.hasThreadReferences=String(has);},onOpenThread:()=>{},onOpenSearch:()=>setSearching(true),routeConversationId:conversation,onConversationChange:open}),
+        React.createElement(GlobalSearchDialog,{open:searching,onOpenChange:setSearching,orgId:'org',projectId:'project',threads:[],onOpenThread:()=>{},onOpenConversation:open}));
+    }
+    createRoot(document.getElementById('root')).render(React.createElement(AuthBoundary,null,React.createElement(Page),React.createElement(Toaster)));
   </script></body></html>
