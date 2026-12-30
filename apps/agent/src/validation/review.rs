@@ -278,7 +278,11 @@ mod tests {
             Ok(())
         );
         drop(first);
-        assert!(worker_lock(root.path()).unwrap().is_some());
+        // Not `worker_lock`, which does not wait: a program another test starts at this
+        // moment holds a copy of the released lock until it runs. A review check tries
+        // again after ten seconds.
+        let released = std::fs::File::open(root.path().join("verdict-refresh.lock")).unwrap();
+        released.lock().unwrap();
     }
 
     #[tokio::test]
