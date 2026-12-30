@@ -563,7 +563,7 @@ async fn lock_parent_write(
 
 /// How long a sync link or a backfill card waits for another Studio's card lock. One Slack
 /// call with 429 retries can take longer; the wait then fails and the caller tries later.
-const CARD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const CARD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn card_lock_busy() -> AppError {
     AppError::Unavailable(

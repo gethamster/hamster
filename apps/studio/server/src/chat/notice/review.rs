@@ -1155,6 +1155,8 @@ async fn execute_lifecycle(
         None
     };
     let mut origin = Origin {
+        delivery: thread,
+        first: false,
         install: install.id,
         key: row.get("thread_key"),
         conversation,
