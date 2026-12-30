@@ -62,6 +62,8 @@ pub(crate) use spend::instance_settings_page;
 mod start_image;
 pub(crate) mod usage;
 mod validation;
+#[cfg(test)]
+pub(crate) use validation::tests::check_refresh_completion;
 mod verdict_refresh;
 pub(crate) use verdict_refresh::check_has_no_sandbox;
 pub use verdict_refresh::settle_checks_without_sandbox;
@@ -5568,9 +5570,11 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                         usize::try_from(delivered).unwrap_or(usize::MAX),
                     )
                     .await?;
-                    let failure = (lifecycle == "failed")
-                        .then(|| observed_failure(&history))
-                        .flatten();
+                    let failure = if lifecycle == "failed" {
+                        failure_line(state, row.get("conversation_id"), &history).await
+                    } else {
+                        None
+                    };
                     // The history says `running` for as long as a turn has not ended,
                     // also when it hangs. A turn with no sign of work is recovered.
                     // A check that fails is tried again on a later pass; it must not
@@ -5746,20 +5750,43 @@ fn lifecycle(history: &Value, delivered: usize, received: Option<usize>) -> &'st
 /// Keep the latest execution failure distinct from older agent progress or
 /// environment recovery notices. A later turn boundary makes an old error stale.
 /// The agent writes the event, and its `message` may be a provider's upstream text, so the
-/// line is the failure's typed sentence (`TurnFailure`), never that text.
+/// line is the failure's typed sentence (`TurnFailure`), never that text. Every member of the
+/// thread reads the line, so a refused key says that an admin can replace it.
+pub(crate) async fn failure_line(
+    state: &AppState,
+    conversation: Uuid,
+    history: &Value,
+) -> Option<String> {
+    let mut failed = last_failure(history)?;
+    if let Some(failed) = &mut failed {
+        crate::provider_models::refused_key::name(state, None, conversation, failed).await;
+    }
+    Some(execution_failed(failed))
+}
+
+/// The line without a look at the installation's connections.
+#[cfg(test)]
 pub(crate) fn observed_failure(history: &Value) -> Option<String> {
+    last_failure(history).map(execution_failed)
+}
+
+fn execution_failed(failed: Option<studio_core::turn_failure::TurnFailure>) -> String {
+    match failed {
+        Some(failed) => format!("Delivery execution failed: {}", failed.sentence_with_id()),
+        None => "Delivery execution failed.".into(),
+    }
+}
+
+/// The failure the history ends on; `Some(None)` for one that says nothing Studio can read.
+fn last_failure(history: &Value) -> Option<Option<studio_core::turn_failure::TurnFailure>> {
     let events = history["events"].as_array()?;
     for (index, event) in events.iter().enumerate().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
                 // A session that failed after its turn: the turn's event says why.
-                let failed = studio_core::turn_failure::TurnFailure::latest(&events[..=index]);
-                return Some(match failed {
-                    Some(failed) => {
-                        format!("Delivery execution failed: {}", failed.sentence_with_id())
-                    }
-                    None => "Delivery execution failed.".into(),
-                });
+                return Some(studio_core::turn_failure::TurnFailure::latest(
+                    &events[..=index],
+                ));
             }
             Some("turn.started" | "turn.completed" | "session.completed") => return None,
             _ => {}

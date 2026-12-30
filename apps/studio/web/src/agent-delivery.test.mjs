@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentDeliveryError, agentFailureReason, agentResponseError, askAdministrator, failureParts, latestTurnFailure, namedModel, turnFailure } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError, askAdministrator, failureParts, latestTurnFailure, namedConnection, namedModel, turnFailure } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
 
@@ -155,6 +155,56 @@ test("a rate limit names the model by the display name Settings shows, without t
   // An administrator's link opens the instance's model choice.
   assert.deepEqual(failureParts(failure.reason, "#settings/instance-inference?tab=models")[1],
     { text: "choose another model in Settings", href: "#settings/instance-inference?tab=models" });
+});
+
+// The same cases as Studio's `a_refused_key_is_told_from_other_refusals`.
+test("a refused key is told from other refusals, by the server's answer", () => {
+  const [settings, rejected] = ["model_configuration_invalid", "model_call_rejected"];
+  const read = (code, details, upstreamStatus, modelId = "openai/stand-in-1") => latestTurnFailure([
+    { type: "step.started", data: { turnId: "t", stepIndex: 0, modelId } },
+    { type: "turn.failed", meta: { id: "e1", at: "2026-12-30T10:00:00.000Z" }, data: { turnId: "t", code: "MODEL_CALL_FAILED", message: UPSTREAM, details,
+      failure: { success: false, code, effect: "none", retryable: false, upstreamStatus } } },
+  ]);
+  for (const [code, details, upstreamStatus] of [
+    [settings, { statusCode: 401, upstreamType: "authentication_error" }],
+    [rejected, {}, 401],
+    [settings, { statusCode: 403, upstreamType: "authentication_error" }],
+    [rejected, { statusCode: 403, upstreamType: "invalid_request_error", responseBodySnippet: '{"error":{"code":"invalid_api_key"}}' }, 403],
+    [rejected, { statusCode: 403, upstreamMessage: "Incorrect API key provided: sk-made-up" }, 403],
+  ]) {
+    const failure = read(code, details, upstreamStatus);
+    assert.deepEqual(failure.refusedKey, { provider: "openai", at: "2026-12-30T10:00:00.000Z" }, JSON.stringify([code, details]));
+    assert.equal(failureParts(failure.reason)[0].text, turnFailures.failures[code].reason, "the sentence is the code's until Studio names the connection");
+    assert.doesNotMatch(JSON.stringify(failure), /sk-made-up/);
+  }
+  for (const [code, details, modelId] of [
+    [rejected, { statusCode: 403, upstreamType: "permission_error", upstreamMessage: "This key has no access to the model." }],
+    [rejected, { statusCode: 403 }],
+    [settings, { statusCode: 400 }],
+    [settings, {}],
+    ["model_access_refused", { statusCode: 401 }],
+    [settings, { statusCode: 401 }, "dynamic"],
+  ]) assert.equal(read(code, details, undefined, modelId).refusedKey, undefined, JSON.stringify([code, details]));
+});
+
+test("a refused key reads with Studio's words for its connection, links the page and keeps the error id", () => {
+  const words = turnFailures.refusedKey;
+  const reason = words.named.replace("{name}", "Lab server");
+  for (const code of ["model_configuration_invalid", "model_call_rejected"]) {
+    const own = `${line(turnFailures.failures[code])} (Error e1)`;
+    for (const [next, page, href] of [
+      [words.replace, "Settings → Instance → Inference → Connections", "#settings/instance-inference?tab=connections"],
+      [words.ask, "Settings → Instance → Inference → Connections", "#settings/instance-inference?tab=connections"],
+      [words.own, "Settings → Personal → Inference → Connections", "#settings/personal-inference?tab=connections"],
+    ]) {
+      const shown = namedConnection(own, { reason, next });
+      assert.equal(shown, `${reason} ${next} (Error e1)`);
+      assert.deepEqual(failureParts(shown).filter(part => part.href), [{ text: page, href }]);
+    }
+    // The installation's own key, or no answer: the sentence stays.
+    for (const none of [null, undefined, {}, { reason }]) assert.equal(namedConnection(own, none), own);
+  }
+  assert.equal(namedConnection(MODEL_FAILED, { reason, next: words.ask }), MODEL_FAILED);
 });
 
 test("a team share that is full says the team is making too many calls, with no Settings step", () => {

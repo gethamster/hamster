@@ -131,10 +131,35 @@ function turnModel(events, before, turnId) {
   return undefined;
 }
 
+/** The failures a refused key can have, by their code. */
+const KEY_FAILURES = ["model_configuration_invalid", "model_call_rejected"];
+/** How a model server's answer says that it does not know the key. */
+const KEY_REFUSALS = ["invalid_api_key", "invalid api key", "incorrect api key"];
+
+/** Whether the model server refused the key of the failed call, by the same rule as Studio's
+ * `key_refused`: a 401 always, a 403 only when the server's answer names the key. The answer is
+ * only read here, never shown. */
+function keyRefused(data) {
+  const details = data?.details;
+  const status = details?.statusCode ?? data?.failure?.upstreamStatus;
+  if (status !== 403) return status === 401;
+  return details?.upstreamType === "authentication_error" ||
+    [details?.upstreamMessage, details?.responseBodySnippet].some(answer => typeof answer === "string" &&
+      KEY_REFUSALS.some(words => answer.toLowerCase().includes(words)));
+}
+
 /** A turn's failure, its rate limit naming the model the turn asked by its id; `model` is that
- * model's reference, for a reader that looks up its display name (`namedModel`). */
+ * model's reference, for a reader that looks up its display name (`namedModel`). `refusedKey`
+ * says that the model server refused the key: the provider it was for, and when, for a reader
+ * that asks Studio for the connection (`namedConnection`). */
 function failureOfTurn(events, index) {
   const failure = turnFailure(events[index]);
+  if (KEY_FAILURES.includes(failure?.code) && keyRefused(events[index].data)) {
+    const reference = turnModel(events, index, events[index].data?.turnId);
+    if (!reference?.includes("/")) return failure;
+    const at = events[index].meta?.at;
+    return { ...failure, refusedKey: { provider: reference.slice(0, reference.indexOf("/")), ...(typeof at === "string" && { at }) } };
+  }
   if (failure?.code !== "model_provider_rate_limited") return failure;
   const model = turnModel(events, index, events[index].data?.turnId);
   return model ? { ...failure, reason: failure.reason.replace(SELECTED_MODEL, modelId(model)), model } : failure;
@@ -148,6 +173,15 @@ export function namedModel(sentence, reference, name) {
   const shown = (name.includes(": ") ? name.slice(name.indexOf(": ") + 2) : name).trim();
   if (!shown || [...shown].length > 80 || /[\u0000-\u001f\u007f<>`*_[\]]/.test(shown)) return sentence;
   return sentence.replace(modelId(reference), shown);
+}
+
+/** `sentence` with Studio's words for the refused key (`{ reason, next }`) in place of the
+ * failure's own. The error id stays. Without an answer from Studio the sentence stays. */
+export function namedConnection(sentence, answer) {
+  if (typeof answer?.reason !== "string" || typeof answer.next !== "string") return sentence;
+  const own = KEY_FAILURES.map(code => `${READER_SENTENCES[code].reason} ${READER_SENTENCES[code].next}`)
+    .find(text => sentence.startsWith(text));
+  return own ? `${answer.reason} ${answer.next}${sentence.slice(own.length)}` : sentence;
 }
 
 /** The words of a rate limit's sentence that link to the model choice in Settings. */

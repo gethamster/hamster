@@ -351,6 +351,46 @@ try {
     }
   }
 
+  // A key the model server refused: the row names the connection and links the page where the key
+  // can be replaced, in Studio's words for this person. The installation's own key keeps the text
+  // of the failure, and the server's answer is nowhere on the page.
+  {
+    const { failures, refusedKey } = JSON.parse(await readFile(new URL('../src/turn-failures.json', import.meta.url), 'utf8'));
+    const failedTurn = page.getByRole('log', { name: 'Conversation', exact: true }).locator('p.failed-turn[role="alert"]');
+    const today = failures.model_configuration_invalid;
+    const named = refusedKey.named.replace('{name}', 'Lab server');
+    const asked = [];
+    let answer = null;
+    const hint = url => new URL(url).pathname === '/api/v1/models/rate-limit-hint';
+    await page.route(hint, route => {
+      asked.push(new URL(route.request().url()).searchParams.get('refused'));
+      return route.fulfill({ json: { name: null, settings: '#settings/personal-inference?tab=models', askAdministrator: true, refusedKey: answer } });
+    });
+    for (const [name, next, href] of [
+      ['chief-refused-key-admin', refusedKey.replace, '#settings/instance-inference?tab=connections'],
+      ['chief-refused-key-member', refusedKey.ask, '#settings/instance-inference?tab=connections'],
+      ['chief-refused-key-installation', null, null],
+    ]) {
+      answer = next && { reason: named, next };
+      const fixture = await freshOwnScenario();
+      await consumed(fixture, event('turn.started', `${name}-turn`));
+      await consumed(fixture, event('step.started', `${name}-turn`, { stepIndex: 0, modelId: 'openai/stand-in-1' }));
+      await consumed(fixture, event('turn.failed', `${name}-turn`, { code: 'MODEL_CALL_FAILED', message: 'Invalid API key sk-made-up',
+        details: { errorId: name, statusCode: 401, upstreamType: 'authentication_error', upstreamMessage: 'Invalid API key sk-made-up' },
+        failure: { success: false, code: 'model_configuration_invalid', effect: 'none', retryable: false } }));
+      const shown = next ? `${named} ${next}` : `${today.reason} ${today.next}`;
+      await failedTurn.filter({ hasText: `${shown} (Error ${name})` }).waitFor();
+      assert.equal(await failedTurn.count(), 1, `${name}: one failed-turn row`);
+      assert.equal(asked.at(-1), 'openai', `${name}: the page asks Studio for the connection`);
+      assert.deepEqual(await failedTurn.getByRole('link').evaluateAll(links => links.map(link => link.getAttribute('href'))), href ? [href] : [], `${name}: links`);
+      assert.equal((await page.locator('body').innerText()).includes('sk-made-up'), false, `${name}: no part of the server's answer shows`);
+      await themed(name);
+      await consumed(fixture, event('turn.started', `${name}-next`));
+      assert.equal(await failedTurn.count(), 0, `${name}: the next turn clears the row`);
+    }
+    await page.unroute(hint);
+  }
+
   for (const source of ['stream', 'snapshot']) for (const status of [401, 403, 404]) {
     const fixture = await freshOwnScenario();
     await consumed(fixture, event('turn.started', 'access-turn'));
