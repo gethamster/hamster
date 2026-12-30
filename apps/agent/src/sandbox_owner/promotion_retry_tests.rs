@@ -9,7 +9,7 @@ pub(super) fn reopen(mut h: Harness) -> Harness {
     let replacement = config(h._root.path(), &h.system.uri(), &h._identity.path);
     let config = std::mem::replace(&mut h.owner.config, replacement);
     drop(h.owner);
-    h.owner = Owner::with_placement(config, h.placement.clone(), route::Routes::default()).unwrap();
+    h.owner = reopened(config, h.placement.clone());
     h
 }
 
