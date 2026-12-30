@@ -1107,14 +1107,14 @@ pub(crate) fn tool_catalog(
             "incidents_list",
             "incidents.list",
             Signals,
-            "Read what is broken now in one project's running apps: its open incidents, or why Hamster cannot tell. Use it whenever a person asks what is broken, failing or down, or which incidents are open. Send the returned `answer` as your whole reply, word for word, also when it is a refusal."
+            "Read what is broken now in one project's running apps: its open incidents, or why Hamster cannot tell. Use it whenever a person asks what is broken, failing or down, or which incidents are open. Send the returned `answer` as your whole reply, word for word, with nothing added before or after it, also when it is a list or a refusal."
         );
         tool!(
             IncidentGet,
             "incident_get",
             "incidents.get",
             Signals,
-            "Read what happened in one incident: what failed, since when, how often, and its link. Use it for \"what happened here?\" under an incident message (omit incident), or when a person gives an incident link or ID. Send the returned `answer` as your whole reply, word for word, also when it is a refusal."
+            "Read what happened in one incident: what failed, since when, how often, and its link. Use it for \"what happened here?\" under an incident message (omit incident: the message can be about several), or when a person types an incident link or ID or picks one from a list. Send the returned `answer` as your whole reply, word for word, with nothing added before or after it, also when it is a list or a refusal."
         );
     }
 
