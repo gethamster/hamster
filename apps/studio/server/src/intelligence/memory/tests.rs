@@ -328,8 +328,8 @@ async fn postgres_s3_dreaming_retries_starting_workspace_in_same_run() -> anyhow
 }
 
 /// Nobody can work in an archived project, so no run is sent to one. While all text waits in
-/// archived projects there is no run and no try is used up; with text in a live project the run
-/// goes there, also for text that earlier runs set aside.
+/// archived projects, or in ones the owner can no longer read, there is no run and no try is used
+/// up; with text in a live project the run goes there, also for text that earlier runs set aside.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; no agent is reached"]
 async fn postgres_s3_memory_run_is_never_sent_to_an_archived_project() -> anyhow::Result<()> {
@@ -419,6 +419,34 @@ async fn postgres_s3_memory_run_is_never_sent_to_an_archived_project() -> anyhow
         let answered = w.direct(w.alice, "memory.dream_propose", json!({"runId":run,"noChange":{"reason":"Nothing durable."}})).await?;
         assert_eq!(answered["outcome"], "no_change", "{answered}");
         assert_eq!(tries(in_live).await?, ("pending".into(), 0), "the text set aside waits for a run again");
+
+        // Bob was removed from the live project, and the other text is in the archived one.
+        sqlx::query("UPDATE memory_evidence SET state='settled',excerpt=NULL WHERE owner_id=$1")
+            .bind(w.alice).execute(&pool).await?;
+        let removed_from = w.conversation(w.bob).await?;
+        w.say(w.bob, removed_from, "I prefer short answers").await?;
+        let archived = w.conversation_in(w.bob, old).await?;
+        w.say(w.bob, archived, "I prefer spaces").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(w.org).bind(w.bob).execute(&pool).await?;
+        let read = w.state.authz.check(w.bob, w.org, w.project, "read").await;
+        assert!(matches!(read, Err(AppError::Forbidden)), "{read:?}");
+        step().await?;
+        let sent = runs().await?;
+        assert_eq!(sent.len(), 2, "no open project the owner can read starts no run: {sent:?}");
+        for conversation in [removed_from, archived] {
+            assert_eq!(tries(conversation).await?, ("pending".into(), 0), "and uses up no try");
+        }
+
+        // Back in the live project, the run goes there with both texts.
+        let mut tx = pool.begin().await?;
+        w.state.authz.grant_owner_in_tx(&mut tx, w.org, w.project, w.bob).await?;
+        tx.commit().await?;
+        step().await?;
+        let sent = runs().await?;
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        let (state, error, texts, project) = &sent[0];
+        assert_eq!((state.as_str(), *texts, *project), ("proposing", 2, Some(w.project)), "{error:?}");
         Ok(())
     })
     .await
