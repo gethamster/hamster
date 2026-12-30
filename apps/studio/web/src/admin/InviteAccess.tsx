@@ -109,7 +109,7 @@ export function InvitationAccessEditor({ label, access, note, projects, busy, on
   const blocked = listed.some(project => project.archived && terms.projects.includes(project.id));
   return <section aria-label={label} className="grid gap-2">
     <InviteAccessFields value={terms} onChange={setTerms} projects={listed} disabled={busy}
-      projectsReason={blocked && <p id={reasonId} className="m-0 text-muted-foreground">Remove archived projects from this invitation or restore them in Projects.</p>} />
+      projectsReason={blocked && <p id={reasonId} className="m-0 text-muted-foreground">Remove archived projects from this invitation or restore them in <a className="underline underline-offset-4" href="#settings/projects">Projects</a>.</p>} />
     <div className="flex flex-wrap gap-2 px-(--card-inset)">
       <Button size="sm" disabled={busy || blocked} aria-describedby={blocked ? reasonId : undefined} onClick={() => onSave(terms)}>Save access</Button>
       <Button size="sm" variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>

@@ -848,8 +848,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     }
 
     // Try again sends the whole text once more. None of it counts as typed by the person.
+    let session = format!("session-{}", place.harness.created.lock().unwrap().len());
+    place.harness.fail_turn(&session, "team_model_busy");
     let (operation, receipt) =
-        crate::provider_models::fallback::retry(&place.state, chief, asker.user_id).await?;
+        crate::provider_models::fallback::retry(&place.state, chief, asker.user_id, None).await?;
     assert_eq!(receipt["text"], "Edwin: Go on.");
     let given = place.harness.messages.lock().unwrap().last().cloned();
     let given = given.unwrap();

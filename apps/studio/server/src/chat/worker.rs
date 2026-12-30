@@ -1682,6 +1682,9 @@ fn failed_message(failure: &AppError) -> String {
         AppError::Invalid(reason) => {
             format!("{PRODUCT_NAME} could not take this message. {reason}")
         }
+        AppError::Conflict(reason) if reason == crate::integrations::clients::CONFLICT => {
+            format!("{PRODUCT_NAME} could not take this message. Send it again.")
+        }
         AppError::Conflict(reason)
         | AppError::ConflictWithRecovery {
             message: reason, ..
@@ -4745,15 +4748,15 @@ fn failed_reply(
 }
 
 /// The Try again post under a failed ask: the button and a short label. The recovery copy is
-/// already in the failed-ask reply above it.
-fn fallback_buttons(conversation: Uuid) -> (&'static str, Vec<Value>) {
+/// already in the failed-ask reply above it. `failure` keeps a late press to this failure.
+fn fallback_buttons(conversation: Uuid, failure: &str) -> (&'static str, Vec<Value>) {
     let blocks = vec![json!({
         "type": "actions",
         "elements": [{
             "type": "button",
             "action_id": super::slack::MODEL_FALLBACK_RETRY_ACTION_ID,
             "text": {"type": "plain_text", "text": crate::provider_models::fallback::TRY_AGAIN},
-            "value": conversation.to_string(),
+            "value": format!("{conversation} {failure}"),
         }],
     })];
     (crate::provider_models::fallback::TRY_AGAIN, blocks)
@@ -4790,10 +4793,17 @@ async fn model_fallback_click(
     if action != super::slack::MODEL_FALLBACK_RETRY_ACTION_ID {
         return Ok(true);
     }
-    let Some(conversation_id) = Uuid::parse_str(value).ok() else {
+    // A button from before buttons named their failure carries the conversation alone.
+    let (conversation_id, failure) = match value.split_once(' ') {
+        Some((conversation, failure)) => (conversation, Some(failure)),
+        None => (value, None),
+    };
+    let Some(conversation_id) = Uuid::parse_str(conversation_id).ok() else {
         return Ok(true);
     };
-    match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id).await {
+    match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id, failure)
+        .await
+    {
         Ok((operation, _)) => {
             // The message is already sent: failing to follow its answer is not a failed retry.
             if let Err(error) =
@@ -5233,8 +5243,22 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             let Some(thread) = posted else {
                 return Ok(true);
             };
-            if offer.is_some() && buttons(&install) {
-                let (label, blocks) = fallback_buttons(invocation);
+            let failure = if offer.is_some() && buttons(&install) {
+                crate::provider_models::fallback::failure_to_retry(
+                    state,
+                    invocation,
+                    grant.actor_id,
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, %invocation, "no try-again button: the failed message was not read");
+                    None
+                })
+            } else {
+                None
+            };
+            if let Some(failure) = failure {
+                let (label, blocks) = fallback_buttons(invocation, &failure);
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
@@ -8085,8 +8109,12 @@ pub(in crate::chat) mod tests {
             )
         );
         assert!(super::failed_reply(&down, None, None).contains("will not help"));
-        let (label, blocks) = super::fallback_buttons(uuid::Uuid::new_v4());
+        let (label, blocks) = super::fallback_buttons(uuid::Uuid::nil(), "1.4");
         assert_eq!(label, "Try again");
+        assert_eq!(
+            blocks[0]["elements"][0]["value"],
+            "00000000-0000-0000-0000-000000000000 1.4"
+        );
         assert_eq!(blocks[0]["elements"][0]["text"]["text"], "Try again");
     }
 
@@ -11664,6 +11692,8 @@ pub(in crate::chat) mod tests {
                         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM backend_operations WHERE action='agent_message'").fetch_one(&pool).await
                     };
                     sqlx::query("UPDATE chat_asks SET state='failed' WHERE thread_id=$1").bind(thread).execute(&pool).await?;
+                    let session: String = sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1").bind(conversation).fetch_one(&pool).await?;
+                    harness.fail_turn(&session, "team_model_busy");
                     let before = messages().await?;
                     posts.lock().unwrap().clear();
                     let click = json!({"kind":"model_fallback_click","user":"U_MEMBER","conversation":"D_TEST","messageTs":"1800.1","threadTs":thread,"actionId":crate::chat::slack::MODEL_FALLBACK_RETRY_ACTION_ID,"value":conversation.to_string()});
@@ -12596,6 +12626,22 @@ pub(in crate::chat) mod tests {
             })
             .await
         })
+    }
+
+    /// The sender of a message Chief refused without a reason reads the next step. A conflict
+    /// with a reason keeps its own words.
+    #[test]
+    fn a_message_refused_without_a_reason_says_to_send_it_again() {
+        let refused = crate::integrations::clients::interpret(reqwest::StatusCode::CONFLICT, b"{}");
+        assert_eq!(
+            super::failed_message(&refused.unwrap_err()),
+            "Hamster could not take this message. Send it again."
+        );
+        let reason = "This answer was already sent.";
+        assert_eq!(
+            super::failed_message(&super::AppError::Conflict(reason.into())),
+            reason
+        );
     }
 
     #[test]

@@ -665,6 +665,9 @@ pub(crate) async fn receive(
     Ok((status, bytes))
 }
 
+/// A conflict the backend gave no other reason for.
+pub(crate) const CONFLICT: &str = "The backend rejected a conflicting operation or version.";
+
 /// What a backend's complete response means to the caller.
 pub(crate) fn interpret(status: reqwest::StatusCode, bytes: &[u8]) -> AppResult<Value> {
     if !status.is_success() {
@@ -706,9 +709,7 @@ pub(crate) fn interpret(status: reqwest::StatusCode, bytes: &[u8]) -> AppResult<
         return Err(match status.as_u16() {
             401 | 403 => AppError::Forbidden,
             404 => AppError::NotFound,
-            409 => AppError::Conflict(
-                "The backend rejected a conflicting operation or version.".into(),
-            ),
+            409 => AppError::Conflict(CONFLICT.into()),
             400 | 422 => {
                 let body = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
                 let message = match body["error"].as_str() {
