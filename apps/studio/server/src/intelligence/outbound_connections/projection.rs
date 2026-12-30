@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::io;
 
 pub fn redact_event(mut event: Value) -> Value {
+    // Here an agent's event enters Studio, live or copied: a model server's own words end here.
+    studio_core::failed_event::without_answer(&mut event);
     if matches!(
         event["type"].as_str(),
         Some("authorization.required" | "authorization.completed")

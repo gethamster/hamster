@@ -614,7 +614,7 @@ test("the thread page learns which key was refused, and forgets it when the next
     { type: "turn.started", meta: { id: "start" }, data: { turnId: "t" } },
     { type: "step.started", meta: { id: "step" }, data: { turnId: "t", stepIndex: 0, modelId: "openai/stand-in-1" } },
     { type: "turn.failed", meta: { id: "failed", at: "2026-12-30T10:00:00.000Z" }, data: { turnId: "t", code: "MODEL_CALL_FAILED",
-      details: { statusCode: 401, upstreamType: "authentication_error" },
+      details: { statusCode: 401, upstreamType: "authentication_error", keyRefused: true },
       failure: { success: false, code: "model_configuration_invalid", effect: "none", retryable: false } } },
   ];
   let reads = [{ events: turn }, { events: [...turn, { type: "turn.started", meta: { id: "next" }, data: { turnId: "t2" } }] }];

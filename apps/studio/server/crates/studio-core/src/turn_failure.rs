@@ -166,7 +166,7 @@ impl TurnFailure {
         if matches!(
             failure.code.as_str(),
             "model_configuration_invalid" | "model_call_rejected"
-        ) && key_refused(data)
+        ) && crate::failed_event::key_refused(data)
         {
             failure.refused_key = turn_model(&events[..at], &data["turnId"])
                 .as_deref()
@@ -216,12 +216,16 @@ impl TurnFailure {
         ) {
             return None;
         }
-        let data = &event["data"];
-        let mut failure = refusal(data)
-            .or_else(|| envelope(&data["failure"]))
-            .unwrap_or_else(|| uncoded(data));
+        let mut failure = Self::from_data(&event["data"]);
         failure.error_id = error_id(event);
         Some(failure)
+    }
+
+    /// The failure the `data` of a failed event records, without its error id.
+    pub(crate) fn from_data(data: &Value) -> Self {
+        refusal(data)
+            .or_else(|| envelope(&data["failure"]))
+            .unwrap_or_else(|| uncoded(data))
     }
 
     /// What happened and what to do, as one or two short sentences.
@@ -292,31 +296,6 @@ fn shows_plainly(name: &str, longest: usize, markup: &str) -> bool {
         && name.chars().count() <= longest
         && !name.chars().any(|c| c.is_control() || markup.contains(c))
 }
-
-/// Whether the model server refused the key of the call that `data` records. A 401 is always
-/// about the key. A 403 can also be a permission, a region or a blocked request, so it counts
-/// only when the server's answer names the key. The answer is only read here, never shown.
-fn key_refused(data: &Value) -> bool {
-    let details = &data["details"];
-    let status = details["statusCode"]
-        .as_u64()
-        .or_else(|| data["failure"]["upstreamStatus"].as_u64());
-    match status {
-        Some(401) => true,
-        Some(403) => {
-            details["upstreamType"] == "authentication_error"
-                || ["upstreamMessage", "responseBodySnippet"]
-                    .iter()
-                    .filter_map(|field| details[*field].as_str())
-                    .map(str::to_lowercase)
-                    .any(|answer| KEY_REFUSALS.iter().any(|words| answer.contains(words)))
-        }
-        _ => false,
-    }
-}
-
-/// How a model server's answer says that it does not know the key.
-const KEY_REFUSALS: [&str; 3] = ["invalid_api_key", "invalid api key", "incorrect api key"];
 
 /// The model the failed turn last asked, as its `step.started` recorded it with its outer
 /// router (`openrouter/particle-ai/particle-1`). `None` when the turn recorded none or the

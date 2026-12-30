@@ -785,7 +785,7 @@ impl LanguageModel for BudgetedModel {
             }
             if original.kind == "unmetered" {
                 timing.dispatch("model_dispatch");
-                let result = model.stream(request).await;
+                let result = crate::model_answer::kept(model.stream(request).await);
                 return Ok(confined_stream(
                     observation.stream(timing.open(result)?),
                     confined,
@@ -850,7 +850,12 @@ async fn metered_stream(
                 "Configured provider does not support strict total-token budgets",
             ));
         }
-        Some(model.count_input_tokens(request.clone()).await?)
+        Some(
+            model
+                .count_input_tokens(request.clone())
+                .await
+                .map_err(crate::model_answer::plain)?,
+        )
     } else {
         None
     };
@@ -881,8 +886,8 @@ async fn metered_stream(
             .await
     } else {
         model.stream(request).await
-    }
-    .map_err(sandbox_credential_refusal);
+    };
+    let inner = crate::model_answer::kept(inner).map_err(sandbox_credential_refusal);
     let inner = timing.open(inner)?;
     observation.headers();
     observation.outcome("cancelled");
