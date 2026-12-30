@@ -251,17 +251,23 @@ pub(crate) async fn telemetry_help(
     // The card's button leads to the variables, so the answer above it has none. No button,
     // no short answer: the full guide stays. It also stays for a project that already has an
     // application, whose reader is finishing or checking a setup, unless they asked for another.
+    let mut asks_above_card = false;
     if guide["setUp"].is_object()
         && (guide["state"] == "no_application" || guide["another"] == ANOTHER)
         && let Some(asker) = asker.filter(|asker| asker.sees_set_up())
     {
         guide["answer"] = json!(crate::telemetry::answer_above_card(&guide, asker.direct));
+        asks_above_card = guide["another"] == ANOTHER;
     }
     if guess && let Some(answer) = guide["answer"].as_str() {
         guide["answer"] = json!(format!(
             "{answer}\n\n{}",
             crate::chat::project_routing::WRONG_PROJECT
         ));
+    }
+    // The question is the next step too: a second text with an admin's link would answer it.
+    if asks_above_card {
+        guide["nextStep"]["action"] = guide["answer"].clone();
     }
     Ok(guide)
 }
