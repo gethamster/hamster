@@ -424,10 +424,13 @@ commands before the first step. For the Mac helper and local sandbox access, run
 `rust` x86_64 Debian image and copy its `libgcc_s.so.1`. For the sandbox
 images, run `docker build --platform linux/arm64` of
 `sandboxes/environments/Dockerfile` for each image target, then `docker save`
-each image beside `images.json`. Then run each step with
-`--work /private/release/WORK`:
+each image beside `images.json`. Save the published release list in the checkout,
+where Git ignores it, then run each step with `--work /private/release/WORK`:
 
 ```sh
+curl --fail --silent --show-error https://dl.tryhamster.dev/channels/tracks.json |
+  python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["payload"]))' \
+  > distribution/tracks.json
 python3 scripts/native-local-darwin-release.py baseline --work "$WORK"
 python3 scripts/native-local-darwin-release.py receipts --work "$WORK"
 python3 scripts/native-local-darwin-release.py assemble --work "$WORK"
@@ -461,8 +464,7 @@ python3 scripts/native-local-darwin-release.py layout --work "$WORK" --check-ori
 - `tracks` points developer-preview, and only developer-preview, at the new
   Mac and Linux targets, with new component pins, the next generation, and
   `release_id` derived as `update-release-tracks.py` derives it. The release
-  contracts in `tools_dir` validate the result. Open this as its own pull
-  request.
+  contracts in `tools_dir` validate the result.
 - `layout` is the offline dry run of the public mirror for the staged tracks.
   It fails if the plan omits any object the CLI reads: the update manifest,
   catalog, and every archive at `releases/TAG/NAME`. `--check-origin` reports

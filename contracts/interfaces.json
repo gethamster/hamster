@@ -141,9 +141,9 @@
       }
     },
     "sandbox-access-gateway": {
-      "summary": "The OpenShell gRPC surface sandbox access admits and forwards (/openshell.v1.OpenShell/*): provider and provider profile methods for Studio, sandbox lifecycle, exec, forward and config methods for the agent and the thread owner, forwards for sandbox preview. L2 owner placements also name a size the operator declared (`<template>-<size>`, for example thread-minion-large).",
+      "summary": "The OpenShell gRPC surface sandbox access admits and forwards (/openshell.v1.OpenShell/*): provider and profile methods for Studio; sandbox lifecycle, exec, forward and config methods for the agent and the thread owner; forwards for sandbox preview. L2 owner placements also name an operator size (`<template>-<size>`, as thread-minion-large). L3 an Our Git connection may name its `repository` id.",
       "provider": "sandbox-access",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 3},
       "consumers": {
         "agent": {"speaks": 1},
         "sandbox-preview": {"speaks": 1},

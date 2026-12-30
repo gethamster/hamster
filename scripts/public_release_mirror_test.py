@@ -279,12 +279,12 @@ class MirrorPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "share a public release path"):
                 mirror.release_plan(catalog, b"catalog", b"signature", key, install, {})
 
-    def test_real_catalog_shapes_plan_without_containers_or_collisions(self):
+    def test_example_catalog_shapes_plan_without_containers_or_collisions(self):
         import track_catalog
         environment = {"SYSTEM_ARTIFACT_BUCKET": "example-system-artifacts",
                        "SYSTEM_PROJECT_ID": "example-project", "SYSTEM_INSTANCE_ID": "hamster"}
         with mock.patch.dict(os.environ, environment):
-            catalog = track_catalog.load(ROOT / "distribution/tracks.json")
+            catalog = track_catalog.load(ROOT / "distribution/tracks.example.json")
         schemes = {urllib_scheme(source["uri"]) for entry in catalog["tracks"].values()
                    for source in [target["manifest"] for target in entry["targets"].values()]
                    + [artifact for component in entry["components"].values()

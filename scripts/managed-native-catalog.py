@@ -75,7 +75,7 @@ def assemble(scripts, inputs, sources, selection, output):
             old = baseline['artifacts'][name]
             require((artifact['sha256'], artifact['bytes'], artifact['sourceCommit']) ==
                     (old['sha256'], old['bytes'], old['source_commit']), 'Catalog differs from the signed baseline')
-        tracks = native.load(scripts.parent / 'distribution/tracks.json')
+        tracks = native.load(scripts.parent / 'distribution/tracks.example.json')
         candidate = copy.deepcopy(tracks['tracks']['general-release'])
         candidate['release_id'] = selection['release_id']
         tracks['tracks']['developer-preview'] = candidate

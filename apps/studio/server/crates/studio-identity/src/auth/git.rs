@@ -37,6 +37,8 @@ struct Config {
     /// `read` for fetches, and `member` (else `delivery`) for pushes.
     read_authorization: Option<HeaderValue>,
     member_authorization: Option<HeaderValue>,
+    /// The credentials the installation gives coding sessions, whose pushes are for `threads/*`.
+    delivery_authorizations: Vec<HeaderValue>,
     organization: Option<Uuid>,
 }
 fn bearer(value: &str) -> Result<HeaderValue, StatusCode> {
@@ -87,6 +89,16 @@ impl Config {
         let read_authorization = setting("STUDIO_OUR_GIT_READ_TOKEN")
             .map(|value| bearer(&value))
             .transpose()?;
+        let delivery_authorizations = [
+            "STUDIO_OUR_GIT_DELIVERY_TOKEN",
+            "STUDIO_OUR_GIT_ENROLL_TOKEN",
+        ]
+        .into_iter()
+        .filter_map(setting)
+        .collect::<std::collections::BTreeSet<_>>()
+        .iter()
+        .map(|value| bearer(value))
+        .collect::<Result<_, _>>()?;
         Ok(Self {
             auth_url: auth_url_checked(&auth_url)?,
             services: serde_json::from_str(&services)
@@ -96,6 +108,7 @@ impl Config {
             merge_authorization,
             read_authorization,
             member_authorization,
+            delivery_authorizations,
             organization: std::env::var("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
                 .ok()
                 .and_then(|value| Uuid::parse_str(&value).ok())

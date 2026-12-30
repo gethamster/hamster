@@ -85,9 +85,9 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve({'${SYSTEM_INSTANCE_ID}': 1, 'actual-instance': 2}, ENV)
 
-    def test_checked_in_catalog_resolves_without_changing_pins(self):
+    def test_example_catalog_resolves_without_changing_pins(self):
         import json
-        path = Path(__file__).resolve().parents[1] / 'distribution/tracks.json'
+        path = Path(__file__).resolve().parents[1] / 'distribution/tracks.example.json'
         portable = json.loads(path.read_bytes())
         resolved = load(path, ENV)
         self.assertNotIn('${', str(resolved))
