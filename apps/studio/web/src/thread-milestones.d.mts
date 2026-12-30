@@ -58,6 +58,7 @@ export function isExcludedVisualArtifact(item: Partial<ThreadMedia> | null | und
 export function classifyMediaMilestone(item: Partial<ThreadMedia> | null | undefined): 'proposed_ux' | 'as_built_ux' | null;
 export function classifyCommentMilestone(entry: Record<string, any> | null | undefined, mediaById?: Map<string, ThreadMedia>): MilestoneKind | null;
 export function threadMilestones(thread: Partial<ThreadDetail> | null | undefined): ThreadMilestone[];
+export function milestoneActionLabel(item: Pick<ThreadMilestone, 'kind' | 'status' | 'waitsForChecks' | 'isHold'>): 'Open' | 'Review' | 'Answer' | 'View';
 export function summaryMilestones(milestones: ThreadMilestone[] | null | undefined, limit?: number): { visible: ThreadMilestone[]; overflow: ThreadMilestone[] };
 export function messageMilestone(message: { text?: string; mediaIds?: string[]; about?: { kind?: string }; milestone?: string | null } | null | undefined, thread?: Partial<ThreadDetail> | null): MessageMilestoneBadge | null;
 export function isKeyTimelineEvent(event: TimelineEvent | null | undefined): boolean;
