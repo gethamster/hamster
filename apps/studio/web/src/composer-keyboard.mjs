@@ -1,10 +1,11 @@
+import { isInputMethodKey } from "./components/input-method.mjs";
+
 export function shouldSubmitOnEnter(event, value) {
   return (
     event.key === "Enter" &&
     !event.defaultPrevented &&
     !event.shiftKey &&
-    !event.isComposing &&
-    event.keyCode !== 229 &&
+    !isInputMethodKey(event) &&
     value.trim().length > 0
   );
 }
