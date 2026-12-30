@@ -439,6 +439,13 @@ export function threadMilestones(thread) {
   return ordered;
 }
 
+/** What the button on a milestone's row says. */
+export function milestoneActionLabel(item) {
+  if (item.kind === 'change') return item.status === 'done' || item.waitsForChecks ? 'Open' : 'Review';
+  if (item.status !== 'done' && item.kind === 'question' && !item.isHold) return 'Answer';
+  return 'View';
+}
+
 /**
  * Pick at most `limit` (default 4) highest-signal milestones for the pinned
  * "Where things stand" card so blockers and key stages stay visible even on
