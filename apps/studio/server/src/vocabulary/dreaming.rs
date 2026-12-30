@@ -17,6 +17,7 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
     evidence_support::readable,
+    integrations::conversations::own_words,
     knowledge_files::{self, okf::Status},
 };
 use serde::Deserialize;
@@ -736,6 +737,13 @@ pub(super) async fn context(
         .iter()
         .map(|r| {
             let reference: String = r.get("reference");
+            let private: bool = r.get("private");
+            let mut text: String = r.get("excerpt");
+            // Only a person's own messages are private.
+            if private {
+                let operation = reference.split_once('/').map_or("", |(_, id)| id);
+                text = own_words::kept_evidence(text, operation);
+            }
             Evidence {
                 id: r.get("id"),
                 written: evidence::Written::of(
@@ -744,8 +752,8 @@ pub(super) async fn context(
                     r.get("author_id"),
                 ),
                 reference,
-                private: r.get("private"),
-                text: r.get("excerpt"),
+                private,
+                text,
             }
         })
         .collect();

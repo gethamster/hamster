@@ -1,4 +1,4 @@
-import { type ComponentProps, memo, useRef } from "react";
+import { type ComponentProps, memo, useRef, useState } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useOverflows } from "./hooks/useOverflows";
@@ -28,6 +28,16 @@ function MarkdownTable({ node, ...props }: ComponentProps<"table"> & ExtraProps)
   return <div ref={ref} className="markdown-table" {...(scrolls && { tabIndex: 0, role: "region", "aria-label": name })}><table {...props} /></div>;
 }
 
+// Allow only same-origin Studio media paths; external/untrusted image URLs render plain alt text with no <img> request.
+// A picture the reader cannot open, or that is no longer kept, leaves a line in its place.
+function MarkdownImage({ node: _, src, alt, ...props }: ComponentProps<"img"> & ExtraProps) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const safeSrc = safeMarkdownImageSrc(src);
+  if (!safeSrc) return <span className="markdown-image-fallback">{alt?.trim() || "External image blocked"}</span>;
+  if (failed === safeSrc) return <span className="markdown-image-fallback">This picture is not available.</span>;
+  return <img {...props} src={safeSrc} alt={alt ?? ""} onError={() => setFailed(safeSrc)} />;
+}
+
 // Headings shift down one level: the surrounding panel owns the page's h1.
 const components: Components = {
   h1: ({ node: _, ...props }) => <h2 {...props} />,
@@ -53,14 +63,7 @@ const components: Components = {
     }
     return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
   },
-  // Allow only same-origin Studio media paths; external/untrusted image URLs render plain alt text with no <img> request.
-  img: ({ node: _, src, alt, ...props }) => {
-    const safeSrc = safeMarkdownImageSrc(src);
-    if (!safeSrc) {
-      return <span className="markdown-image-fallback">{alt?.trim() || "External image blocked"}</span>;
-    }
-    return <img {...props} src={safeSrc} alt={alt ?? ""} />;
-  },
+  img: MarkdownImage,
   table: MarkdownTable,
 };
 

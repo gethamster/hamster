@@ -583,9 +583,11 @@ async fn excerpts(
     scope: Scope,
     run: Uuid,
 ) -> AppResult<Vec<Excerpt>> {
-    // Evidence whose conversation the owner can no longer read is not offered.
-    let rows = sqlx::query("SELECT e.id,e.excerpt,e.captured_at FROM memory_evidence e JOIN agent_conversations c ON c.id=e.conversation_id AND c.org_id=e.org_id AND c.creator_id=e.owner_id WHERE e.org_id=$1 AND e.owner_id=$2 AND e.run_id=$3 AND e.state='claimed' AND e.excerpt IS NOT NULL ORDER BY e.captured_at,e.id")
-        .bind(scope.org).bind(scope.owner).bind(run).fetch_all(&mut **tx).await?;
+    // Evidence whose conversation the owner can no longer read is not offered, nor what Try again
+    // sent once more, which older versions kept: the message itself is evidence where it was typed.
+    let rows = sqlx::query("SELECT e.id,e.excerpt,e.captured_at FROM memory_evidence e JOIN agent_conversations c ON c.id=e.conversation_id AND c.org_id=e.org_id AND c.creator_id=e.owner_id WHERE e.org_id=$1 AND e.owner_id=$2 AND e.run_id=$3 AND e.state='claimed' AND e.excerpt IS NOT NULL AND NOT starts_with(e.source_operation_id,$4) ORDER BY e.captured_at,e.id")
+        .bind(scope.org).bind(scope.owner).bind(run).bind(crate::provider_models::fallback::RETRY)
+        .fetch_all(&mut **tx).await?;
     Ok(rows
         .iter()
         .map(|r| Excerpt {
