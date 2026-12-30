@@ -807,6 +807,15 @@ async fn postgres_jobs_are_read_on_open_connections_after_a_column_is_added() ->
                 .await?
                 .id;
             assert_eq!(super::load_job(&state, id).await?.id, id);
+            let running = super::running_trace(
+                &mut *state.pool.acquire().await?,
+                grant.org_id,
+                member.project,
+                "trace:columns",
+                &json!({"traceId":"a"}),
+            )
+            .await?;
+            assert!(running.is_none());
             let claimed = worker::claim(&mut *state.pool.acquire().await?, &grant).await?;
             assert_eq!(claimed.map(|job| job.id), Some(id), "column added: {added}");
         }

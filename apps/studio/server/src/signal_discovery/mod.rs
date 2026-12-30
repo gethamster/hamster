@@ -255,15 +255,15 @@ async fn running_trace(
         .execute(&mut *conn)
         .await?;
     // A project that reads Product telemetry only is never shown a job from before that.
-    Ok(sqlx::query_as(
-        "SELECT * FROM signals_discovery_jobs job
+    Ok(sqlx::query_as(&format!(
+        "SELECT {JOB_COLUMNS} FROM signals_discovery_jobs job
          WHERE org_id=$1 AND project_id=$2 AND kind='trace' AND state='pending'
            AND lower(reference->>'traceId')=$3 AND created_at>$6
            AND ($4::text IS DISTINCT FROM 'product' OR reference->>'scope'='product')
            AND NOT EXISTS (SELECT 1 FROM signals_discovery_jobs own
                WHERE own.project_id=$2 AND own.source_key=$5)
-         ORDER BY created_at,id LIMIT 1",
-    )
+         ORDER BY created_at,id LIMIT 1"
+    ))
     .bind(org)
     .bind(project)
     .bind(trace)
