@@ -31,7 +31,7 @@ impl World {
 
     async fn job(&self, key: &str, kind: &str, state: &str) -> anyhow::Result<Uuid> {
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$4,$5,'Export stops','The old general sentence.','{}',$6)")
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$4,$5,'Export stops','The old general sentence.','{\"scope\":\"product\"}',$6)")
             .bind(id).bind(self.org).bind(self.project).bind(key).bind(kind).bind(state)
             .execute(&self.state.pool).await?;
         Ok(id)
