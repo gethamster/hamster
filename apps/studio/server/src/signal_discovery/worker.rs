@@ -1,6 +1,6 @@
 use super::{
-    CONVERSATION_PREFIX, INPUT_LIMIT, Job, NewJob, REFERENCE_LIMIT, clipped, insert_job,
-    record_incident,
+    CONVERSATION_PREFIX, INPUT_LIMIT, JOB_COLUMNS, Job, NewJob, REFERENCE_LIMIT, clipped,
+    insert_job, record_incident,
 };
 use crate::{
     AppState, agent_access,
@@ -171,22 +171,18 @@ pub(super) async fn tick(
         return Err(AppError::Forbidden);
     }
     let org = grant.org_id;
+    // Nothing can be analyzed: feedback waits in its queue, where no age limit applies.
+    if !super::handoff::worker_may_run(state, &grant).await? {
+        return Ok(());
+    }
     // A disconnected telemetry source must not delay the project's durable feedback queue.
-    let (work, feedback) = tokio::join!(
-        async {
-            if !super::handoff::worker_may_run(state, &grant).await? {
-                return Ok(());
-            }
-            let (signals, job) = tokio::join!(
-                ingest_signals(state, org, project, grant_id, worker_started_at),
-                run_one(state, &grant)
-            );
-            signals?;
-            job
-        },
-        ingest_feedback(state, org, project)
+    let (signals, job, feedback) = tokio::join!(
+        ingest_signals(state, org, project, grant_id, worker_started_at),
+        run_one(state, &grant),
+        ingest_feedback(state, org, project, grant_id)
     );
-    work?;
+    signals?;
+    job?;
     feedback
 }
 
@@ -646,8 +642,25 @@ pub(super) fn fleet_thread_context(reference: &Value) -> Option<String> {
     ))
 }
 
-async fn ingest_feedback(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
+async fn ingest_feedback(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    grant_id: Uuid,
+) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
+    // `claim` runs jobs only from this cursor. The lock makes turning the hand-off off, which
+    // deletes the cursor before it ends the waiting jobs, wait for these and end them too.
+    let runs: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2 FOR KEY SHARE",
+    )
+    .bind(project)
+    .bind(grant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if runs.is_none() {
+        return Ok(());
+    }
     let events = sqlx::query(
         "SELECT id,payload FROM intelligence_events
          WHERE org_id=$1 AND resource_id=$2 AND producer='studio:signals.feedback'
@@ -712,7 +725,10 @@ pub(super) async fn project_binding(
     crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
 
-async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResult<Option<Job>> {
+pub(super) async fn claim(
+    conn: &mut PgConnection,
+    grant: &agent_access::Grant,
+) -> AppResult<Option<Job>> {
     let locked: bool =
         sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("signals-discovery:{}", grant.project_id))
@@ -721,7 +737,7 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
     if !locked {
         return Ok(None);
     }
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_as(&format!(
         "WITH admitted AS (
            SELECT active.id,active.next_attempt_at,active.created_at,active.dispatched_at,
              active.kind='incident' AND active.dispatched_at IS NULL AND COALESCE((
@@ -759,8 +775,8 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
                FROM admitted
            )))
            ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
-         ) RETURNING j.*",
-    )
+         ) RETURNING {JOB_COLUMNS}"
+    ))
     .bind(grant.org_id)
     .bind(grant.project_id)
     .bind(grant.id)
