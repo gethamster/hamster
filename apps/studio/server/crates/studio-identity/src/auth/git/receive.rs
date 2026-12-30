@@ -135,17 +135,21 @@ const THREADS_REFUSAL: &str =
     "Branches under threads/ are kept for delivery sandboxes. Push a branch with another name.";
 const REF_REFUSAL: &str =
     "You can push branches only. Tags and other refs are managed by releases.";
-const DELIVERY_REFUSAL: &str =
-    "You can only create or update branches under threads/, and Hamster opens changes from them.";
+const DELIVERY_REFUSAL: &str = "You can only create or update branches named threads/<thread-id>, and Hamster opens changes from them.";
 
-/// Whether every ref update creates or moves a branch under `threads/`.
+/// Whether every ref update creates or moves a thread's branch.
 fn only_moves_threads(prelude: &Prelude) -> bool {
-    prelude.updates.iter().all(|update| {
-        !deletes(update)
-            && update["ref"]
-                .as_str()
-                .is_some_and(|name| name.starts_with("refs/heads/threads/"))
-    })
+    prelude
+        .updates
+        .iter()
+        .all(|update| !deletes(update) && update["ref"].as_str().is_some_and(is_thread_branch))
+}
+
+/// Whether `name` is the branch of a thread, `threads/<thread id>` as Hamster writes it. Git
+/// cannot check out a repository that has a branch below another one.
+fn is_thread_branch(name: &str) -> bool {
+    name.strip_prefix("refs/heads/threads/")
+        .is_some_and(|thread| Uuid::parse_str(thread).is_ok_and(|id| id.to_string() == thread))
 }
 
 /// Whether `principal` is the service whose credential coding sessions push with. A
