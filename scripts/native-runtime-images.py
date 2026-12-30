@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / 'distribution/native/openshell-runtime-images.json'
 NAMES = ('openshell-sandbox', 'openshell-supervisor')
 DIGEST = re.compile(r'sha256:[a-f0-9]{64}\Z')
+PART = '[a-z0-9]+(?:[._-]+[a-z0-9]+)*'
 
 
 def require(value, message):
@@ -21,6 +22,14 @@ def require(value, message):
 def sha(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def names_image(reference, name):
+    """The launcher's rule (`names_image` in packages/system/src/native_sandbox/runtime_images.rs).
+
+    The registry and path are optional: the name is a label, and no image is fetched by it.
+    """
+    return re.fullmatch(f'(?:{PART}(?::[0-9]+)?/)?(?:{PART}/)*{name}@sha256:[0-9a-f]{{64}}', reference) is not None
 
 
 def runtime_platform(platform):
@@ -35,6 +44,8 @@ def locked(platform):
     require(row['project_id'] == 'oss-openshell-gateway-image-' + platform.replace('/', '-'),
             'Runtime archive project differs from its platform')
     require(set(row['images']) == set(NAMES), 'Both local runtime images are required')
+    require(all(names_image(row['images'][name]['index_reference'], name) for name in NAMES),
+            'The launcher would refuse this runtime image name')
     return {**row, 'version': value['version']}
 
 

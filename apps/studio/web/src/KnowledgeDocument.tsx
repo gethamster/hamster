@@ -129,7 +129,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       {view.measure && <LessonMeasureCard measure={view.measure} />}
       <ContractUses view={view} projectId={projectId} />
     </>}
-    {draft.error && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p className="basis-full">{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
+    {(draft.error || draft.missing) && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p className="basis-full">{draft.error || draft.missing}</p>{draft.error && <Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button>}<Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && (contributors.length ? <PeopleList people={contributors} /> : <div className="flex min-h-full"><EmptyList message="No contributors yet." /></div>)}
     {section === "activity" && <>
       {!activity.length && <div className="flex min-h-full"><EmptyList message="No activity yet." /></div>}
