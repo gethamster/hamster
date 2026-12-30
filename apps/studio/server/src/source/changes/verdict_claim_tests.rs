@@ -143,6 +143,18 @@ async fn held_environment(pool: sqlx::PgPool) -> anyhow::Result<()> {
         });
         tokio::time::timeout(Duration::from_secs(10), claimed)
     };
+    // A sandbox that just woke asks before its owner reports it ready.
+    let phase = async |phase: &str| {
+        sqlx::query("UPDATE team_delivery_environments SET phase=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(phase)
+            .execute(&pool)
+            .await
+    };
+    phase("starting").await?;
+    assert_eq!(claim().await???, json!({"job":null}));
+    phase("active").await?;
+
     let mut held = pool.begin().await?;
     assert!(crate::team_work::minion::admission_ready(&mut held, thread).await?);
     let first = claim().await;

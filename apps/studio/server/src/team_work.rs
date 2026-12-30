@@ -2318,16 +2318,20 @@ pub(crate) async fn native(
                 .fetch_optional(&mut *tx)
                 .await?;
         if active.is_none() {
-            let held: Option<Uuid> = sqlx::query_scalar(serving)
+            // A sandbox asks as soon as its agent serves, a moment before its owner says so
+            // (`ready`). It is given no job yet, not refused.
+            let current: Option<Uuid> = sqlx::query_scalar("SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active')")
                 .bind(binding.id)
                 .fetch_optional(&mut *tx)
                 .await?;
-            return held.map(|_| json!({"job":null})).ok_or(AppError::Forbidden);
+            return current
+                .map(|_| json!({"job":null}))
+                .ok_or(AppError::Forbidden);
         }
         // A previous generation cannot safely replay an interrupted check. Keep its
         // failure visible; if the head moved, only the newer target remains eligible.
-        sqlx::query("UPDATE verdict_refresh_jobs j SET failure=CASE WHEN j.desired_head=j.running_head AND j.freeze_id=j.running_freeze_id THEN 'The Verdict check was interrupted. Try again.' ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() FROM source_submissions s WHERE s.id=j.submission_id AND s.thread_id=$1 AND j.running_binding IS NOT NULL AND j.running_binding<>$2 AND NOT EXISTS(SELECT 1 FROM team_delivery_bindings old WHERE old.id=j.running_binding AND old.state='active')")
-            .bind(thread).bind(binding.id).execute(&mut *tx).await?;
+        crate::source::changes::verdict_refresh::fail_interrupted(&mut tx, thread, binding.id)
+            .await?;
         let prior: Option<(Uuid, String, String, Uuid)> = sqlx::query_as("SELECT j.submission_id,j.running_head,j.running_freeze_id,j.running_attempt FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=$1 AND j.running_binding=$2 ORDER BY j.updated_at LIMIT 1 FOR UPDATE OF j")
             .bind(thread).bind(binding.id).fetch_optional(&mut *tx).await?;
         let mut claimed = prior.map(|(submission, head, freeze, attempt)| json!({"submissionId":submission,"head":head,"freeze":freeze,"attemptId":attempt,"replay":true}));
