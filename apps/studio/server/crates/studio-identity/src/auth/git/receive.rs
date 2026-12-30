@@ -45,6 +45,11 @@ pub(super) async fn receive_request(
     {
         return refuse(prelude, DELIVERY_REFUSAL).await;
     }
+    if let Caller::Thread(thread) = &caller
+        && let Some(reason) = thread_refusal(state, thread, &prelude.updates).await?
+    {
+        return refuse(prelude, reason).await;
+    }
     let bases = base_refs(
         state,
         target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?,
@@ -77,15 +82,19 @@ pub(super) async fn receive_request(
             delegated = Some(merger_authorization(&client, config).await?);
         }
     }
-    if let Some(actor) = actor.filter(|_| !prelude.updates.is_empty()) {
+    let author = match &caller {
+        Caller::Thread(thread) => Some(thread.actor),
+        _ => actor,
+    };
+    if let Some(author) = author.filter(|_| !prelude.updates.is_empty()) {
         audit_attempt(
             state,
             config,
             &target,
-            actor,
+            author,
             &prelude.updates,
             delegated.is_some(),
-            caller.connection(),
+            &caller,
         )
         .await?;
     }
@@ -136,13 +145,14 @@ const THREADS_REFUSAL: &str =
 const REF_REFUSAL: &str =
     "You can push branches only. Tags and other refs are managed by releases.";
 const DELIVERY_REFUSAL: &str = "You can only create or update branches named threads/<thread-id>, and Hamster opens changes from them.";
+const OTHER_BRANCH_REFUSAL: &str =
+    "You can only create or update this thread's own branch, and Hamster opens a change from it.";
+const IDLE_THREAD_REFUSAL: &str =
+    "This thread's work has ended, so its branch takes no new commits.";
 
 /// Whether every ref update creates or moves a thread's branch.
 fn only_moves_threads(prelude: &Prelude) -> bool {
-    prelude
-        .updates
-        .iter()
-        .all(|update| !deletes(update) && update["ref"].as_str().is_some_and(is_thread_branch))
+    only_moves(&prelude.updates, is_thread_branch)
 }
 
 /// Whether `name` is the branch of a thread, `threads/<thread id>` as Hamster writes it. Git
@@ -152,20 +162,42 @@ fn is_thread_branch(name: &str) -> bool {
         .is_some_and(|thread| Uuid::parse_str(thread).is_ok_and(|id| id.to_string() == thread))
 }
 
+/// Whether every ref update creates or moves a ref that `may` accepts.
+fn only_moves(updates: &[serde_json::Value], may: impl Fn(&str) -> bool) -> bool {
+    updates
+        .iter()
+        .all(|update| !deletes(update) && update["ref"].as_str().is_some_and(&may))
+}
+
+/// Why a thread's own sign-in may not make this push: it creates or moves the thread's own
+/// branch, while the thread's work goes on.
+async fn thread_refusal(
+    state: &AppState,
+    thread: &ThreadGit,
+    updates: &[serde_json::Value],
+) -> Result<Option<&'static str>, StatusCode> {
+    let branch = format!("refs/heads/threads/{}", thread.thread);
+    if !only_moves(updates, |name| name == branch) {
+        return Ok(Some(OTHER_BRANCH_REFUSAL));
+    }
+    let working = updates.is_empty()
+        || crate::agent_access::thread_is_working(&state.pool, thread.thread)
+            .await
+            .map_err(unavailable)?;
+    Ok((!working).then_some(IDLE_THREAD_REFUSAL))
+}
+
 /// Whether `principal` is the service whose credential coding sessions push with. A
-/// credential the Git service does not know names nobody, and a service that merges is
-/// Studio itself.
+/// credential the Git service does not know names nobody.
 async fn is_delivery(
     client: &reqwest::Client,
     config: &Config,
     principal: &Principal,
 ) -> Result<bool, StatusCode> {
-    if !config.services.contains(&principal.principal)
-        || config.merge_services.contains(&principal.principal)
-    {
+    if delivery_check::problem(config, principal).is_some() {
         return Ok(false);
     }
-    for authorization in &config.delivery_authorizations {
+    for (_, authorization) in &config.delivery_authorizations {
         let headers = HeaderMap::from_iter([(header::AUTHORIZATION, authorization.clone())]);
         match authenticate(client, config, &headers).await {
             Ok(delivery) if delivery.principal == principal.principal => return Ok(true),
@@ -303,18 +335,22 @@ async fn audit_attempt(
     actor: Uuid,
     updates: &[serde_json::Value],
     delegated: bool,
-    git_connection: Option<Uuid>,
+    caller: &Caller,
 ) -> Result<(), StatusCode> {
     let mut connection = state
         .pool
         .acquire()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut data = serde_json::json!({"repository":target.repository,"updates":updates,"delegatedMerge":delegated,"gitConnectionId":caller.connection(),"outcome":"authorized_attempt"});
+    if let Caller::Thread(thread) = caller {
+        data["threadId"] = serde_json::json!(thread.thread);
+    }
     // Every project connecting the repository sees the push in its own audit trail.
     for (org, project, _) in scope(&mut connection, config, target).await? {
         sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'git.push.authorized',$4)")
             .bind(org).bind(actor).bind(project)
-            .bind(serde_json::json!({"repository":target.repository,"updates":updates,"delegatedMerge":delegated,"gitConnectionId":git_connection,"outcome":"authorized_attempt"}))
+            .bind(&data)
             .execute(&mut *connection).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     }
     Ok(())

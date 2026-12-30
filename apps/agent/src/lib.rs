@@ -79,6 +79,8 @@ pub mod web_research;
 
 pub mod telemetry;
 #[cfg(test)]
+mod test_locks;
+#[cfg(test)]
 mod tool_schemas;
 
 pub mod command_journal;

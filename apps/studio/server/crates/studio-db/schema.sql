@@ -4890,6 +4890,24 @@ CREATE TABLE public.thread_external_changes (
 );
 
 --
+-- Name: thread_git_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_git_connections (
+    id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    repository_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    public_config jsonb NOT NULL,
+    token_hash text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_git_connections_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'active'::text, 'revoking'::text])))
+);
+
+--
 -- Name: thread_idle_notices; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -8014,6 +8032,20 @@ ALTER TABLE ONLY public.thread_external_changes
     ADD CONSTRAINT thread_external_changes_project_id_provider_external_reposi_key UNIQUE (project_id, provider, external_repository_id, external_change_id);
 
 --
+-- Name: thread_git_connections thread_git_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_git_connections
+    ADD CONSTRAINT thread_git_connections_pkey PRIMARY KEY (id);
+
+--
+-- Name: thread_git_connections thread_git_connections_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_git_connections
+    ADD CONSTRAINT thread_git_connections_token_hash_key UNIQUE (token_hash);
+
+--
 -- Name: thread_idle_notices thread_idle_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9383,6 +9415,12 @@ CREATE INDEX thread_external_changes_external ON public.thread_external_changes 
 --
 
 CREATE INDEX thread_external_changes_thread ON public.thread_external_changes USING btree (thread_id);
+
+--
+-- Name: thread_git_connections_current; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX thread_git_connections_current ON public.thread_git_connections USING btree (thread_id, repository_id) WHERE (state <> 'revoking'::text);
 
 --
 -- Name: thread_knowledge_fetches_at; Type: INDEX; Schema: public; Owner: -

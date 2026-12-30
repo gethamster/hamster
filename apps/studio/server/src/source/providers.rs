@@ -1,5 +1,5 @@
 //! Source providers for checked-out repositories that the Thread can still access.
-use super::{Provider, bindings, project_source::project_sources_in};
+use super::{Provider, bindings, project_source::project_sources_in, thread_sign_in};
 use crate::error::{AppError, AppResult};
 use uuid::Uuid;
 
@@ -27,6 +27,7 @@ pub(crate) async fn providers_in(
         Err(AppError::Unavailable(_)) => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+    let own = thread_sign_in::providers(&mut tx, thread).await?;
     let mut providers = Vec::new();
     let mut github = false;
     for source in live {
@@ -40,7 +41,11 @@ pub(crate) async fn providers_in(
         }
         match source.binding.provider {
             Provider::Github => github = true,
-            Provider::OurGit => providers.extend(source.provider_name),
+            Provider::OurGit => providers.extend(
+                own.get(&source.binding.repository_id)
+                    .cloned()
+                    .or(source.provider_name),
+            ),
         }
     }
     tx.commit().await?;

@@ -190,9 +190,12 @@ project, never from the request.
 
 ### Limits today
 
-- Holds work on Foundry only. A `rollout` hold does not reach any installed
-  Hamster yet, this one included. Sending them has to wait until the Rust host updater
-  accepts `holds` in the control document.
+- Holds work on Foundry only. A `rollout` hold keeps an installed Hamster on what it runs
+  only when that install shares its host with the release controller, as Foundry does: its
+  Python updater also reads the controller's last good read. Such a hold is for
+  `standalone-linux-x86_64` and names no install. It can take about two minutes to act. No
+  other install follows one yet, neither a customer's own nor a hosted one. Sending holds to
+  those has to wait until the Rust host updater accepts `holds` in the control document.
 - A hold placed through a repository that the controller is not set up for stops
   nothing.
 - A hold placed while its repository cannot be read is not seen until the read works

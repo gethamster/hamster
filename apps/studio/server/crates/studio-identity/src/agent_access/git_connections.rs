@@ -87,12 +87,21 @@ const PROJECTION: &str = "SELECT id,label,ceiling,created_at,expires_at,last_use
 
 /// Whether a presented secret has the shape of a Git token. Anything else is never looked up.
 pub fn is_git_token(value: &str) -> bool {
-    value.strip_prefix(TOKEN_PREFIX).is_some_and(|body| {
+    has_token_shape(value, TOKEN_PREFIX)
+}
+
+pub(super) fn has_token_shape(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|body| {
         body.len() == TOKEN_BODY && body.bytes().all(|b| b.is_ascii_alphanumeric())
     })
 }
 
 pub(crate) fn new_token() -> AppResult<String> {
+    token_with(TOKEN_PREFIX)
+}
+
+/// A new random token that starts with `prefix`.
+pub(super) fn token_with(prefix: &str) -> AppResult<String> {
     const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     let mut bytes = [0u8; TOKEN_BODY];
     getrandom::fill(&mut bytes)
@@ -113,7 +122,7 @@ pub(crate) fn new_token() -> AppResult<String> {
             body.push(ALPHABET[usize::from(byte % 62)] as char);
         }
     }
-    Ok(format!("{TOKEN_PREFIX}{body}"))
+    Ok(format!("{prefix}{body}"))
 }
 
 fn valid_label(label: &str) -> AppResult<String> {

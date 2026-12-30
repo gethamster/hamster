@@ -399,12 +399,10 @@ async fn transcript_syncs(h: &Harness) -> usize {
 
 fn restart_image_owner(mut h: Harness) -> Harness {
     drop(h.owner);
-    h.owner = Owner::with_placement(
+    h.owner = reopened(
         config(h._root.path(), &h.system.uri(), &h._identity.path),
         h.placement.clone(),
-        route::Routes::default(),
-    )
-    .unwrap();
+    );
     h.owner.config.workspace_image_revision = Some("image-2".into());
     h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
     h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
