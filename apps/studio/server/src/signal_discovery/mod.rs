@@ -427,6 +427,12 @@ pub(crate) async fn incident_for_thread(
     .flatten())
 }
 
+/// `Job`'s columns. Statements name them: after a migration adds a column, PostgreSQL refuses
+/// a prepared `SELECT *` on connections that are still open.
+const JOB_COLUMNS: &str = "id,org_id,project_id,kind,incident_id,title,summary,reference,\
+    analysis_input,state,conversation_id,dispatched_at,created_at,start_actor_id,thread_id,\
+    analysis_outcome";
+
 #[derive(sqlx::FromRow)]
 struct Job {
     id: Uuid,
@@ -481,9 +487,10 @@ async fn insert_job(conn: &mut PgConnection, request: &NewJob<'_>) -> AppResult<
     .bind(&request.analysis_input)
     .execute(&mut *conn)
     .await?;
-    Ok(sqlx::query_as(
-        "SELECT * FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND source_key=$3",
-    )
+    Ok(sqlx::query_as(&format!(
+        "SELECT {JOB_COLUMNS} FROM signals_discovery_jobs
+         WHERE org_id=$1 AND project_id=$2 AND source_key=$3"
+    ))
     .bind(request.org)
     .bind(request.project)
     .bind(&request.source_key)
@@ -492,12 +499,12 @@ async fn insert_job(conn: &mut PgConnection, request: &NewJob<'_>) -> AppResult<
 }
 
 async fn load_job(state: &AppState, id: Uuid) -> AppResult<Job> {
-    Ok(
-        sqlx::query_as("SELECT * FROM signals_discovery_jobs WHERE id=$1")
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await?,
-    )
+    Ok(sqlx::query_as(&format!(
+        "SELECT {JOB_COLUMNS} FROM signals_discovery_jobs WHERE id=$1"
+    ))
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 pub(crate) async fn visible_thread(

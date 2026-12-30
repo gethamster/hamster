@@ -761,3 +761,56 @@ async fn postgres_feedback_becomes_a_job_only_once_the_handoff_has_a_cursor() ->
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_jobs_are_read_on_open_connections_after_a_column_is_added() -> anyhow::Result<()>
+{
+    use crate::agent_access_capacity_smoke::{sign_in, state};
+    studio_db::test_util::isolated("signals_job_columns", |pool| async move {
+        let mut state = state(pool).await?;
+        let member = sign_in(&state).await?;
+        let (grant, _) = member.connect().await?;
+        let grant = crate::agent_access::active_grant(&state, grant, member.project).await?;
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+            .bind(member.project)
+            .bind(grant.id)
+            .execute(&state.pool)
+            .await?;
+        let migrating = state.pool.clone();
+        // One connection, so the second round meets the statements the first one prepared.
+        state.pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*migrating.connect_options()).clone())
+            .await?;
+        let request = super::NewJob {
+            org: grant.org_id,
+            project: member.project,
+            source_key: "feedback:columns".into(),
+            kind: "feedback",
+            incident_id: None,
+            title: "Project feedback".into(),
+            summary: String::new(),
+            reference: json!({}),
+            analysis_input: None,
+        };
+        for added in [false, true] {
+            if added {
+                sqlx::query("ALTER TABLE signals_discovery_jobs ADD COLUMN added_later text")
+                    .execute(&migrating)
+                    .await?;
+                sqlx::query("UPDATE signals_discovery_jobs SET next_attempt_at=now()")
+                    .execute(&migrating)
+                    .await?;
+            }
+            let id = super::insert_job(&mut *state.pool.acquire().await?, &request)
+                .await?
+                .id;
+            assert_eq!(super::load_job(&state, id).await?.id, id);
+            let claimed = worker::claim(&mut *state.pool.acquire().await?, &grant).await?;
+            assert_eq!(claimed.map(|job| job.id), Some(id), "column added: {added}");
+        }
+        Ok(())
+    })
+    .await
+}

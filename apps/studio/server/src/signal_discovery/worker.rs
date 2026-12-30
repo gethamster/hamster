@@ -1,6 +1,6 @@
 use super::{
-    CONVERSATION_PREFIX, INPUT_LIMIT, Job, NewJob, REFERENCE_LIMIT, clipped, insert_job,
-    record_incident,
+    CONVERSATION_PREFIX, INPUT_LIMIT, JOB_COLUMNS, Job, NewJob, REFERENCE_LIMIT, clipped,
+    insert_job, record_incident,
 };
 use crate::{
     AppState, agent_access,
@@ -725,7 +725,10 @@ pub(super) async fn project_binding(
     crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
 
-async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResult<Option<Job>> {
+pub(super) async fn claim(
+    conn: &mut PgConnection,
+    grant: &agent_access::Grant,
+) -> AppResult<Option<Job>> {
     let locked: bool =
         sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("signals-discovery:{}", grant.project_id))
@@ -734,7 +737,7 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
     if !locked {
         return Ok(None);
     }
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_as(&format!(
         "WITH admitted AS (
            SELECT active.id,active.next_attempt_at,active.created_at,active.dispatched_at,
              active.kind='incident' AND active.dispatched_at IS NULL AND COALESCE((
@@ -772,8 +775,8 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
                FROM admitted
            )))
            ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
-         ) RETURNING j.*",
-    )
+         ) RETURNING {JOB_COLUMNS}"
+    ))
     .bind(grant.org_id)
     .bind(grant.project_id)
     .bind(grant.id)
