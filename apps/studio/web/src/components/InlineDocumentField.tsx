@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { isInputMethodKey } from "./input-method.mjs";
 import "./inline-document-field.css";
 
 /** Plain-text editing on the document surface, without replacing its typography. */
@@ -28,7 +29,7 @@ export function InlineDocumentField({ value, onChange, onCommit, label, placehol
     role="textbox" aria-label={label} aria-multiline={!title} aria-invalid={errorId ? true : undefined} aria-describedby={errorId} data-placeholder={placeholder}
     onInput={event => onChange(title ? event.currentTarget.innerText.replace(/\s*\n\s*/g, " ") : event.currentTarget.innerText)}
     onBlur={() => { setEditing(false); onCommit?.(); }}
-    onKeyDown={event => { if (title && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); } }} />;
+    onKeyDown={event => { if (title && event.key === "Enter" && !isInputMethodKey(event.nativeEvent)) { event.preventDefault(); event.currentTarget.blur(); } }} />;
   return <Tag key="display" className={classes} role={readOnly ? undefined : "button"} tabIndex={readOnly ? undefined : 0}
     aria-label={readOnly ? undefined : label} aria-describedby={errorId} onClick={event => { if (!readOnly && !(event.target as Element).closest("a")) setEditing(true); }}
     onKeyDown={event => { if (!readOnly && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setEditing(true); } }}>

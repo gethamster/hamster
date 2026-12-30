@@ -212,6 +212,7 @@ try {
       assert.equal(await descubre(form).isChecked(), true);
       assert.equal(await submit.isDisabled(), true);
       await form.getByText(reason, { exact: true }).waitFor();
+      assert.equal(await submit.evaluate(button => document.getElementById(button.getAttribute('aria-describedby'))?.textContent), reason, 'the button says why it is off');
     }
     await invite.scrollIntoViewIfNeeded();
     await capture('people-archived-while-open');
@@ -219,6 +220,7 @@ try {
       await descubre(form).click();
       assert.equal(await form.getByText(reason, { exact: true }).count(), 0);
       assert.equal(await submit.isDisabled(), false);
+      assert.equal(await submit.getAttribute('aria-describedby'), null);
     }
     assert.equal(await descubre(invite).count(), 0, 'a new invitation is not offered it again');
     await forms[1][1].click();

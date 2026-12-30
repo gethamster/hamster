@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Kbd } from "@/components/ui/kbd";
 import { EvidenceDisclosure } from "../components/EvidenceDisclosure";
+import { isInputMethodKey } from "../components/input-method.mjs";
 import { useLocalDraft } from "../components/useLocalDraft";
 import { liftToastsAbove } from "../components/toast-lift";
 import {
@@ -273,7 +274,7 @@ export function AskQuestionsFlow({
   }
 
   function handleContainerKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (isInputMethodKey(event.nativeEvent)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

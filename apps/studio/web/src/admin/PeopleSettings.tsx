@@ -83,6 +83,7 @@ export function PeopleSettings({
   const [invitationError, setInvitationError] = useState('');
   const accountErrorId = useId();
   const invitationErrorId = useId();
+  const archivedReasonId = useId();
 
   const [passwordError, setPasswordError] = useState('');
   const passwordInput = useRef<HTMLInputElement>(null);
@@ -285,9 +286,9 @@ export function PeopleSettings({
           <p id={emailErrorId} role="alert" hidden={!emailError} className="text-sm text-destructive">{emailError}</p>
           <p className="m-0 px-(--card-inset) text-sm text-muted-foreground">Paste one address or many. A name applies when you invite one person.</p>
           <Field label="Name (optional)"><Input name="name" autoComplete="off" maxLength={200} /></Field>
-          <InviteAccessFields value={terms} onChange={setTerms} projects={listedProjects} projectsReason={archivedTicked && <ArchivedProjectsReason />} disabled={busy} />
+          <InviteAccessFields value={terms} onChange={setTerms} projects={listedProjects} projectsReason={archivedTicked && <ArchivedProjectsReason id={archivedReasonId} />} disabled={busy} />
           {invitationError && <p id={invitationErrorId} role="alert" className="text-sm text-destructive">{invitationError}</p>}
-          <SettingsActions busy={busy} disabled={archivedTicked} submitLabel="Create" />
+          <SettingsActions busy={busy} disabled={archivedTicked} submitLabel="Create" submitDescribedBy={archivedTicked ? archivedReasonId : undefined} />
         </fieldset>
       </FormSection>}
       {linkShown && linkPanel}

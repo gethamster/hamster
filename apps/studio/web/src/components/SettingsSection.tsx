@@ -72,17 +72,19 @@ export function SettingsField({ label, children }: { label: string; children: Re
 }
 
 /** A form's buttons, at the end of its card. */
-export function SettingsActions({ className, children, busy = false, disabled = false, submitLabel = "Save", busyLabel = "Saving…", onCancel, ...props }: ComponentPropsWithoutRef<"div"> & {
+export function SettingsActions({ className, children, busy = false, disabled = false, submitLabel = "Save", busyLabel = "Saving…", submitDescribedBy, onCancel, ...props }: ComponentPropsWithoutRef<"div"> & {
   busy?: boolean;
   disabled?: boolean;
   submitLabel?: string;
   busyLabel?: string;
+  /** The id of the text that says why the form can't be sent, while it shows. */
+  submitDescribedBy?: string;
   onCancel?: () => void;
 }) {
   return <div {...props} data-slot="settings-actions" className={cn("flex flex-wrap items-center justify-end gap-2", className)}>
     {children ?? <>
       {onCancel && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>Cancel</Button>}
-      <Button type="submit" size="sm" disabled={busy || disabled}>{busy ? busyLabel : submitLabel}</Button>
+      <Button type="submit" size="sm" disabled={busy || disabled} aria-describedby={submitDescribedBy}>{busy ? busyLabel : submitLabel}</Button>
     </>}
   </div>;
 }
