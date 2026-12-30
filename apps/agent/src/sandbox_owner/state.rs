@@ -461,6 +461,7 @@ mod tests {
         let first = Store::open(&dir).unwrap();
         assert!(Store::open(&dir).is_err());
         drop(first);
+        crate::test_locks::wait_until_free(&dir.join("owner.lock"));
         assert!(Store::open(&dir).is_ok());
         fs::remove_dir_all(dir).unwrap();
     }

@@ -792,13 +792,33 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    /// Makes everything `cache` holds older than its fresh time.
+    fn expire<K, V>(cache: &SingleFlightCache<K, V>) {
+        for entry in cache.inner.lock().unwrap().entries.values_mut() {
+            entry.stored_at -= cache.ttl;
+        }
+    }
+
+    /// Waits until the background refresh has ended.
+    async fn refreshed<K, V>(cache: &SingleFlightCache<K, V>) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !cache.inner.lock().unwrap().in_flight.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a background refresh leaves nothing in flight when it ends");
+    }
+
     #[tokio::test]
     async fn swr_returns_stale_immediately_deduplicates_and_respects_force_refresh_and_invalidation()
      {
+        use futures::FutureExt;
+        // Long enough that nothing expires unless the test says so (`expire`).
         let cache: SingleFlightCache<RepoCacheKey, Vec<Repository>> =
             SingleFlightCache::with_stale_ttl(
-                Duration::from_millis(20),
                 Duration::from_secs(60),
+                Duration::from_secs(60 * 60),
                 64,
             );
         let org = Uuid::new_v4();
@@ -823,34 +843,32 @@ mod tests {
         assert_eq!(v1[0].full_name, "acme/v1");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // 2. Wait for fresh TTL to expire (within stale window).
-        tokio::time::sleep(Duration::from_millis(35)).await;
-
-        // 3. Multiple stale reads return v1 immediately (<20ms) while one singleflight
-        //    80ms background refresh runs.
-        let started = Instant::now();
+        // 2. Stale reads while GitHub has not answered the refresh: each gets v1 without a
+        //    single wait.
+        expire(&cache);
+        let answer = Arc::new(tokio::sync::Notify::new());
         for _ in 0..4 {
-            let calls = Arc::clone(&calls);
-            let res = cache
+            let (calls, answer) = (Arc::clone(&calls), Arc::clone(&answer));
+            let stale = cache
                 .get_or_fetch(k.clone(), false, move || {
-                    let calls = Arc::clone(&calls);
+                    let (calls, answer) = (Arc::clone(&calls), Arc::clone(&answer));
                     async move {
                         calls.fetch_add(1, Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        answer.notified().await;
                         Ok(vec![repo(2, "acme/v2")])
                     }
                 })
-                .await
+                .now_or_never()
+                .expect("a stale hit must not wait for anything")
                 .unwrap();
-            assert_eq!(res[0].full_name, "acme/v1");
+            assert_eq!(stale[0].full_name, "acme/v1");
+            // Lets a refresh this read started reach GitHub.
+            tokio::task::yield_now().await;
         }
-        assert!(
-            started.elapsed() < Duration::from_millis(25),
-            "stale hits must return immediately without blocking on 80ms refresh"
-        );
 
-        // 4. After background refresh finishes, cache serves v2 and ran only 1 refresh.
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        // 3. GitHub answers: there was one refresh, and the cache serves v2.
+        answer.notify_one();
+        refreshed(&cache).await;
         assert_eq!(
             calls.load(Ordering::SeqCst),
             2,
@@ -864,8 +882,8 @@ mod tests {
             .unwrap();
         assert_eq!(v2[0].full_name, "acme/v2");
 
-        // 5. Explicit force_refresh bypasses stale/fresh cache and blocks for v3.
-        tokio::time::sleep(Duration::from_millis(35)).await;
+        // 4. Explicit force_refresh bypasses stale/fresh cache and blocks for v3.
+        expire(&cache);
         let v3 = cache
             .get_or_fetch(k.clone(), true, {
                 let calls = Arc::clone(&calls);
@@ -882,7 +900,7 @@ mod tests {
         assert_eq!(v3[0].full_name, "acme/v3");
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        // 6. Invalidation clears the entry so next read is a blocking miss.
+        // 5. Invalidation clears the entry so next read is a blocking miss.
         cache.invalidate_where(|entry| entry.org == org);
         let v4 = cache
             .get_or_fetch(k, false, {

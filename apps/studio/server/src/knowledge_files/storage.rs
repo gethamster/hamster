@@ -175,7 +175,7 @@ impl Storage {
                 "Configure both knowledge storage credentials or neither.".into(),
             ));
         }
-        Self::from_configuration(Configuration {
+        let configuration = Configuration {
             endpoint: std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT")
                 .unwrap_or_else(|_| format!("https://s3.{region}.amazonaws.com")),
             bucket: env("SYSTEM_KNOWLEDGE_S3_BUCKET")?,
@@ -201,11 +201,11 @@ impl Storage {
                 .ok()
                 .map(|store| store.trim_end_matches('/').to_owned())
                 .filter(|store| !store.is_empty()),
-        })
+        };
+        Self::from_configuration(STORE.get_or_init(Default::default), configuration)
     }
 
-    fn from_configuration(configuration: Configuration) -> AppResult<Self> {
-        let store = STORE.get_or_init(Default::default);
+    fn from_configuration(store: &Store, configuration: Configuration) -> AppResult<Self> {
         if let Some(storage) = store.lock().ok().and_then(|cached| {
             cached
                 .as_ref()
@@ -784,9 +784,10 @@ mod tests {
 
     #[tokio::test]
     async fn stores_reuse_only_the_complete_configuration() {
+        let store = Store::default();
         let original = configuration();
-        let first = Storage::from_configuration(original.clone()).unwrap();
-        let again = Storage::from_configuration(original.clone()).unwrap();
+        let first = Storage::from_configuration(&store, original.clone()).unwrap();
+        let again = Storage::from_configuration(&store, original.clone()).unwrap();
         assert!(Arc::ptr_eq(&first.store, &again.store));
 
         let changes = [
@@ -820,9 +821,9 @@ mod tests {
             },
         ];
         for changed in changes {
-            let storage = Storage::from_configuration(changed.clone()).unwrap();
+            let storage = Storage::from_configuration(&store, changed.clone()).unwrap();
             assert!(!Arc::ptr_eq(&first.store, &storage.store));
-            let again = Storage::from_configuration(changed).unwrap();
+            let again = Storage::from_configuration(&store, changed).unwrap();
             assert!(Arc::ptr_eq(&storage.store, &again.store));
         }
         let invalid = Configuration {
@@ -830,7 +831,7 @@ mod tests {
             ..original
         };
         assert!(matches!(
-            Storage::from_configuration(invalid),
+            Storage::from_configuration(&store, invalid),
             Err(AppError::Invalid(_))
         ));
     }
@@ -878,9 +879,10 @@ mod tests {
 
     #[tokio::test]
     async fn stream_store_is_distinct_and_reuses_config_cache() {
+        let store = Store::default();
         let config = configuration();
-        let first = Storage::from_configuration(config.clone()).unwrap();
-        let again = Storage::from_configuration(config).unwrap();
+        let first = Storage::from_configuration(&store, config.clone()).unwrap();
+        let again = Storage::from_configuration(&store, config).unwrap();
         assert!(!Arc::ptr_eq(&first.store, &first.stream_store));
         assert!(Arc::ptr_eq(&first.store, &again.store));
         assert!(Arc::ptr_eq(&first.stream_store, &again.stream_store));
@@ -900,7 +902,7 @@ mod tests {
             endpoint: format!("http://{addr}"),
             ..configuration()
         };
-        let storage = Storage::from_configuration(config).unwrap();
+        let storage = Storage::from_configuration(&Store::default(), config).unwrap();
         let reference = ObjectRef {
             store: storage.identity.clone(),
             key: "docs/hanging.md".into(),

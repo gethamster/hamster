@@ -159,12 +159,10 @@ async fn proof_rotation_interrupted_start_reopens_durable_intent_without_restop(
     assert!(h.owner.rotate_proof(rotation_request()).await.is_err());
     let root = h.owner.config.root.clone();
     drop(h.owner);
-    h.owner = Owner::with_placement(
+    h.owner = reopened(
         config(&root, &h.system.uri(), &h._identity.path),
         h.placement.clone(),
-        route::Routes::default(),
-    )
-    .unwrap();
+    );
     h.owner.rotate_proof(rotation_request()).await.unwrap();
     assert_eq!(
         h.placement

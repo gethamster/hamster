@@ -605,14 +605,35 @@ mod advertised_tests {
         );
     }
 
+    /// Makes what `cache` holds older than its fresh time.
+    fn expire(cache: &CatalogCache) {
+        let mut state = cache.state.lock().unwrap();
+        let (at, _) = state.models.as_mut().expect("a cached list");
+        *at -= cache.fresh;
+    }
+
+    /// Waits until the background refresh has ended.
+    async fn refreshed(cache: &CatalogCache) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while cache.state.lock().unwrap().refreshing {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a background refresh clears its flag when it ends");
+    }
+
     #[tokio::test]
     async fn swr_returns_stale_immediately_and_deduplicates_background_refresh() {
+        use futures::FutureExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let cache = Arc::new(CatalogCache::new(
-            Duration::from_millis(80),
+        const AT_ONCE: &str = "a stale hit must not wait for anything";
+        // Long enough that nothing expires unless the test says so (`expire`).
+        let cache = CatalogCache::new(
             Duration::from_secs(60),
-            Duration::from_millis(20),
-        ));
+            Duration::from_secs(60 * 60),
+            Duration::from_secs(60),
+        );
         let calls = Arc::new(AtomicUsize::new(0));
 
         // 1. Cold miss populates v1.
@@ -629,38 +650,29 @@ mod advertised_tests {
         assert_eq!(v1[0]["id"], "openrouter/v1");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // 2. Wait for fresh TTL to expire (still well within stale window).
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        // 3. Five concurrent callers hit stale cache while background refresh takes 60ms:
-        //    all 5 return stale v1 in <5ms (no lock held across network I/O) and only 1
-        //    background refresh is spawned.
-        let started = Instant::now();
-        let mut results = Vec::new();
+        // 2. Five callers hit the stale list while the provider has not answered the refresh:
+        //    each gets v1 without a single wait (no lock held across network I/O).
+        expire(&cache);
+        let answer = Arc::new(tokio::sync::Notify::new());
         for _ in 0..5 {
-            let c = Arc::clone(&calls);
-            let res = cache
+            let (calls, answer) = (Arc::clone(&calls), Arc::clone(&answer));
+            let stale = cache
                 .get_or_fetch(move || async move {
-                    c.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    answer.notified().await;
                     Ok(vec![json!({"id": "openrouter/v2", "name": "v2"})])
                 })
-                .await
+                .now_or_never()
+                .expect(AT_ONCE)
                 .unwrap();
-            results.push(res);
-        }
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(20),
-            "stale hits must return immediately without waiting on 60ms refresh, took {elapsed:?}"
-        );
-        for res in results {
-            assert_eq!(res[0]["id"], "openrouter/v1");
+            assert_eq!(stale[0]["id"], "openrouter/v1");
+            // Lets a refresh this caller started reach the provider.
+            tokio::task::yield_now().await;
         }
 
-        // 4. Wait for background refresh to finish; verify singleflight deduplication and v2
-        //    (v2 is still fresh so this does not spawn a v3 refresh).
-        tokio::time::sleep(Duration::from_millis(90)).await;
+        // 3. The provider answers: there was one refresh, and v2 is there and fresh.
+        answer.notify_one();
+        refreshed(&cache).await;
         assert_eq!(
             calls.load(Ordering::SeqCst),
             2,
@@ -672,17 +684,16 @@ mod advertised_tests {
             .unwrap();
         assert_eq!(v2[0]["id"], "openrouter/v2");
 
-        // 5. Failed background refresh preserves stale data and clears refreshing flag.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let still_v2 = cache
-            .get_or_fetch(|| async { Err(unavailable()) })
-            .await
-            .unwrap();
-        assert_eq!(still_v2[0]["id"], "openrouter/v2");
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(
-            !cache.state.lock().unwrap().refreshing,
-            "refreshing flag must be cleared after failed background refresh"
-        );
+        // 4. Failed background refresh preserves stale data and clears refreshing flag.
+        expire(&cache);
+        for _ in 0..2 {
+            let still_v2 = cache
+                .get_or_fetch(|| async { Err(unavailable()) })
+                .now_or_never()
+                .expect(AT_ONCE)
+                .unwrap();
+            assert_eq!(still_v2[0]["id"], "openrouter/v2");
+            refreshed(&cache).await;
+        }
     }
 }
