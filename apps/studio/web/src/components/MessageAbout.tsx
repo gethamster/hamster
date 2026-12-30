@@ -36,7 +36,13 @@ export function ClampedText({ children, lines = 6 }: { children: ReactNode; line
   const [long, setLong] = useState(false);
   useLayoutEffect(() => {
     const element = ref.current;
-    if (element && !open) setLong(element.scrollHeight > element.clientHeight + 1);
+    if (!element || open) return;
+    // Text in a hidden view has no height until the view opens, so it is measured again when its size changes.
+    const measure = () => setLong(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [children, open]);
   return <>
     <div ref={ref} className={cn("message-clamp", !open && (lines === 1 ? "line-clamp-1" : "line-clamp-6"))}>{children}</div>

@@ -174,6 +174,20 @@ try {
   await chat.locator('.chat-message[data-highlighted]').waitFor();
   await page.keyboard.type('One retry');
   assert.equal(await field.inputValue(), 'One retry', 'A jump does not take the field from a person who is typing');
+  // The timeline is on the page, hidden, while the Overview shows. A change's long description still opens there.
+  const { messages: said, ...open } = thread(3);
+  fixture.set({ ...open, messages: [], conversation: [
+    ...said.map((item, index) => ({ kind: 'comment', entryId: item.id, at: item.at, by: { memberId: item.authorId, name: item.author }, body: item.text, ...(index === 0 ? { help: { state: 'waiting' } } : {}) })),
+    { kind: 'change', entryId: 'change-1', at: said[2].at, by: { memberId: 'grace', name: 'Grace Hopper' }, about: { kind: 'change', id: 'submission:1', title: 'Retry once' }, data: { state: 'merged', title: 'Retry once', description: 'Checkout retries once.\nThen it tells the person.' } },
+  ] });
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${threadId}`);
+  await chat.locator('[data-overview-milestone-key="help:message-1"]').first().waitFor();
+  await page.locator('[data-thread-view-tab="timeline"]').first().click();
+  const description = chat.locator('.change-description');
+  await description.getByRole('button', { name: 'Show more', exact: true }).click();
+  await description.getByRole('button', { name: 'Show less', exact: true }).waitFor();
+  assert.ok(await description.locator('.message-clamp').evaluate(element => element.scrollHeight <= element.clientHeight + 1), 'the whole description shows');
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();
