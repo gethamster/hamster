@@ -1,4 +1,4 @@
-"""Resolve operator-owned locations in the checked-in release catalog template."""
+"""Resolve operator-owned locations in a release catalog template."""
 import copy
 import json
 import os

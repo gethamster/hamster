@@ -32,7 +32,7 @@ os.environ.update({
 
 def manifest_fixture():
     # Model a future canonical enrollment in memory; never relabel the source.
-    source = track_catalog.load(ROOT / 'distribution/tracks.json')
+    source = track_catalog.load(ROOT / 'distribution/tracks.example.json')
     configured = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
     for entry in source['tracks'].values():
         if configured in entry['targets']:

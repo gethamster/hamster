@@ -177,7 +177,7 @@ class CheckScopeTest(unittest.TestCase):
         selected, flags = jobs(['.github/workflows/release-tracks.yml'])
         self.assertEqual(selected, set())
         self.assertTrue(flags['release_tools'])
-        selected, flags = jobs(['distribution/tracks.json'])
+        selected, flags = jobs(['distribution/tracks.example.json'])
         self.assertEqual(selected, set())
         self.assertTrue(flags['release_tools'])
 
@@ -198,7 +198,7 @@ class CheckScopeTest(unittest.TestCase):
         selected, flags = jobs(['apps/studio/web/src/Login.tsx'], event='push')
         self.assertEqual(selected, {'studio_runtime'})
         self.assertFalse(flags['release_tools'])
-        selected, flags = jobs(['distribution/tracks.json'], event='push')
+        selected, flags = jobs(['distribution/tracks.example.json'], event='push')
         self.assertEqual(selected, set())
         self.assertTrue(flags['release_tools'])
 
