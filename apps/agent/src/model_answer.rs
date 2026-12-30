@@ -9,6 +9,8 @@
 //!
 //! The agent holds only a reference to its key (`provider_environment`), so it could not find
 //! the key in an answer. That is why no part of the answer is kept, also not in its own log.
+// Match Adam’s public model boundary without changing its structured provider error.
+#![allow(clippy::result_large_err)]
 
 use crate::native_coding::hosted::over_context;
 use adam::model::{
