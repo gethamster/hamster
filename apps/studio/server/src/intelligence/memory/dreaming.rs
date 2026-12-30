@@ -282,7 +282,9 @@ pub(crate) async fn claim(state: &AppState) -> AppResult<Option<Run>> {
     sqlx::query("UPDATE memory_evidence e SET state='revoked',excerpt=NULL WHERE e.org_id=$1 AND e.owner_id=$2 AND e.state='pending' AND NOT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=e.conversation_id AND c.creator_id=e.owner_id AND c.org_id=e.org_id)")
         .bind(scope.org).bind(scope.owner).execute(&mut *tx).await?;
     let head = store::lock(&mut tx, scope).await?;
-    let waiting: Vec<(Uuid, String)> = sqlx::query_as(&format!("SELECT id,COALESCE(excerpt,'') FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
+    // Nobody can work in an archived project. An owner whose text all waits in archived ones has
+    // no place for a run ([`run_project`]): the text waits, and no try is used up.
+    let waiting: Vec<(Uuid, String)> = sqlx::query_as(&format!("SELECT id,COALESCE(excerpt,'') FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} AND EXISTS(SELECT 1 FROM memory_evidence w JOIN agent_conversations c ON c.id=w.conversation_id JOIN projects p ON p.id=c.project_id WHERE w.org_id=$1 AND w.owner_id=$2 AND w.state='pending' AND p.archived_at IS NULL) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
         .bind(scope.org).bind(scope.owner).bind(BATCH).fetch_all(&mut *tx).await?;
     let evidence = readable(waiting);
     if evidence.is_empty() {
@@ -328,14 +330,16 @@ If the proposal is rejected or stale, stop; System schedules a later run."
 }
 
 /// The project whose Chief sandbox runs this dream: where the owner most recently said
-/// something this run consolidates. Every conversation belongs to a project or a thread,
-/// so a run reasons in a project's workspace like any Chief session, never on the host.
+/// something this run consolidates, else something that waits for a later run. An archived
+/// project is still readable, but takes no message, so it is left out. Every conversation
+/// belongs to a project or a thread, so a run reasons in a project's workspace like any Chief
+/// session, never on the host.
 async fn run_project(state: &AppState, run: &Run) -> AppResult<Uuid> {
-    let project: Option<Uuid> = sqlx::query_scalar("SELECT c.project_id FROM memory_dream_runs d JOIN memory_evidence e ON e.id=ANY(d.evidence_ids) JOIN agent_conversations c ON c.id=e.conversation_id WHERE d.id=$1 AND c.project_id IS NOT NULL AND authz_permission_valid(c.org_id,d.owner_id,c.project_id,'read',false,ARRAY[]::uuid[]) ORDER BY e.captured_at DESC LIMIT 1")
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT c.project_id FROM memory_dream_runs d JOIN memory_evidence e ON e.org_id=d.org_id AND e.owner_id=d.owner_id AND (e.id=ANY(d.evidence_ids) OR e.state='pending') JOIN agent_conversations c ON c.id=e.conversation_id JOIN projects p ON p.id=c.project_id WHERE d.id=$1 AND p.archived_at IS NULL AND authz_permission_valid(c.org_id,d.owner_id,c.project_id,'read',false,ARRAY[]::uuid[]) ORDER BY e.id=ANY(d.evidence_ids) DESC,e.captured_at DESC LIMIT 1")
         .bind(run.id).fetch_optional(&state.pool).await?.flatten();
     project.ok_or_else(|| {
         AppError::Unavailable(
-            "None of this run's evidence is in a project the owner can still read.".into(),
+            "None of the owner's waiting evidence is in a live project they can still read.".into(),
         )
     })
 }
