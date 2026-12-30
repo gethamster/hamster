@@ -105,6 +105,36 @@ impl Shared {
         Ok(())
     }
 
+    /// Presses Try again on a page of `person`, which sends `body`, and returns the answer's status.
+    async fn press_on_page(&self, person: Uuid, body: Option<Value>) -> anyhow::Result<u16> {
+        use sha2::{Digest, Sha256};
+        let token = Uuid::new_v4().simple().to_string().repeat(2)[..43].to_owned();
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
+            .bind(Uuid::new_v4()).bind(person).bind(hex::encode(Sha256::digest(token.as_bytes()))).execute(&self.state.pool).await?;
+        let mut browser = self.state.clone();
+        Arc::make_mut(&mut browser.config).smoke_token = Some("fixture".into());
+        let origin = hex::encode(Sha256::digest("http://localhost"));
+        let request = axum::http::Request::post(format!(
+            "/api/v1/conversations/{}/model-fallback/retry",
+            self.id
+        ))
+        .header(
+            "Cookie",
+            format!("studio-session-{}={token}", &origin[..12]),
+        )
+        .header("Origin", "http://localhost")
+        .header("X-Studio-CSRF", "synthetic-csrf");
+        let request = match body {
+            Some(body) => request
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(body.to_string())),
+            None => request.body(axum::body::Body::empty()),
+        }?;
+        let page = crate::provider_models::fallback::router().with_state(browser);
+        let answer = tower::ServiceExt::oneshot(page, request).await?;
+        Ok(answer.status().as_u16())
+    }
+
     async fn press(&self, user: &str, value: String) -> anyhow::Result<()> {
         let click = json!({"kind":"model_fallback_click","user":user,"conversation":"C_TEST","messageTs":"1700.6","threadTs":"1700.1","actionId":crate::chat::slack::MODEL_FALLBACK_RETRY_ACTION_ID,"value":value});
         super::super::model_fallback_click(&self.state, &self.install, &click).await?;
@@ -356,6 +386,14 @@ async fn exercise_repeat(shared: Shared, posted: Posted) -> anyhow::Result<()> {
     shared.press("U_OTHER", id.to_string()).await?;
     assert_eq!(shared.sent().len(), before + 2);
     assert_eq!(shared.sent().last().unwrap()["message"], sent["message"]);
+    // So does a page that was open during an update: it sends no failure, or nothing at all.
+    for (times, body) in [(3, None), (4, Some(json!({})))] {
+        shared.fails().await?;
+        assert_eq!(shared.press_on_page(starter, body.clone()).await?, 403);
+        assert_eq!(shared.press_on_page(other, body).await?, 200);
+        assert_eq!(shared.sent().len(), before + times);
+        assert_eq!(shared.sent().last().unwrap()["message"], sent["message"]);
+    }
 
     // Turns Studio cannot tie to one message: two people's, and one it never recorded.
     let session = shared.session().await?;

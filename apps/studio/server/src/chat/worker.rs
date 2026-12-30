@@ -1682,6 +1682,9 @@ fn failed_message(failure: &AppError) -> String {
         AppError::Invalid(reason) => {
             format!("{PRODUCT_NAME} could not take this message. {reason}")
         }
+        AppError::Conflict(reason) if reason == crate::integrations::clients::CONFLICT => {
+            format!("{PRODUCT_NAME} could not take this message. Send it again.")
+        }
         AppError::Conflict(reason)
         | AppError::ConflictWithRecovery {
             message: reason, ..
@@ -12623,6 +12626,22 @@ pub(in crate::chat) mod tests {
             })
             .await
         })
+    }
+
+    /// The sender of a message Chief refused without a reason reads the next step. A conflict
+    /// with a reason keeps its own words.
+    #[test]
+    fn a_message_refused_without_a_reason_says_to_send_it_again() {
+        let refused = crate::integrations::clients::interpret(reqwest::StatusCode::CONFLICT, b"{}");
+        assert_eq!(
+            super::failed_message(&refused.unwrap_err()),
+            "Hamster could not take this message. Send it again."
+        );
+        let reason = "This answer was already sent.";
+        assert_eq!(
+            super::failed_message(&super::AppError::Conflict(reason.into())),
+            reason
+        );
     }
 
     #[test]

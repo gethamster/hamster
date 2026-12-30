@@ -285,9 +285,11 @@ async fn conversation_retry(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
-    Json(input): Json<Retry>,
+    // A page opened before the update names no failure: it means the latest.
+    input: Option<Json<Retry>>,
 ) -> AppResult<Json<Value>> {
-    let (_, receipt) = retry(&state, id, user.user_id, input.failure.as_deref()).await?;
+    let failure = input.and_then(|Json(input)| input.failure);
+    let (_, receipt) = retry(&state, id, user.user_id, failure.as_deref()).await?;
     Ok(Json(receipt))
 }
 
