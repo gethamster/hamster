@@ -53,8 +53,12 @@ pub(crate) async fn key(
 /// missing relay is an error: a team that chose its own key must never be billed on the
 /// platform key instead.
 pub(crate) async fn export_named(tenant: &str, name: &str) -> anyhow::Result<Zeroizing<String>> {
-    let (source, lifetime) =
-        tokio::time::timeout(EXPORT_TIMEOUT, super::credential_source::configured()).await??;
+    let opened = tokio::time::timeout(EXPORT_TIMEOUT, super::credential_source::configured()).await;
+    let Ok(Ok((source, lifetime))) = opened else {
+        let code =
+            super::credential_source::unreadable("open_key_source", "provider_key_source_unusable");
+        anyhow::bail!("the saved OpenRouter key cannot be read: {code}");
+    };
     export(&*source, tenant, name, lifetime).await
 }
 
@@ -65,21 +69,9 @@ async fn export(
     name: &str,
     lifetime: u64,
 ) -> anyhow::Result<Zeroizing<String>> {
-    let mut values = tokio::time::timeout(
-        EXPORT_TIMEOUT,
-        source.resolve(tenant, name, &[KEY.to_owned()], lifetime),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("the credential relay did not answer in time"))?
-    .map_err(|status| anyhow::anyhow!("the credential relay refused: {}", status.code()))?;
-    let value = values
-        .remove(KEY)
-        .ok_or_else(|| anyhow::anyhow!("the connection has no OpenRouter key"))?;
-    anyhow::ensure!(
-        !value.value.is_empty() && value.value.len() <= 8192,
-        "the connection's OpenRouter key is not usable"
-    );
-    Ok(Zeroizing::new(value.value))
+    super::credential_source::read_key(source, tenant, name, KEY, lifetime, EXPORT_TIMEOUT)
+        .await
+        .map_err(|code| anyhow::anyhow!("the saved OpenRouter key cannot be read: {code}"))
 }
 
 #[cfg(test)]

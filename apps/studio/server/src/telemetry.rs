@@ -36,6 +36,8 @@ mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
 #[cfg(test)]
+mod investigate_tests;
+#[cfg(test)]
 mod platform_source_tests;
 mod sending;
 #[cfg(test)]
@@ -44,6 +46,7 @@ mod setup_guide;
 pub(crate) mod setups;
 mod signal_releases;
 mod trace_errors;
+mod trace_incident;
 pub(crate) mod trace_snapshot;
 
 pub(crate) use setup_guide::{
