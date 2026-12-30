@@ -2151,6 +2151,43 @@ mod postgres_tests {
                 && answer.ends_with("Wrong project? Reply with the right one."),
             "{answer}"
         );
+        assert_eq!(another["nextStep"]["action"], another["answer"]);
+
+        // In a channel the reader may not be an admin. The question stands in both texts, and
+        // neither sends them to an admin. Where no button follows, the next step is the link.
+        for (asker, asks) in [
+            (
+                Some(crate::chat::slack::views::telemetry_setup::Asker {
+                    direct: false,
+                    is_admin: false,
+                    keeps_tokens: true,
+                }),
+                true,
+            ),
+            (None, false),
+        ] {
+            let channel = crate::intelligence::workspace::setup_help::telemetry_help(
+                &state,
+                member,
+                &[member],
+                org,
+                project,
+                false,
+                asker,
+                None,
+                Some(&NewApplication {
+                    name: Some("jobs".into()),
+                    environment: Some("production".into()),
+                }),
+                false,
+            )
+            .await?;
+            let (answer, next) = (&channel["answer"], &channel["nextStep"]["action"]);
+            let text = answer.as_str().unwrap();
+            assert_eq!(answer == next, asks, "{answer} {next}");
+            assert_eq!(text.contains("Do you want to add"), asks, "{text}");
+            assert_eq!(text.contains("needs a project admin"), !asks, "{text}");
+        }
 
         assert_names_only_in_a_private_answer(&state, org, project, admin, member).await?;
 

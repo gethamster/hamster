@@ -186,7 +186,7 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "workspace_setup_help",
         "connect Slack, connect Claude Code, Codex, Cursor, Antigravity, Capy or OMP, invite teammates",
         "It is OpenTelemetry, never an SDK. Never ask for, repeat or store a token.",
-        "send the guide's `answer` as your whole reply, word for word with its links and env lines; add nothing before or after it, and no steps, settings, explanations or offers of your own.",
+        "send the guide's `answer` as your whole reply, word for word with its links and env lines; add nothing before or after it, and no steps, settings, explanations or offers of your own. If it asks a question, your reply ends as it does.",
         "Offer a thread only when the guide's `offerThread` is true;",
         "whether Signals is connected or receiving telemetry, call `workspace_setup_help` with topic `telemetry` each time (never answer from an earlier reply)",
         "call `incidents_list` when the person asks what is broken, failing or wrong in their running app now",
@@ -194,6 +194,8 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "Call the tool each time, never answer from an earlier reply, and send its `answer` as your whole reply, word for word with its links. This holds for one incident, a list of incidents and a refusal alike, also when the person asks for a summary or the most urgent one: add nothing before or after it, and no bold, summary, dates, advice, question or offer of your own. The `answer` already has every link the person needs. When it says that you cannot show, reach or know something, Studio wrote the true reason, so never give another one.",
         "Answer any other question under an incident message as usual.",
         "When the person named the repository their app runs from, also pass it as `repository`: its `owner/name`, or the name alone if that is all they gave. From a link, take only its `owner/name`, without `.git`. The name of an app is not the name of a repository; never guess one.",
+        "When they ask to add or create an application, also pass `newApplication` with the `name` and `environment` they gave, and leave out what they did not give.",
+        "A yes typed to the question whether to add another application adds nothing. Reply only with this fixed sentence, whoever asks: \"Press the button under the question to add it, or open its link if there is no button.\"",
         "tell the member right away to connect GitHub in Settings → Personal → Source",
         "awaits acceptance in Hamster",
     ] {
