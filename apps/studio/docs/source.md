@@ -168,9 +168,10 @@ thread.)`. Every push checks the current project grants. A branch named `main` i
 repository whose base branch differs is an ordinary branch. Studio refuses any push
 that deletes the base branch, whatever the pusher's grants; in a repository Studio
 never enrolled, it refuses deleting `main`. Coding sessions push only thread branches:
-a push with the delivery credential may create or update branches under `threads/`, and
-Hamster opens changes from them. Studio refuses any other ref and any deletion, in Git's
-own report. Other installation services keep their host-level authority.
+a push with the delivery credential may create or update branches named exactly
+`threads/<thread id>`, and Hamster opens changes from them. Studio refuses any other ref,
+a branch below a thread's branch included, and any deletion, in Git's own report.
+Other installation services keep their host-level authority.
 A thread's own sign-in (`hot_`) is for one repository. Studio checks it itself, as it checks
 a member's, and forwards the request with the delivery credential. It reads the repository,
 and while the thread's work goes on it creates or updates `threads/<thread id>` there and

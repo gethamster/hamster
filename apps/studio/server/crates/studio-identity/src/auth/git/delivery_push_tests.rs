@@ -16,6 +16,8 @@ const NEW: &str = "0000000000000000000000000000000000000000";
 const FIRST: &str = "1111111111111111111111111111111111111111";
 const SECOND: &str = "2222222222222222222222222222222222222222";
 const THREAD: &str = "refs/heads/threads/0190a0a0-0000-7000-8000-000000000001";
+/// Git cannot check out a repository that has both `THREAD` and this.
+const BELOW: &str = "refs/heads/threads/0190a0a0-0000-7000-8000-000000000001/x";
 
 fn packet(value: &str) -> Vec<u8> {
     let mut result = format!("{:04x}", value.len() + 4).into_bytes();
@@ -310,6 +312,9 @@ async fn postgres_coding_sessions_push_only_thread_branches() -> anyhow::Result<
             &[(FIRST, SECOND, "refs/heads/main")],
             &[(FIRST, NEW, "refs/heads/main")],
             &[(NEW, FIRST, "refs/tags/v1")],
+            &[(NEW, FIRST, BELOW)],
+            &[(FIRST, SECOND, BELOW)],
+            &[(FIRST, SECOND, THREAD), (NEW, FIRST, BELOW)],
             &[(NEW, FIRST, THREAD), (NEW, FIRST, "refs/heads/feature")],
         ] {
             let answer = send("app", "delivery", push(updates)).await?;
@@ -503,7 +508,7 @@ async fn postgres_a_thread_pushes_its_own_branch_while_its_work_goes_on() -> any
 }
 
 #[test]
-fn only_creating_or_moving_a_branch_under_threads_counts() {
+fn only_creating_or_moving_a_threads_branch_counts() {
     let only = |updates: &[(&str, &str)]| {
         only_moves_threads(&Prelude {
             bytes: Bytes::new(),
@@ -519,10 +524,24 @@ fn only_creating_or_moving_a_branch_under_threads_counts() {
     };
     assert!(only(&[]));
     assert!(only(&[(SECOND, THREAD)]));
+    // Thread ids of every version have the same form.
+    for id in [
+        "7d9f2c1e-5b34-4a6f-9c0d-2e8b7a1f3c55",
+        "67248048-2ce9-8369-82e1-b58945fe2fdb",
+    ] {
+        assert!(only(&[(SECOND, &format!("refs/heads/threads/{id}"))]));
+    }
     assert!(!only(&[(NEW, THREAD)]));
     assert!(!only(&[(&"0".repeat(64), THREAD)]));
     for name in [
+        BELOW,
         "refs/heads/threads",
+        "refs/heads/threads/",
+        "refs/heads/threads/x",
+        "refs/heads/threads/x/0190a0a0-0000-7000-8000-000000000001",
+        "refs/heads/threads/0190a0a0-0000-7000-8000-000000000001/",
+        "refs/heads/threads/0190a0a000007000800000000000000a",
+        "refs/heads/threads/0190A0A0-0000-7000-8000-000000000001",
         "refs/heads/feature",
         "refs/heads/feature/threads/x",
         "refs/tags/threads/x",
