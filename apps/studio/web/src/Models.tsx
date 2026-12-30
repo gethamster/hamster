@@ -181,6 +181,9 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
   </section>;
 }
 
+/** A disabled picker takes no pointer, so the box around it carries the full name. */
+const labelOf=(options:{value:string;label:string}[],value:string)=>options.find(option=>option.value===value)?.label;
+
 function ModelChoice({userId,role,name,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,reasoning,onChange,onApply,saveError}: {
   userId:string;role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
   busy:boolean;saving:boolean;saveError?:string;reasoning?:{value:ReasoningEffort|'';options:ReasoningOptions;onApply:(effort:ReasoningEffort|'')=>void};onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
@@ -209,14 +212,12 @@ function ModelChoice({userId,role,name,scope,selected,connections,effective,inhe
   const providerOptions=[{value:'',label:fallbackProvider?`${defaultLabel} · ${fallbackProvider}`:defaultLabel},...connections.map(item=>({value:item.id,label:item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Connections`:item.usable===false?`${item.name} — Unavailable`:item.name,disabled:!usableModelConnection(item)}))];
   const sourceLabel=unavailable||(!selected.connectionId&&inheritedUnavailable)?'Unavailable':effective?.source==='personal'?'Personal':effective?.source==='instance'?'Instance':effective?.source==='installation'?'Installation configuration':'Unavailable';
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
-  // A disabled picker takes no pointer, so its full name shows from the box around it.
-  const fullName=(items:{value:string;label:string}[],value:string)=>disabled?items.find(item=>item.value===value)?.label:undefined;
   return <section className="grid gap-2" aria-label={`${name} model`} aria-describedby={saveError ? errorId : undefined}>
     <SettingsSection label={name} description={role==='discovery'?'Chief and the agent that runs each thread’s delivery.':undefined} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
       <DividedList as="div" card>
-        <SettingsRow label="Provider" control={<div className="w-72 max-w-full" title={fullName(providerOptions,selected.connectionId)}><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
+        <SettingsRow label="Provider" control={<div className="w-72 max-w-full" title={disabled?labelOf(providerOptions,selected.connectionId):undefined}><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
           onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>
-        {!selected.connectionId?<SettingsRow label="Model" description={effective ? inheritedUnavailable ? 'Provider unavailable' : `Inherited from ${sourceLabel.toLowerCase()}` : undefined} control={<span className="break-all text-sm">{effective?.modelId??'Installation default unavailable'}</span>}/>:<SettingsRow label="Model" control={<div className="w-72 max-w-full" title={models.length>0?fullName(options,selected.modelId):undefined}>{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
+        {!selected.connectionId?<SettingsRow label="Model" description={effective ? inheritedUnavailable ? 'Provider unavailable' : `Inherited from ${sourceLabel.toLowerCase()}` : undefined} control={<span className="break-all text-sm">{effective?.modelId??'Installation default unavailable'}</span>}/>:<SettingsRow label="Model" control={<div className="w-72 max-w-full" title={disabled&&models.length>0?labelOf(options,selected.modelId):undefined}>{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
           <PillPicker variant="field" searchable value={selected.modelId} options={options} ariaLabel={`${name} model`} placeholder="Choose model" disabled={disabled||unavailable}
             onChange={modelId=>{const next={...selected,modelId};onChange(next);onApply(next);}}/>
           :<form className="grid gap-2" aria-describedby={saveError ? errorId : undefined} onSubmit={event=>{event.preventDefault();onApply(selected);}}>
@@ -247,7 +248,7 @@ function DecisionsChoice({options,selected,busy,saving,onApply,saveError}: {opti
   return <section className="grid gap-2" aria-label="Decisions model" aria-describedby={saveError ? errorId : undefined}>
     <SettingsSection label="Decisions" actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
       <DividedList as="div" card>
-        <SettingsRow label="Provider" description="Which key Jev decisions use, such as whether the Slack bot speaks." control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel="Decisions provider" disabled={busy}
+        <SettingsRow label="Provider" description="Which key Jev decisions use, such as whether the Slack bot speaks." control={<div className="w-72 max-w-full" title={busy?labelOf(providerOptions,selected.connectionId):undefined}><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel="Decisions provider" disabled={busy}
           onChange={connectionId=>{
             const next={connectionId,modelId:connectionId?(options.models.find(model=>connectionId===options.platformConnectionId||model.libraryId===options.connections.find(item=>item.id===connectionId)?.libraryId)?.id??''):''};
             onApply(next);

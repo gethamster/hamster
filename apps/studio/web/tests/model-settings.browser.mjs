@@ -381,11 +381,14 @@ try {
   // A member can't open the instance's pickers, so a cut provider or model name shows whole on hover.
   const longProvider = 'Customer onboarding and billing platform OpenRouter', longModel = 'Particle Instruct Preview with extended reasoning, December';
   catalogModels = [{ id: 'particle-ai/particle-1', name: longModel }];
-  settings = { ...settings, connections: [{ ...settings.connections[0], name: longProvider }] };
+  const named = { ...settings.connections[0], name: longProvider };
+  settings = { ...settings, connections: [named], defaults: [...settings.defaults, { scope: 'instance', role: 'decisions', connectionId: named.id, modelId: jev.id }],
+    decisions: { ...complete.decisions, connections: [platform, named] } };
   await open();
   await modelScope('instance');
-  for (const [name, whole] of [['Default provider', longProvider], ['Default model', longModel]]) {
-    const picker = defaultModel.getByRole('combobox', { name, exact: true });
+  for (const [name, whole] of [['Default provider', longProvider], ['Default model', longModel], ['Decisions provider', longProvider]]) {
+    const picker = dialog.getByRole('combobox', { name, exact: true });
+    await picker.scrollIntoViewIfNeeded();
     await picker.filter({ hasText: whole }).waitFor();
     assert.equal(await picker.isDisabled(), true);
     assert.equal(await picker.evaluate(button => {
