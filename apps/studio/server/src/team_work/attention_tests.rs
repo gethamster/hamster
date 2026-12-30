@@ -828,6 +828,16 @@ fn failed_work_whose_change_is_not_merged_asks_for_a_retry() {
         waiting["message"],
         "Delivery execution failed: the model budget is used up. An authorized teammate can retry it."
     );
+    // A line that names the retry itself does not say it twice.
+    let line = "Delivery execution failed: A model call failed. Ask Chief to retry this thread.";
+    let named = Signals {
+        progress: line.into(),
+        ..failed(false, true)
+    };
+    assert_eq!(
+        derive(&named, Uuid::new_v4())["waitingFor"]["message"],
+        line
+    );
     // Only failed work reads its change: the signal is not set for any other state.
     let running = Signals {
         state: "running".into(),

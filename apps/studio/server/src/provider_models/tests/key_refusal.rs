@@ -241,7 +241,7 @@ async fn postgres_a_threads_status_line_names_the_refused_connection() -> anyhow
         };
         assert_eq!(
             line(events("openai/stand-in-1", 401, "authentication_error")).await,
-            Some("Delivery execution failed: The model server refused the key of the connection \"Lab server\". An admin can replace the key in Settings → Instance → Inference → Connections. Then send your message again. (Error e1)".into())
+            Some("Delivery execution failed: The model server refused the key of the connection \"Lab server\". An admin can replace the key in Settings → Instance → Inference → Connections. Then ask Chief to retry this thread. (Error e1)".into())
         );
         assert_eq!(
             line(events("anthropic/claude-sonnet-4.6", 401, "authentication_error")).await,

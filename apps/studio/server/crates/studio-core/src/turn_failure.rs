@@ -55,6 +55,9 @@ struct ReaderSentences {
     failures: std::collections::HashMap<String, Sentences>,
     #[serde(rename = "refusedKey")]
     refused_key: RefusedKeySentences,
+    /// The steps that send a message, each with what a person does on a failed thread in its
+    /// place. The first one a sentence holds is replaced.
+    thread: Vec<(String, String)>,
     unknown: Unknown,
 }
 
@@ -226,6 +229,18 @@ impl TurnFailure {
         refusal(data)
             .or_else(|| envelope(&data["failure"]))
             .unwrap_or_else(|| uncoded(data))
+    }
+
+    /// Names the step that works on a failed thread. Such a thread takes no message, so a next
+    /// step that sends one becomes the retry a person asks Chief for.
+    pub fn on_thread(&mut self) {
+        if let Some((message, retry)) = READER
+            .thread
+            .iter()
+            .find(|(message, _)| self.next.contains(message))
+        {
+            self.next = self.next.replacen(message, retry, 1);
+        }
     }
 
     /// What happened and what to do, as one or two short sentences.
@@ -989,6 +1004,40 @@ mod tests {
             let failure = refused_call(model, code, details.clone(), json!({}));
             assert_eq!(failure.refused_key, None, "{code} {details}");
         }
+    }
+
+    /// A failed thread takes no message, so no step on it sends one, a step the harness wrote for
+    /// a code Studio does not know included.
+    #[test]
+    fn no_step_on_a_failed_thread_sends_a_message() {
+        let words = &READER.refused_key;
+        let own = READER.failures.values().map(|s| s.next.as_str());
+        let key = [&words.replace, &words.ask, &words.own, &words.member_next];
+        let harness = [
+            "The work done before the call stands. Send a message to continue.",
+            "Send a message to try again. If it fails again, ask an administrator.",
+            "Check the model access and its budget, then send a message to continue.",
+            "Change the request, then send it again.",
+        ];
+        for next in own
+            .chain([READER.unknown.sentences.next.as_str()])
+            .chain(key.map(String::as_str))
+            .chain(harness)
+        {
+            let mut failed = failure("any", "It failed.", next, true);
+            failed.on_thread();
+            let said = failed.next.to_lowercase();
+            assert!(!said.contains("send"), "{next} -> {said}");
+            let sends = next.to_lowercase().contains("send");
+            assert_eq!(sends, failed.next != next, "{next} -> {said}");
+            assert_eq!(sends, said.contains("ask chief to"), "{next} -> {said}");
+        }
+        let mut refused = failure("any", "It failed.", &words.ask, false);
+        refused.on_thread();
+        assert_eq!(
+            refused.next,
+            "An admin can replace the key in Settings → Instance → Inference → Connections. Then ask Chief to retry this thread."
+        );
     }
 
     #[test]

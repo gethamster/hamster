@@ -174,6 +174,13 @@ export function namedConnection(sentence, answer) {
   return own ? `${answer.reason} ${answer.next}${sentence.slice(own.length)}` : sentence;
 }
 
+/** The sentence for a failed thread: such a thread takes no message, so a step that sends one
+ * becomes the retry a person asks Chief for, as Studio's `TurnFailure::on_thread` says it. */
+export function onFailedThread(sentence) {
+  const step = turnFailures.thread.find(([message]) => sentence.includes(message));
+  return step ? sentence.replace(step[0], step[1]) : sentence;
+}
+
 /** The words of a rate limit's sentence that link to the model choice in Settings. */
 const SETTINGS_LINK_TEXT = "choose another model in Settings";
 /** Every step that links to the model choice: its words in a sentence (`link`), and what a person

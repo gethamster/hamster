@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentDeliveryError, agentFailureReason, agentResponseError, askAdministrator, failureParts, latestTurnFailure, namedConnection, namedModel, turnFailure } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError, askAdministrator, failureParts, latestTurnFailure, namedConnection, namedModel, onFailedThread, turnFailure } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
 
@@ -329,4 +329,19 @@ test("an unconfirmed operation requires reconciliation instead of another Slack 
     assert.equal(agentFailureReason(event), `${line(turnFailures.failures.session_effect_outcome_unknown)} (Error interrupted-operation)`);
     assert.doesNotMatch(agentFailureReason(event), /Send a message|usage handoff|UPSTREAM/);
   }
+});
+
+test("a failed thread takes no message, so its line names the retry", () => {
+  const { replace, ask, own, memberNext } = turnFailures.refusedKey;
+  const steps = [...Object.values(turnFailures.failures), turnFailures.unknown].map(({ next }) => next);
+  for (const next of [...steps, replace, ask, own, memberNext]) {
+    const said = onFailedThread(`It failed. ${next} (Error e1)`);
+    assert.doesNotMatch(said, /\bsend\b/i, next);
+    assert.equal(/ask Chief to/i.test(said), /\bsend\b/i.test(next), next);
+    assert.ok(said.startsWith("It failed. ") && said.endsWith(" (Error e1)"), said);
+  }
+  assert.equal(onFailedThread(`${MODEL_FAILED} (Error e1)`),
+    "A model call failed. The work before it stands. Ask Chief to retry this thread. (Error e1)");
+  assert.equal(onFailedThread("The agent stopped before it finished. Send your message again."),
+    "The agent stopped before it finished. Ask Chief to retry this thread.");
 });

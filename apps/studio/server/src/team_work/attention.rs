@@ -546,7 +546,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             &s.asked.thread,
             "Execution failed",
             "Execution failed",
-            json!({"kind":"failed","message":format!("{} An authorized teammate can retry it.", non_empty(&s.progress, "The delivery session failed.")),"deliveryId":s.last_delivery}),
+            json!({"kind":"failed","message":retry_hint(non_empty(&s.progress, "The delivery session failed.")),"deliveryId":s.last_delivery}),
         );
     }
     if let Some(d) = s.delivery.as_ref().filter(|d| d.state == "exhausted") {
@@ -685,6 +685,15 @@ fn waits_for_machine(s: &Signals, waits: Waits) -> String {
         ),
         Waits::Move | Waits::Kept => "The delivery environment waits for a free machine. It keeps its files and starts by itself when there is one. You can stop the thread at any time.".to_owned(),
         Waits::New => "The delivery environment waits for a free machine. It starts by itself when there is one. You can stop the thread at any time.".to_owned(),
+    }
+}
+
+/// The failure line, with who can retry the thread when the line does not name the retry itself.
+fn retry_hint(line: &str) -> String {
+    if line.contains("retry this thread") {
+        line.to_owned()
+    } else {
+        format!("{line} An authorized teammate can retry it.")
     }
 }
 
