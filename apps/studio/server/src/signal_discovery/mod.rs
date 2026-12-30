@@ -1,9 +1,13 @@
 //! Studio-owned Signals analysis jobs and the links from their evidence to Threads.
+mod failure;
 pub(crate) mod github;
 pub(crate) mod handoff;
 #[cfg(test)]
 mod handoff_tests;
 pub mod incident_reader;
+mod retry;
+#[cfg(test)]
+mod retry_tests;
 mod worker;
 
 use crate::{
@@ -26,6 +30,7 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 pub(crate) use handoff::CLIENT as HANDOFF_CLIENT;
+pub(crate) use retry::retry_feedback;
 pub use worker::start;
 
 pub(crate) const CONVERSATION_PREFIX: &str = "signals-discovery:";
@@ -90,7 +95,8 @@ async fn start_feedback(
 // and the incident worker's thread_id semantics unchanged.
 const SUGGESTION: &str = "SELECT id, org_id, project_id, kind, incident_id, title, summary,
     reference, analysis_input, state, conversation_id, dispatched_at, created_at, start_actor_id,
-    COALESCE(github_thread_id,thread_id) AS thread_id, analysis_outcome FROM signals_discovery_jobs";
+    COALESCE(github_thread_id,thread_id) AS thread_id, analysis_outcome,
+    analysis_failure_code, analysis_finished_at FROM signals_discovery_jobs";
 
 /// Discovery's suggested threads from the project's Signals evidence, newest first.
 pub(crate) async fn suggestions_for(
@@ -116,10 +122,12 @@ pub(crate) async fn suggestions_for(
     .bind(project)
     .fetch_all(&state.pool)
     .await?;
+    let retryable = retry::retryable(state, actor, org, project, &jobs).await?;
     let mut items = Vec::with_capacity(jobs.len());
     for job in jobs {
         if job_visible(state, &job).await? {
-            items.push(projection_for(state, actor, &job).await?);
+            let can_retry = retryable.contains(&job.id);
+            items.push(projection_for(state, actor, &job, can_retry).await?);
         }
     }
     Ok(json!({"items":items}))
@@ -185,7 +193,7 @@ pub(crate) async fn start_suggested(
     }
     if job.state == "started" {
         tx.commit().await?;
-        return projection_for(state, actor, &job).await;
+        return projection_for(state, actor, &job, false).await;
     }
     if job.state != "suggested" {
         return Err(AppError::Conflict(
@@ -209,7 +217,7 @@ pub(crate) async fn start_suggested(
     }
     start_thread(state, &job, starter).await?;
     let completed = load_job(state, id).await?;
-    projection_for(state, actor, &completed).await
+    projection_for(state, actor, &completed, false).await
 }
 
 /// The suggestion `id` of the project, read with `lock`.
@@ -278,6 +286,61 @@ fn private(value: Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 
+/// The connection the project's hand-off runs an investigation on, refused while it is off or
+/// blocked: the investigation would only wait until it expires.
+async fn running_handoff(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Uuid> {
+    let grant_id = worker::grants(state)
+        .await?
+        .get(&project)
+        .copied()
+        .ok_or_else(|| {
+            AppError::Conflict("Investigate is off for this project. A member who manages this project’s access can turn on “Analyze new incidents” in Telemetry settings.".into())
+        })?;
+    let stopped = || {
+        AppError::Conflict(
+            "Investigate has stopped for this project. See why in Telemetry settings.".into(),
+        )
+    };
+    let grant = match agent_access::active_grant(state, grant_id, project).await {
+        Ok(grant) => grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
+            return Err(stopped());
+        }
+        Err(error) => return Err(error),
+    };
+    if grant.org_id != org || grant.project_id != project {
+        return Err(AppError::Forbidden);
+    }
+    if !handoff::worker_may_run(state, &grant).await? {
+        return Err(stopped());
+    }
+    Ok(grant.id)
+}
+
+/// Whether the hand-off runs jobs on this connection: `claim` needs its cursor. The lock makes
+/// turning the hand-off off, which deletes the cursor before it ends the waiting jobs, wait for
+/// the jobs this transaction adds and end them too.
+async fn handoff_held(conn: &mut PgConnection, project: Uuid, grant: Uuid) -> AppResult<bool> {
+    let runs: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2 FOR KEY SHARE",
+    )
+    .bind(project)
+    .bind(grant)
+    .fetch_optional(conn)
+    .await?;
+    Ok(runs.is_some())
+}
+
+/// [`handoff_held`], for a person who waits for the answer.
+async fn hold_handoff(conn: &mut PgConnection, project: Uuid, grant: Uuid) -> AppResult<()> {
+    if handoff_held(conn, project, grant).await? {
+        return Ok(());
+    }
+    Err(AppError::Conflict(
+        "Investigate is not ready for this project yet. Try again in a minute.".into(),
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn investigate(
     state: &AppState,
@@ -295,17 +358,7 @@ pub(crate) async fn investigate(
         ));
     }
     state.authz.check(actor, org, project, "execute").await?;
-    let grant_id = worker::grants(state)
-        .await?
-        .get(&project)
-        .copied()
-        .ok_or_else(|| {
-            AppError::Conflict("Investigate is off for this project. A member who manages this project’s access can turn on “Analyze new incidents” in Telemetry settings.".into())
-        })?;
-    let grant = agent_access::active_grant(state, grant_id, project).await?;
-    if grant.org_id != org || grant.project_id != project {
-        return Err(AppError::Forbidden);
-    }
+    let grant = running_handoff(state, org, project).await?;
     let title = if kind == "trace" {
         "Investigate trace".to_owned()
     } else {
@@ -324,7 +377,7 @@ pub(crate) async fn investigate(
         && let Some(job) = running_trace(&mut tx, org, project, &source_key, &reference).await?
     {
         tx.commit().await?;
-        return projection_for(state, actor, &job).await;
+        return projection_for(state, actor, &job, false).await;
     }
     let request = NewJob {
         org,
@@ -337,6 +390,7 @@ pub(crate) async fn investigate(
         reference,
         analysis_input: Some(worker::analysis_input(kind, evidence)),
     };
+    hold_handoff(&mut tx, project, grant).await?;
     let job = insert_job(&mut tx, &request).await?;
     if job.kind != kind || job.reference != request.reference {
         return Err(AppError::Conflict(
@@ -344,7 +398,7 @@ pub(crate) async fn investigate(
         ));
     }
     tx.commit().await?;
-    projection_for(state, actor, &job).await
+    projection_for(state, actor, &job, false).await
 }
 
 pub(crate) struct IncidentLink {
@@ -480,7 +534,7 @@ pub(crate) async fn incident_for_thread(
 /// a prepared `SELECT *` on connections that are still open.
 const JOB_COLUMNS: &str = "id,org_id,project_id,kind,incident_id,title,summary,reference,\
     analysis_input,state,conversation_id,dispatched_at,created_at,start_actor_id,thread_id,\
-    analysis_outcome";
+    analysis_outcome,analysis_failure_code,analysis_finished_at";
 
 #[derive(sqlx::FromRow)]
 struct Job {
@@ -500,6 +554,8 @@ struct Job {
     start_actor_id: Option<Uuid>,
     thread_id: Option<Uuid>,
     analysis_outcome: Option<String>,
+    analysis_failure_code: Option<String>,
+    analysis_finished_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 struct NewJob<'a> {
@@ -572,13 +628,27 @@ pub(crate) async fn visible_thread(
     }
 }
 
-async fn projection_for(state: &AppState, actor: Uuid, job: &Job) -> AppResult<Value> {
+/// A job as the page and MCP show it. A failed one says why in place of its summary.
+async fn projection_for(
+    state: &AppState,
+    actor: Uuid,
+    job: &Job,
+    can_retry: bool,
+) -> AppResult<Value> {
+    let summary = if job.state == "failed" {
+        failure::sentence(job.analysis_failure_code.as_deref())
+    } else {
+        &job.summary
+    };
     Ok(json!({
         "id": job.id,
         "kind": job.kind,
         "title": job.title,
-        "summary": job.summary,
+        "summary": summary,
         "status": job.state,
+        "created_at": job.created_at,
+        "finished_at": job.analysis_finished_at,
+        "can_retry": can_retry,
         "thread_id": visible_thread(state, actor, job.org_id, job.thread_id).await?,
         "evidence": job.reference,
     }))

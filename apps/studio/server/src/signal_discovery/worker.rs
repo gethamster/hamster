@@ -1,6 +1,6 @@
 use super::{
     CONVERSATION_PREFIX, INPUT_LIMIT, JOB_COLUMNS, Job, NewJob, REFERENCE_LIMIT, clipped,
-    insert_job, record_incident,
+    failure::Failure, insert_job, record_incident,
 };
 use crate::{
     AppState, agent_access,
@@ -642,6 +642,37 @@ pub(super) fn fleet_thread_context(reference: &Value) -> Option<String> {
     ))
 }
 
+/// The job that investigates the feedback report of an event with this payload.
+pub(super) fn feedback_job(
+    org: Uuid,
+    project: Uuid,
+    source_key: String,
+    payload: &Value,
+) -> NewJob<'static> {
+    let evidence = &payload["evidence"];
+    let mut reference = json!({"feedbackId":evidence["feedbackId"]});
+    if let Some(trace) = evidence["trace"].as_object() {
+        reference["trace"] = json!({
+            "traceId": trace.get("traceId"), "scope": trace.get("scope"),
+            "environment": trace.get("environment"), "start": trace.get("start"), "end": trace.get("end")
+        });
+    }
+    NewJob {
+        org,
+        project,
+        source_key,
+        kind: "feedback",
+        incident_id: None,
+        title: clipped(
+            payload["title"].as_str().unwrap_or("Investigate feedback"),
+            85,
+        ),
+        summary: clipped(payload["summary"].as_str().unwrap_or(""), 240),
+        reference,
+        analysis_input: Some(analysis_input("feedback", evidence.clone())),
+    }
+}
+
 async fn ingest_feedback(
     state: &AppState,
     org: Uuid,
@@ -649,16 +680,7 @@ async fn ingest_feedback(
     grant_id: Uuid,
 ) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
-    // `claim` runs jobs only from this cursor. The lock makes turning the hand-off off, which
-    // deletes the cursor before it ends the waiting jobs, wait for these and end them too.
-    let runs: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2 FOR KEY SHARE",
-    )
-    .bind(project)
-    .bind(grant_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if runs.is_none() {
+    if !super::handoff_held(&mut tx, project, grant_id).await? {
         return Ok(());
     }
     let events = sqlx::query(
@@ -674,28 +696,7 @@ async fn ingest_feedback(
     for event in events {
         let id: Uuid = event.get("id");
         let payload: Value = event.get("payload");
-        let evidence = &payload["evidence"];
-        let mut reference = json!({"feedbackId":evidence["feedbackId"]});
-        if let Some(trace) = evidence["trace"].as_object() {
-            reference["trace"] = json!({
-                "traceId": trace.get("traceId"), "scope": trace.get("scope"),
-                "environment": trace.get("environment"), "start": trace.get("start"), "end": trace.get("end")
-            });
-        }
-        let request = NewJob {
-            org,
-            project,
-            source_key: format!("feedback:{id}"),
-            kind: "feedback",
-            incident_id: None,
-            title: clipped(
-                payload["title"].as_str().unwrap_or("Investigate feedback"),
-                85,
-            ),
-            summary: clipped(payload["summary"].as_str().unwrap_or(""), 240),
-            reference,
-            analysis_input: Some(analysis_input("feedback", evidence.clone())),
-        };
+        let request = feedback_job(org, project, format!("feedback:{id}"), &payload);
         let job = insert_job(&mut tx, &request).await?;
         sqlx::query("UPDATE intelligence_events SET state='complete',receipt=$2,updated_at=now() WHERE id=$1")
             .bind(id)
@@ -939,10 +940,10 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
         .dispatched_at
         .is_some_and(|started| started + JOB_DEADLINE <= Utc::now())
     {
-        return settle(state, job, Err("deadline_expired")).await;
+        return settle(state, job, Err("deadline_expired".into())).await;
     }
     if job.created_at + MAX_JOB_AGE <= Utc::now() {
-        return settle(state, job, Err("job_expired")).await;
+        return settle(state, job, Err("job_expired".into())).await;
     }
     let operation = format!("{ANALYSIS_OPERATION_PREFIX}{}", job.id);
     if let Some(conversation) = job.conversation_id.filter(|_| job.dispatched_at.is_some()) {
@@ -955,10 +956,10 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
                     let incident = job.analysis_input.as_ref().and_then(trace_incident);
                     parse_analysis(text, incident.is_some())
                 });
-                settle(state, job, analysis.ok_or("unparseable_reply")).await
+                settle(state, job, analysis.ok_or("unparseable_reply".into())).await
             }
             Some("failed" | "input_required" | "cancelled") => {
-                settle(state, job, Err("agent_turn_failed")).await
+                settle(state, job, Err(Failure::turn(&status["error"]))).await
             }
             _ => Ok(()),
         };
@@ -1352,7 +1353,7 @@ fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Analysis {
+pub(super) struct Analysis {
     outcome: Outcome,
     summary: String,
     observations: Vec<String>,
@@ -1402,13 +1403,14 @@ fn parse_analysis(text: &str, incident: bool) -> Option<Analysis> {
 }
 
 /// A failed analysis records which path failed as its error code, so Signals can tell a
-/// deadline from a failed agent turn or a reply that did not parse.
-async fn settle(
+/// deadline from a failed agent turn or a reply that did not parse. The job keeps the exact
+/// reason, which readers show as a sentence (`failure::sentence`).
+pub(super) async fn settle(
     state: &AppState,
     job: &Job,
-    analysis: Result<Analysis, &'static str>,
+    analysis: Result<Analysis, Failure>,
 ) -> AppResult<()> {
-    let failure = analysis.as_ref().err().copied();
+    let mut failure = None;
     let (summary, outcome) = match analysis {
         Ok(analysis) => {
             let text = describe(&analysis, &job.reference) + &cited_incident(&analysis, job);
@@ -1420,10 +1422,14 @@ async fn settle(
                 },
             )
         }
-        Err(_) => (
-            "Discovery could not complete a supported analysis of this evidence.".to_owned(),
-            "failed",
-        ),
+        // An older Studio shows this summary.
+        Err(error) => {
+            failure = Some(error);
+            (
+                "Discovery could not complete a supported analysis of this evidence.".to_owned(),
+                "failed",
+            )
+        }
     };
     let next = if job.incident_id.is_some() {
         "thread_pending"
@@ -1432,13 +1438,15 @@ async fn settle(
     };
     let changed = sqlx::query(
         "UPDATE signals_discovery_jobs SET summary=$2,state=$3,analysis_outcome=$4,
-             analysis_input=NULL,next_attempt_at=now()
+             analysis_input=NULL,next_attempt_at=now(),analysis_finished_at=now(),
+             analysis_failure_code=$5
          WHERE id=$1 AND state='pending'",
     )
     .bind(job.id)
     .bind(summary)
     .bind(next)
     .bind(outcome)
+    .bind(failure.as_ref().map(|failure| &failure.code))
     .execute(&state.pool)
     .await?;
     if changed.rows_affected() > 0 {
@@ -1453,14 +1461,16 @@ async fn settle(
             } else {
                 "platform_error"
             },
-            failure.unwrap_or_default(),
+            failure.as_ref().map_or("", |failure| failure.path),
             duration,
         );
         if let Some(failure) = failure {
+            tracing::warn!(job = %job.id, project = %job.project_id, code = failure.code,
+                "Signals Discovery could not finish an investigation");
             crate::platform_telemetry::record_error(
                 "discovery",
                 ANALYSIS_OPERATION,
-                failure,
+                failure.path,
                 "analysis.failed",
                 "Discovery could not complete its evidence analysis",
                 None,
@@ -1587,6 +1597,8 @@ mod tests {
             start_actor_id: None,
             thread_id: None,
             analysis_outcome: None,
+            analysis_failure_code: None,
+            analysis_finished_at: None,
         };
         let idea = crate::signal_discovery::thread_request(&job).idea;
         assert!(idea.len() <= crate::workspace::IDEA_MAX, "{}", idea.len());
@@ -1944,8 +1956,8 @@ mod tests {
             )
             .expect("valid cited analysis");
             settle(&state, &first_job, Ok(reply)).await?;
-            settle(&state, &next_job, Err("unparseable_reply")).await?;
-            settle(&state, &other_job, Err("deadline_expired")).await?;
+            settle(&state, &next_job, Err("unparseable_reply".into())).await?;
+            settle(&state, &other_job, Err("deadline_expired".into())).await?;
             let saved = crate::signal_discovery::load_job(&state, first_job.id).await?;
             assert_eq!(saved.reference["sourceRef"], "source.revision:observed");
             let grant_of = |actor_id| agent_access::Grant {
@@ -2281,8 +2293,8 @@ mod tests {
             )
             .expect("valid cited analysis");
             settle(&state, &first_job, Ok(reply)).await?;
-            settle(&state, &next_job, Err("unparseable_reply")).await?;
-            settle(&state, &other_job, Err("deadline_expired")).await?;
+            settle(&state, &next_job, Err("unparseable_reply".into())).await?;
+            settle(&state, &other_job, Err("deadline_expired".into())).await?;
             let saved = crate::signal_discovery::load_job(&state, first_job.id).await?;
             let grant_of = |actor_id| agent_access::Grant {
                 id: Uuid::new_v4(),
@@ -2553,7 +2565,7 @@ mod tests {
                     r#"{"outcome":"suggested","summary":"Checkout fails","observations":["Orders fail"],"hypotheses":["A recent change"],"evidenceIds":["evidence-1"]}"#, false,
                 )
                 .expect("valid cited analysis");
-                settle(&state, &job, if suggested { Ok(analysis) } else { Err("unparseable_reply") }).await?;
+                settle(&state, &job, if suggested { Ok(analysis) } else { Err("unparseable_reply".into()) }).await?;
                 Ok(crate::signal_discovery::load_job(&state, job.id).await?)
             };
             // ... then through record_incident.
