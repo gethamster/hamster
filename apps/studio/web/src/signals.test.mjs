@@ -96,6 +96,12 @@ test("the unit 1 reads as no unit", () => {
   assert.deepEqual(["1", "", "ms"].map(unit => unitLabel(unit, true)), ["per second", "per second", "ms/s"]);
 });
 
+test("a unit that is only a note in braces reads as no unit", () => {
+  assert.equal(unitLabel("{request}"), "");
+  assert.equal(unitLabel("{request}", true), "per second");
+  assert.deepEqual(["{request}/s", "By/{packet}", "{a}/{b}"].map(unit => unitLabel(unit)), ["{request}/s", "By/{packet}", "{a}/{b}"], "part of a longer unit stays");
+});
+
 test("source choices offer only the sources the project can read", () => {
   assert.deepEqual(sourceChoices(undefined), []);
   assert.deepEqual(sourceChoices({ items: [{ scope: "product", environment: "prod" }], scopes: ["product"] }), ["product"]);
