@@ -64,7 +64,8 @@ fn headers(repository: &str, token: &str) -> HeaderMap {
 /// A push the Git service received: the repository, the credential and the bytes.
 type Received = Arc<Mutex<Vec<(String, String, Vec<u8>)>>>;
 
-/// A Git service that knows the services `source`, `delivery` and `sync` by those tokens.
+/// A Git service that knows the services `source` and `sync` by those tokens, and the token
+/// `delivery` by a name of its own.
 async fn git_service() -> anyhow::Result<(Config, Received, tokio::task::JoinHandle<()>)> {
     let received = Received::default();
     let recorded = received.clone();
@@ -77,8 +78,11 @@ async fn git_service() -> anyhow::Result<(Config, Received, tokio::task::JoinHan
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.strip_prefix("Bearer "));
                 match token {
-                    Some(name @ ("source" | "delivery" | "sync")) => {
+                    Some(name @ ("source" | "sync")) => {
                         Json(json!({"principal":name,"write":true})).into_response()
+                    }
+                    Some("delivery") => {
+                        Json(json!({"principal":"source-contributor","write":true})).into_response()
                     }
                     _ => StatusCode::UNAUTHORIZED.into_response(),
                 }
@@ -107,7 +111,7 @@ async fn git_service() -> anyhow::Result<(Config, Received, tokio::task::JoinHan
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let config = Config {
         auth_url: auth_url_checked(&format!("http://{address}/_auth/me")).unwrap(),
-        services: HashSet::from(["source".into(), "delivery".into(), "sync".into()]),
+        services: HashSet::from(["source".into(), "source-contributor".into(), "sync".into()]),
         merge_services: HashSet::from(["source".into()]),
         merge_authorization: Some(HeaderValue::from_static("Bearer source")),
         read_authorization: None,
@@ -115,8 +119,8 @@ async fn git_service() -> anyhow::Result<(Config, Received, tokio::task::JoinHan
         member_authorization: Some(HeaderValue::from_static("Bearer delivery")),
         // The Git service may no longer know an earlier credential.
         delivery_authorizations: vec![
-            HeaderValue::from_static("Bearer delivery"),
-            HeaderValue::from_static("Bearer retired"),
+            (DELIVERY_TOKEN, HeaderValue::from_static("Bearer delivery")),
+            (ENROLL_TOKEN, HeaderValue::from_static("Bearer retired")),
         ],
         organization: None,
     };

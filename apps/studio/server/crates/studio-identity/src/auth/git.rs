@@ -1,6 +1,7 @@
 //! Verify Git credentials with their issuer before applying Studio project roles. A member's
 //! Git connection token (`hog_`) and a thread's own Git token (`hot_`) are checked by Studio
 //! itself; every other credential is asked of the Git service.
+mod delivery_check;
 mod member;
 mod public;
 mod receive;
@@ -18,6 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
+pub use delivery_check::check_delivery_credential;
 pub use receive::bump_refs;
 use serde::Deserialize;
 use sqlx::Row;
@@ -42,9 +44,10 @@ struct Config {
     /// `read` for fetches, and `member` (else `delivery`) for pushes.
     read_authorization: Option<HeaderValue>,
     member_authorization: Option<HeaderValue>,
-    /// The credentials the installation gives coding sessions, whose pushes are for `threads/*`.
-    /// Studio forwards the requests of a thread's own sign-in with the first.
-    delivery_authorizations: Vec<HeaderValue>,
+    /// The credentials the installation gives coding sessions, whose pushes are for `threads/*`,
+    /// each with its setting. The Git service names them as it likes. Studio forwards the
+    /// requests of a thread's own sign-in with the first.
+    delivery_authorizations: Vec<(&'static str, HeaderValue)>,
     organization: Option<Uuid>,
 }
 fn bearer(value: &str) -> Result<HeaderValue, StatusCode> {
@@ -52,6 +55,20 @@ fn bearer(value: &str) -> Result<HeaderValue, StatusCode> {
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     header.set_sensitive(true);
     Ok(header)
+}
+const DELIVERY_TOKEN: &str = "STUDIO_OUR_GIT_DELIVERY_TOKEN";
+const ENROLL_TOKEN: &str = "STUDIO_OUR_GIT_ENROLL_TOKEN";
+/// The delivery credentials by setting. An installation may have either setting, or both.
+fn delivery_credentials(
+    delivery: Option<String>,
+    enroll: Option<String>,
+) -> Result<Vec<(&'static str, HeaderValue)>, StatusCode> {
+    let enroll = enroll.filter(|value| Some(value) != delivery.as_ref());
+    [(DELIVERY_TOKEN, delivery), (ENROLL_TOKEN, enroll)]
+        .into_iter()
+        .filter_map(|(setting, value)| Some((setting, value?)))
+        .map(|(setting, value)| Ok((setting, bearer(&value)?)))
+        .collect()
 }
 fn setting(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
@@ -89,20 +106,14 @@ impl Config {
             setting("STUDIO_OUR_GIT_MEMBER_TOKEN")
         };
         let member_authorization = member
-            .or_else(|| setting("STUDIO_OUR_GIT_DELIVERY_TOKEN"))
+            .or_else(|| setting(DELIVERY_TOKEN))
             .map(|value| bearer(&value))
             .transpose()?;
         let read_authorization = setting("STUDIO_OUR_GIT_READ_TOKEN")
             .map(|value| bearer(&value))
             .transpose()?;
-        let delivery = setting("STUDIO_OUR_GIT_DELIVERY_TOKEN");
-        let enroll =
-            setting("STUDIO_OUR_GIT_ENROLL_TOKEN").filter(|v| Some(v) != delivery.as_ref());
-        let delivery_authorizations = delivery
-            .iter()
-            .chain(&enroll)
-            .map(|value| bearer(value))
-            .collect::<Result<_, _>>()?;
+        let delivery_authorizations =
+            delivery_credentials(setting(DELIVERY_TOKEN), setting(ENROLL_TOKEN))?;
         Ok(Self {
             auth_url: auth_url_checked(&auth_url)?,
             services: serde_json::from_str(&services)

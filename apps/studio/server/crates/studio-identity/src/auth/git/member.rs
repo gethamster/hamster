@@ -111,7 +111,10 @@ pub(super) fn forwarded(
     let credential = match (caller, &target.access) {
         (Caller::Host(_), _) => return Ok(headers.clone()),
         (_, Access::Admin) => None,
-        (Caller::Thread(_), _) => config.delivery_authorizations.first().cloned(),
+        (Caller::Thread(_), _) => config
+            .delivery_authorizations
+            .first()
+            .map(|(_, credential)| credential.clone()),
         (Caller::Member(_), Access::Read) => config.read_authorization.clone(),
         (Caller::Member(_), Access::Write | Access::Receive) => config.member_authorization.clone(),
     }

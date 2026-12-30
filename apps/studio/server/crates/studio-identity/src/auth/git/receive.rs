@@ -188,19 +188,16 @@ async fn thread_refusal(
 }
 
 /// Whether `principal` is the service whose credential coding sessions push with. A
-/// credential the Git service does not know names nobody, and a service that merges is
-/// Studio itself.
+/// credential the Git service does not know names nobody.
 async fn is_delivery(
     client: &reqwest::Client,
     config: &Config,
     principal: &Principal,
 ) -> Result<bool, StatusCode> {
-    if !config.services.contains(&principal.principal)
-        || config.merge_services.contains(&principal.principal)
-    {
+    if delivery_check::problem(config, principal).is_some() {
         return Ok(false);
     }
-    for authorization in &config.delivery_authorizations {
+    for (_, authorization) in &config.delivery_authorizations {
         let headers = HeaderMap::from_iter([(header::AUTHORIZATION, authorization.clone())]);
         match authenticate(client, config, &headers).await {
             Ok(delivery) if delivery.principal == principal.principal => return Ok(true),
