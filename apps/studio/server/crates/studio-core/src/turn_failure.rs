@@ -37,9 +37,24 @@ struct Unknown {
     sentences: Sentences,
 }
 
+/// The sentences for a key the model server refused, by who can replace it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefusedKeySentences {
+    named: String,
+    unnamed: String,
+    replace: String,
+    ask: String,
+    own: String,
+    member: String,
+    member_next: String,
+}
+
 #[derive(serde::Deserialize)]
 struct ReaderSentences {
     failures: std::collections::HashMap<String, Sentences>,
+    #[serde(rename = "refusedKey")]
+    refused_key: RefusedKeySentences,
     unknown: Unknown,
 }
 
@@ -72,6 +87,53 @@ pub struct TurnFailure {
     /// router (`bedrock/us.anthropic.claude-sonnet-4-6`), so a reader that knows the
     /// model's display name can put it in place of the id ([`TurnFailure::name_model`]).
     pub model: Option<String>,
+    /// Set when the model server refused the key of the call. The sentence stays the one for
+    /// the code until a reader that can look up the connection names it
+    /// ([`TurnFailure::name_refused_key`]).
+    pub refused_key: Option<RefusedKey>,
+}
+
+/// A key a model server refused, as far as the agent's events tell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedKey {
+    /// The router of the model the turn asked (`openai`), which is the place of its key in the
+    /// sandbox.
+    pub provider: String,
+    /// When the turn failed, as the event says it.
+    pub at: Option<String>,
+}
+
+/// The connection whose key was refused, by its name and by who can replace the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyConnection {
+    /// The team's, and the reader can replace its key.
+    Managed(String),
+    /// The team's, and only an admin can replace its key.
+    Shared(String),
+    /// The reader's own.
+    Own(String),
+    /// Another member's own. Its name is theirs, so it is not shown.
+    Member,
+}
+
+impl KeyConnection {
+    /// What happened to the key, and where the reader or an admin can replace it.
+    pub fn sentences(&self) -> (String, String) {
+        let words = &READER.refused_key;
+        let (name, next) = match self {
+            Self::Managed(name) => (name, &words.replace),
+            Self::Shared(name) => (name, &words.ask),
+            Self::Own(name) => (name, &words.own),
+            Self::Member => return (words.member.clone(), words.member_next.clone()),
+        };
+        let name = name.trim();
+        let reason = if shows_plainly(name, 120, "<>`*[]|") {
+            words.named.replacen("{name}", name, 1)
+        } else {
+            words.unnamed.clone()
+        };
+        (reason, next.clone())
+    }
 }
 
 impl TurnFailure {
@@ -100,6 +162,20 @@ impl TurnFailure {
                 .replacen(SELECTED_MODEL, model_id(&reference), 1);
             failure.model = Some(reference);
         }
+        let data = &events[at]["data"];
+        if matches!(
+            failure.code.as_str(),
+            "model_configuration_invalid" | "model_call_rejected"
+        ) && key_refused(data)
+        {
+            failure.refused_key = turn_model(&events[..at], &data["turnId"])
+                .as_deref()
+                .and_then(|reference| reference.split_once('/'))
+                .map(|(provider, _)| RefusedKey {
+                    provider: provider.to_owned(),
+                    at: events[at]["meta"]["at"].as_str().map(str::to_owned),
+                });
+        }
         Some(failure)
     }
 
@@ -118,15 +194,17 @@ impl TurnFailure {
             return;
         };
         let name = name.split_once(": ").map_or(name, |(_, name)| name).trim();
-        if name.is_empty()
-            || name.chars().count() > 80
-            || name
-                .chars()
-                .any(|c| c.is_control() || "<>`*_[]".contains(c))
-        {
+        if !shows_plainly(name, 80, "<>`*_[]") {
             return;
         }
         self.reason = self.reason.replacen(model_id(reference), name, 1);
+    }
+
+    /// Says that the key of `connection` was refused and where to replace it, in place of the
+    /// sentence for the code. Sending the message again helps only after that.
+    pub fn name_refused_key(&mut self, connection: &KeyConnection) {
+        (self.reason, self.next) = connection.sentences();
+        self.retryable = false;
     }
 
     /// The failure one `turn.failed` or `session.failed` event records; `None` for any other
@@ -208,6 +286,38 @@ impl TurnFailure {
 /// How a rate-limit sentence names the model when its reader has only the failed event.
 const SELECTED_MODEL: &str = "the selected model";
 
+/// Whether `name` is one short plain line that reads the same in every surface.
+fn shows_plainly(name: &str, longest: usize, markup: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= longest
+        && !name.chars().any(|c| c.is_control() || markup.contains(c))
+}
+
+/// Whether the model server refused the key of the call that `data` records. A 401 is always
+/// about the key. A 403 can also be a permission, a region or a blocked request, so it counts
+/// only when the server's answer names the key. The answer is only read here, never shown.
+fn key_refused(data: &Value) -> bool {
+    let details = &data["details"];
+    let status = details["statusCode"]
+        .as_u64()
+        .or_else(|| data["failure"]["upstreamStatus"].as_u64());
+    match status {
+        Some(401) => true,
+        Some(403) => {
+            details["upstreamType"] == "authentication_error"
+                || ["upstreamMessage", "responseBodySnippet"]
+                    .iter()
+                    .filter_map(|field| details[*field].as_str())
+                    .map(str::to_lowercase)
+                    .any(|answer| KEY_REFUSALS.iter().any(|words| answer.contains(words)))
+        }
+        _ => false,
+    }
+}
+
+/// How a model server's answer says that it does not know the key.
+const KEY_REFUSALS: [&str; 3] = ["invalid_api_key", "invalid api key", "incorrect api key"];
+
 /// The model the failed turn last asked, as its `step.started` recorded it with its outer
 /// router (`openrouter/particle-ai/particle-1`). `None` when the turn recorded none or the
 /// value is not a plain model id: the agent writes the event, so nothing else is shown.
@@ -243,6 +353,7 @@ fn failure(code: &str, reason: &str, next: &str, retryable: bool) -> TurnFailure
         effect: None,
         error_id: None,
         model: None,
+        refused_key: None,
     }
 }
 
@@ -294,6 +405,7 @@ fn envelope(envelope: &Value) -> Option<TurnFailure> {
             .map(str::to_owned),
         error_id: None,
         model: None,
+        refused_key: None,
     })
 }
 
@@ -818,6 +930,138 @@ mod tests {
             failure.ask_administrator();
             assert_eq!(failure.sentence(), asks.unwrap_or(sentence));
             assert_eq!(failure.settings_words(), None);
+        }
+    }
+
+    /// A turn on `model` whose call failed with `code` and `details`.
+    fn refused_call(model: &str, code: &str, details: Value, failure: Value) -> TurnFailure {
+        let mut envelope = json!({"success":false,"code":code,"effect":"none","retryable":false});
+        for (field, value) in failure.as_object().unwrap() {
+            envelope[field] = value.clone();
+        }
+        TurnFailure::latest(&[
+            json!({"type":"step.started","data":{"turnId":"t","stepIndex":0,"modelId":model}}),
+            json!({"type":"turn.failed","meta":{"id":"e1","at":"2026-12-30T10:00:00.000Z"},
+                "data":{"turnId":"t","code":"MODEL_CALL_FAILED","message":"private detail",
+                    "details":details,"failure":envelope}}),
+        ])
+        .unwrap()
+    }
+
+    /// The agent records a wrong key in two ways, by the shape of the server's answer. A 403
+    /// counts only when the answer names the key.
+    #[test]
+    fn a_refused_key_is_told_from_other_refusals() {
+        let (settings, rejected) = ("model_configuration_invalid", "model_call_rejected");
+        let model = "openai/stand-in-1";
+        for (code, details, failure) in [
+            (
+                settings,
+                json!({"statusCode":401,"upstreamType":"authentication_error"}),
+                json!({}),
+            ),
+            (rejected, json!({}), json!({"upstreamStatus":401})),
+            (
+                settings,
+                json!({"statusCode":403,"upstreamType":"authentication_error"}),
+                json!({}),
+            ),
+            (
+                rejected,
+                json!({"statusCode":403,"upstreamType":"invalid_request_error",
+                    "responseBodySnippet":"{\"error\":{\"code\":\"invalid_api_key\"}}"}),
+                json!({"upstreamStatus":403}),
+            ),
+            (
+                rejected,
+                json!({"statusCode":403,"upstreamMessage":"Incorrect API key provided: sk-made-up"}),
+                json!({"upstreamStatus":403}),
+            ),
+        ] {
+            let failure = refused_call(model, code, details.clone(), failure);
+            assert_eq!(
+                failure.refused_key,
+                Some(RefusedKey {
+                    provider: "openai".into(),
+                    at: Some("2026-12-30T10:00:00.000Z".into()),
+                }),
+                "{code} {details}"
+            );
+            // Until the connection is known, the sentence is the one for the code.
+            let (reason, next) = TurnFailure::known(code).unwrap();
+            assert_eq!(failure.sentence(), format!("{reason} {next}"));
+        }
+        for (model, code, details) in [
+            // A permission, a region, or something else on the route.
+            (
+                model,
+                rejected,
+                json!({"statusCode":403,"upstreamType":"permission_error",
+                    "upstreamMessage":"This key has no access to the model."}),
+            ),
+            (model, rejected, json!({"statusCode":403})),
+            (model, settings, json!({"statusCode":400})),
+            (model, settings, json!({})),
+            // Another failure keeps its own way out.
+            (model, "model_access_refused", json!({"statusCode":401})),
+            // The turn does not say which provider it asked.
+            ("dynamic", settings, json!({"statusCode":401})),
+        ] {
+            let failure = refused_call(model, code, details.clone(), json!({}));
+            assert_eq!(failure.refused_key, None, "{code} {details}");
+        }
+    }
+
+    #[test]
+    fn a_refused_key_names_its_connection_and_the_page() {
+        let refused = || {
+            refused_call(
+                "openai/stand-in-1",
+                "model_call_rejected",
+                json!({"statusCode":401,"errorId":"e1",
+                    "upstreamMessage":"Incorrect API key provided: sk-made-up"}),
+                json!({"retryable":true}),
+            )
+        };
+        for (connection, sentence) in [
+            (
+                KeyConnection::Managed("Lab server".into()),
+                "The model server refused the key of the connection \"Lab server\". Replace the key in Settings → Instance → Inference → Connections, then send your message again.",
+            ),
+            (
+                KeyConnection::Shared("Lab server".into()),
+                "The model server refused the key of the connection \"Lab server\". An admin can replace the key in Settings → Instance → Inference → Connections. Then send your message again.",
+            ),
+            (
+                KeyConnection::Own("Lab server".into()),
+                "The model server refused the key of the connection \"Lab server\". Replace the key in Settings → Personal → Inference → Connections, then send your message again.",
+            ),
+            (
+                KeyConnection::Member,
+                "The model server refused the key of a member's own connection. Only the person who connected it can replace the key, in Settings → Personal → Inference → Connections.",
+            ),
+            // A name that would not read the same everywhere is left out.
+            (
+                KeyConnection::Managed("<b>Lab</b>".into()),
+                "The model server refused the key of this connection. Replace the key in Settings → Instance → Inference → Connections, then send your message again.",
+            ),
+        ] {
+            let mut failure = refused();
+            failure.name_refused_key(&connection);
+            assert_eq!(failure.sentence_with_id(), format!("{sentence} (Error e1)"));
+            assert!(!failure.retryable, "only a new key helps");
+            assert_eq!(failure.code, "model_call_rejected");
+            assert!(!failure.to_json().to_string().contains("sk-made-up"));
+            for part in sentence.split(". ") {
+                assert!(part.split_whitespace().count() <= 20, "{part}");
+            }
+        }
+        for odd in ["", " ", "a\nb", "[x](y)", "a|b", &"x".repeat(121)] {
+            let (reason, _) = KeyConnection::Shared(odd.into()).sentences();
+            assert_eq!(
+                reason, "The model server refused the key of this connection.",
+                "{odd}"
+            );
         }
     }
 

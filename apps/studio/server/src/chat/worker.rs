@@ -7999,6 +7999,34 @@ pub(in crate::chat) mod tests {
         }
     }
 
+    /// A refused key's Slack reply names the connection and links the page where its key can be
+    /// replaced. It does not invite a reply that would fail the same way.
+    #[test]
+    fn a_refused_key_names_the_connection_and_links_its_page_in_slack() {
+        use studio_core::turn_failure::{KeyConnection, TurnFailure};
+        let mut failure = TurnFailure::latest(&[
+            serde_json::json!({"type":"step.started","data":{"turnId":"t","modelId":"openai/stand-in-1"}}),
+            serde_json::json!({"type":"turn.failed","data":{"turnId":"t","code":"MODEL_CALL_FAILED",
+                "message":"private detail",
+                "details":{"errorId":"01JDXV","statusCode":401,"upstreamType":"authentication_error",
+                    "upstreamMessage":"Invalid API key sk-made-up"},
+                "failure":{"success":false,"code":"model_configuration_invalid","effect":"none",
+                    "retryable":false}}}),
+        ])
+        .unwrap();
+        assert!(failure.refused_key.is_some());
+        failure.name_refused_key(&KeyConnection::Shared("Lab server".into()));
+        let error = serde_json::json!({"failure":failure.to_json()});
+        let text = crate::system_mcp::links::linkify_settings(
+            &super::failed_ask(&error, false),
+            "https://studio.example",
+        );
+        assert_eq!(
+            text,
+            "Hamster could not finish this ask. The model server refused the key of the connection \"Lab server\". An admin can replace the key in [Settings → Instance → Inference → Connections](https://studio.example/#settings/instance-inference?tab=connections). Then send your message again. Error `01JDXV`."
+        );
+    }
+
     /// A failed ask names what failed, the step, and the error id; a failure a reply cannot
     /// fix does not invite one.
     #[test]
