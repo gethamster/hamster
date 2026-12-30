@@ -95,7 +95,7 @@ class BuildTests(unittest.TestCase):
         self.manifest = {'schema_version':1,'tracks':{'general-release':{'components':{},'targets':{'local-darwin-arm64':{}},'feature_flags':{}}}}
         (self.source / 'distribution').mkdir()
         write_trust(self.source / 'distribution', b'old\n', b'old\n', b'old\n')
-        (self.source / 'distribution/tracks.json').write_text(json.dumps(self.manifest))
+        (self.source / 'distribution/tracks.example.json').write_text(json.dumps(self.manifest))
         self.upstream = self.root / 'upstream'; self.upstream.mkdir()
         for args in (['init', '-q'], ['config', 'user.name', 'Fixture'], ['config', 'user.email', 'fixture@example.invalid']):
             subprocess.run(['git', '-C', str(self.upstream), *args], check=True)

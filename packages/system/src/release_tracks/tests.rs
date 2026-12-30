@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 fn manifest() -> Value {
     let bytes = resolve_source(
-        include_bytes!("../../../../distribution/tracks.json"),
+        include_bytes!("../../../../distribution/tracks.example.json"),
         |name| {
             Some(
                 match name {

@@ -200,7 +200,7 @@ fn start(layout: &Layout, secrets: &Secrets) -> Result<Option<OurGit>> {
     let directory = layout.path("our-git");
     private_dir(&directory)?;
     let tokens = tokens(&directory.join("tokens.json"))?;
-    let program = install(layout, &directory)?;
+    let program = install(&directory)?;
     retire_previous(&directory)?;
     let cache = directory.join("cache");
     private_dir(&cache)?;
@@ -252,81 +252,34 @@ fn git_is_new_enough(version: &str) -> bool {
     )
 }
 
-/// The package distribution pins for this machine: its release tag, file name and digest.
-struct Package {
-    tag: String,
-    name: String,
-    sha256: String,
-}
-
-fn package(tracks: &serde_json::Value) -> Result<Package> {
-    let target = match (env::consts::OS, env::consts::ARCH) {
-        ("macos", "aarch64") => "local-darwin-arm64",
-        // ponytail: the Linux package has a different layout that is not verified
-        // here. Add it when a Linux developer needs the local Our Git.
-        (os, arch) => bail!(
-            "the local Our Git has no package for {os}/{arch}; set STUDIO_OUR_GIT_URL to use \
-             another host"
-        ),
-    };
-    let artifact =
-        &tracks["tracks"]["developer-preview"]["components"]["walgit"]["artifacts"][target];
-    let (Some(uri), Some(sha256)) = (artifact["uri"].as_str(), artifact["sha256"].as_str()) else {
-        bail!("distribution/tracks.json names no Our Git package for {target}");
-    };
-    // https://github.com/<owner>/<repository>/releases/download/<tag>/<name>, or the same
-    // release's file at https://dl.tryhamster.dev/releases/<tag>/<name>, where the tracks now
-    // point. Both are one release of RELEASES: it is downloaded from there by tag and name.
-    let mut parts = uri.rsplit('/');
-    let (Some(name), Some(tag)) = (parts.next(), parts.next()) else {
-        bail!("the Our Git package address is not a release download");
-    };
-    let plain = |text: &str| {
-        !text.is_empty()
-            && !text.starts_with('-')
-            && text
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-    };
-    let release = [
-        format!("https://github.com/{RELEASES}/releases/download/{tag}/{name}"),
-        format!("https://{DOWNLOADS}/releases/{tag}/{name}"),
-    ];
-    if !release.iter().any(|address| address == uri)
-        || !plain(tag)
-        || !plain(name)
-        || sha256.len() != 64
-        || !sha256.chars().all(|c| c.is_ascii_hexdigit())
-    {
-        bail!("the Our Git package address is not a System release download");
-    }
-    Ok(Package {
-        tag: tag.into(),
-        name: name.into(),
-        sha256: sha256.into(),
-    })
-}
-
 /// The private repository whose releases hold the package.
 const RELEASES: &str = "gethamster/system";
-/// The public download host that serves the same releases' files.
-const DOWNLOADS: &str = "dl.tryhamster.dev";
+/// The Git service's Mac package, the one the release tracks publish.
+const PACKAGE_TAG: &str = "v0.1.14-tracks.1";
+const PACKAGE_NAME: &str = "system-native-local-darwin-arm64-walgit-10643b2e762a9659.tar.gz";
+const PACKAGE_SHA256: &str = "10643b2e762a96598e9714bb8a8987cc8ca38ab356bec0d5cca3eeeceb6353c6";
 
 /// Install the pinned package once per digest and return the program Studio starts.
-fn install(layout: &Layout, directory: &Path) -> Result<PathBuf> {
-    let tracks = fs::read(layout.system.join("distribution/tracks.json"))
-        .context("read distribution/tracks.json")?;
-    let package = package(&serde_json::from_slice(&tracks)?)?;
-    let home = directory.join(format!("package-{}", &package.sha256[..16]));
+fn install(directory: &Path) -> Result<PathBuf> {
+    // ponytail: the Linux package has a different layout that is not verified
+    // here. Add it when a Linux developer needs the local Our Git.
+    if (env::consts::OS, env::consts::ARCH) != ("macos", "aarch64") {
+        bail!(
+            "the local Our Git has no package for {}/{}; set STUDIO_OUR_GIT_URL to use another host",
+            env::consts::OS,
+            env::consts::ARCH
+        );
+    }
+    let home = directory.join(format!("package-{}", &PACKAGE_SHA256[..16]));
     if !home.join("bin/walgit").exists() {
-        eprintln!("==> Download {}", package.name);
+        eprintln!("==> Download {PACKAGE_NAME}");
         let download = directory.join("download");
         let _ = fs::remove_dir_all(&download);
         private_dir(&download)?;
         // The release is private: the GitHub CLI downloads it with the developer's sign-in.
         let status = Command::new("gh")
-            .args(["release", "download", &package.tag, "-R", RELEASES, "-p"])
-            .arg(&package.name)
+            .args(["release", "download", PACKAGE_TAG, "-R", RELEASES, "-p"])
+            .arg(PACKAGE_NAME)
             .arg("-D")
             .arg(&download)
             .status()
@@ -334,13 +287,13 @@ fn install(layout: &Layout, directory: &Path) -> Result<PathBuf> {
         if !status.success() {
             bail!("the Our Git package did not download; run `gh auth login` and try again");
         }
-        let archive = download.join(&package.name);
+        let archive = download.join(PACKAGE_NAME);
         let actual: String = Sha256::digest(fs::read(&archive)?)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        if actual != package.sha256 {
-            bail!("{} does not match the pinned digest", package.name);
+        if actual != PACKAGE_SHA256 {
+            bail!("{PACKAGE_NAME} does not match the pinned digest");
         }
         let unpacked = download.join("unpacked");
         fs::create_dir(&unpacked)?;
@@ -351,7 +304,7 @@ fn install(layout: &Layout, directory: &Path) -> Result<PathBuf> {
             .arg(&unpacked)
             .status()?;
         if !status.success() || !unpacked.join("bin/walgit").exists() {
-            bail!("extracting {} failed", package.name);
+            bail!("extracting {PACKAGE_NAME} failed");
         }
         let _ = fs::remove_dir_all(&home);
         fs::rename(&unpacked, &home)?;
@@ -830,48 +783,6 @@ bridgeX: flags=8863<UP> mtu 1500
         assert!(git_is_new_enough("git version 3.0.0"));
         assert!(!git_is_new_enough("git version 2.39.5 (Apple Git-154)"));
         assert!(!git_is_new_enough(""));
-    }
-
-    #[test]
-    fn the_package_comes_only_from_a_pinned_system_release() {
-        let tracks = |uri: &str| {
-            serde_json::json!({"tracks": {"developer-preview": {"components": {"walgit": {
-                "artifacts": {"local-darwin-arm64": {"uri": uri, "sha256": "ab".repeat(32)}}
-            }}}}})
-        };
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            let package = package(&tracks(
-                "https://github.com/gethamster/system/releases/download/v1-tracks.1/walgit-1.tar.gz",
-            ))
-            .unwrap();
-            assert_eq!(
-                (package.tag.as_str(), package.name.as_str()),
-                ("v1-tracks.1", "walgit-1.tar.gz")
-            );
-            // The tracks now name the release's file on the download host.
-            let downloads = super::package(&tracks(
-                "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-darwin-arm64-walgit-10643b2e762a9659.tar.gz",
-            ))
-            .unwrap();
-            assert_eq!(
-                (downloads.tag.as_str(), downloads.name.as_str()),
-                (
-                    "v0.1.14-tracks.1",
-                    "system-native-local-darwin-arm64-walgit-10643b2e762a9659.tar.gz"
-                )
-            );
-        }
-        for uri in [
-            "https://example.com/gethamster/system/releases/download/v1/walgit.tar.gz",
-            "https://dl.tryhamster.dev.example.com/releases/v1/walgit.tar.gz",
-            "https://dl.tryhamster.dev/other/v1/walgit.tar.gz",
-            "https://dl.tryhamster.dev/releases/x/v1/walgit.tar.gz",
-            "http://dl.tryhamster.dev/releases/v1/walgit.tar.gz",
-            "https://github.com/gethamster/system/releases/download/--repo=x/walgit.tar.gz",
-            "https://github.com/gethamster/system/releases/download/v1/",
-        ] {
-            assert!(package(&tracks(uri)).is_err(), "{uri}");
-        }
     }
 
     #[test]
