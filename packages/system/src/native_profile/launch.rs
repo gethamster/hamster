@@ -42,6 +42,41 @@ pub(crate) fn command_with_artifacts(
 ) -> Result<Command> {
     command_checked(profile, name, state, artifacts, archive::verify)
 }
+/// Proof that a package matched its checksum in the signed catalog during this start. Only
+/// [`compare`] makes one, so a start that has it read nothing from the package before.
+pub(crate) struct Compared(String);
+/// Compares the package of the service `name` with its checksum and its unpacked files.
+pub(crate) fn compare(profile: &Profile, name: &str, state: &Path) -> Result<Compared> {
+    let service = profile
+        .services
+        .get(name)
+        .ok_or_else(|| anyhow::anyhow!("native service is not declared"))?;
+    let artifact = &profile.artifacts[&service.artifact];
+    let root = paths::under(&state.join("artifacts"), &artifact.sha256)?;
+    archive::verify(&root, artifact)?;
+    Ok(Compared(artifact.sha256.clone()))
+}
+/// [`command`] in a start that has compared one package already: a program from that package
+/// is not compared again, a program from any other package is.
+pub(crate) fn command_after(
+    profile: &Profile,
+    name: &str,
+    state: &Path,
+    compared: &Compared,
+) -> Result<Command> {
+    command_checked(
+        profile,
+        name,
+        state,
+        &state.join("artifacts"),
+        |root, artifact| {
+            if artifact.sha256 == compared.0 {
+                return Ok(());
+            }
+            archive::verify(root, artifact)
+        },
+    )
+}
 /// The command a service launches with, without verifying its artifact again: only to
 /// recognise a process that runs as the service, never to start one.
 pub(crate) fn command_unverified(profile: &Profile, name: &str, state: &Path) -> Result<Command> {
