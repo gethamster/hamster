@@ -271,6 +271,12 @@ fn postgres_shared_slack_question_answered_on_the_web() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_a_message_after_an_answer_from_a_client_reaches_chief() -> anyhow::Result<()> {
+    shared_question(Scenario::Client)
+}
+
+#[test]
 #[ignore = "requires TEST_DATABASE_URL"]
 fn postgres_shared_slack_question_answered_twice_at_once() -> anyhow::Result<()> {
     shared_question(Scenario::Together)
@@ -332,6 +338,7 @@ enum Scenario {
     Answer,
     Button,
     Web,
+    Client,
     Together,
     Set,
     OnItsWay,
@@ -727,6 +734,55 @@ async fn exercise_question(
     };
     // What Chief is told about who answered, beside the answers themselves.
     let told = || harness.messages.lock().unwrap().last().unwrap()["context"].clone();
+    if case == Scenario::Client {
+        // The starter answers over MCP, and Chief finishes the turn.
+        sqlx::query("UPDATE chat_events SET state='done' WHERE event_id='queued'")
+            .execute(&pool)
+            .await?;
+        run(
+            &state,
+            &grant,
+            "chief.update",
+            json!({"invocationId":id,"responses":[{"requestId":"color","text":"green"}]}),
+        )
+        .await?;
+        continues_as_sender(actor);
+        for event in [
+            json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"color"}]}}),
+            json!({"type":"message.completed","data":{"message":"Green it is"}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        ] {
+            harness.emit(&session, event);
+        }
+        sqlx::query("UPDATE chat_asks SET next_check_at=now()")
+            .execute(&pool)
+            .await?;
+        assert!(next_answer(&state).await?);
+
+        // Somebody else's next message is a message, not a late answer to that question.
+        posted.lock().unwrap().clear();
+        let sent = harness.messages.lock().unwrap().len();
+        let words = "Compare it with last year";
+        let later = chrono::Utc::now().timestamp() + 60;
+        sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state) VALUES($1,'next',$2,'queued')")
+            .bind(app).bind(event("U_OTHER",&format!("{later}.1"),words)).execute(&pool).await?;
+        assert!(next_event(&state).await?);
+        let said = format!("{:?}", posted.lock().unwrap());
+        assert!(!said.contains("already answered"), "{said}");
+        {
+            let messages = harness.messages.lock().unwrap();
+            assert_eq!(messages.len(), sent + 1, "{said}");
+            let next = messages.last().unwrap()["message"].to_string();
+            assert!(next.contains(words), "{next}");
+        }
+        let (status, outcome): (String, Value) = sqlx::query_as("SELECT state,detail->'outcome' FROM chat_prompts WHERE target_id=$1 AND request_id='color'")
+            .bind(id).fetch_one(&pool).await?;
+        assert_eq!(
+            (status.as_str(), &outcome["answer"], &outcome["by"]),
+            ("answered", &json!("Green"), &json!("U_MEMBER"))
+        );
+        return Ok(());
+    }
     if case == Scenario::Crowd {
         // The channel outgrows what Slack lists while Chief asks again: that question alone is
         // held back, and once nothing else is open the thread says so.
