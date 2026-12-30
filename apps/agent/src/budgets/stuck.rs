@@ -41,7 +41,7 @@ const WAITING_HINT: &str = "Your last checks all found the same thing. If you wa
 const BLOCK: &str = "stuck";
 /// Tools whose answer other people, a coding session, a build or a service can change while
 /// the agent waits. A tool that acts, or that reads what only the agent changes, is not here.
-const WAITING_TOOLS: [&str; 22] = [
+const WAITING_TOOLS: [&str; 24] = [
     "bash",
     "clock",
     "coding_session",
@@ -50,6 +50,8 @@ const WAITING_TOOLS: [&str; 22] = [
     "delivery_run",
     "feature_context",
     "fetch_url",
+    "incident_get",
+    "incidents_list",
     "knowledge_files",
     "media_files",
     "read_hit",
