@@ -199,6 +199,35 @@ try {
     await page.getByText('Access updated for Noa.', { exact: true }).waitFor();
     assert.deepEqual(writes.filter(write => write.method === 'PATCH').at(-1).body.projects, ['p2']);
 
+    // A project archived elsewhere while it is ticked stays listed, so it can be taken off, in the new form and in the editor.
+    await dialog.getByRole('button', { name: 'Edit access for Ines' }).click();
+    const descubre = scope => scope.getByRole('checkbox', { name: /^Invite to Descubre/ });
+    const forms = [[invite, invite.getByRole('button', { name: 'Create' })], [editor, editor.getByRole('button', { name: 'Save access' })]];
+    for (const [form] of forms) await descubre(form).click();
+    const comeBack = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    projects[0].archived = true;
+    await comeBack();
+    for (const [form, submit] of forms) {
+      await form.getByText('Descubre · Archived', { exact: true }).waitFor();
+      assert.equal(await descubre(form).isChecked(), true);
+      assert.equal(await submit.isDisabled(), true);
+      await form.getByText(reason, { exact: true }).waitFor();
+    }
+    await invite.scrollIntoViewIfNeeded();
+    await capture('people-archived-while-open');
+    for (const [form, submit] of forms) {
+      await descubre(form).click();
+      assert.equal(await form.getByText(reason, { exact: true }).count(), 0);
+      assert.equal(await submit.isDisabled(), false);
+    }
+    assert.equal(await descubre(invite).count(), 0, 'a new invitation is not offered it again');
+    await forms[1][1].click();
+    await page.getByText('Access updated for Ines.', { exact: true }).waitFor();
+    assert.deepEqual(writes.filter(write => write.method === 'PATCH').at(-1).body.projects, ['p2']);
+    projects[0].archived = false;
+    await comeBack();
+    await descubre(invite).waitFor();
+
     // Members with project roles only read as such.
     await dialog.getByRole('tab', { name: 'Members', exact: true }).click();
     await dialog.getByText('Chosen projects only', { exact: false }).waitFor();
