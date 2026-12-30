@@ -93,12 +93,13 @@ export function metricKey(metric) {
 }
 
 /**
- * The unit as shown after a value: none for "1", OpenTelemetry's unit for a plain count or ratio.
+ * The unit as shown after a value: none for "1", OpenTelemetry's unit for a plain count or ratio, nor for a note in
+ * braces such as "{request}", which means the same.
  * @param {string} unit
  * @param {boolean} [perSecond]
  */
 export function unitLabel(unit, perSecond = false) {
-  const shown = unit === "1" ? "" : unit;
+  const shown = /^(1|\{[^{}]*\})$/.test(unit) ? "" : unit;
   return perSecond ? (shown ? `${shown}/s` : "per second") : shown;
 }
 

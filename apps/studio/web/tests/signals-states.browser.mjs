@@ -603,7 +603,7 @@ async function errorMute(width, manager = true) {
 }
 
 async function longUnit(width) {
-  const units = { long: "{organization_member_notification_preference}", plain: "1", short: "ms" };
+  const units = { long: "organization_member_notification_preferences", plain: "1", noted: "{request}", short: "ms" };
   const page = await fixture(width, { list: (route, path, params) => path === "metrics/series"
     ? body(route, { step_seconds: 60, attributes: [], series: [{ label: "", points: [20, 35, 28].map((value, i) => ({ timestamp: new Date(now - (30 - i) * minute).toISOString(), value })) }] })
     : body(route, { items: Object.entries(units).map(([name, unit]) => ({ name, type: "gauge", unit })) }) });
@@ -621,7 +621,7 @@ async function longUnit(width) {
     }
     assert.ok(plot.long > 0.5, `A long unit leaves the chart most of its width, got ${plot.long}`);
     assert.ok(plot.short > plot.long, "A short unit takes no more room than it needs");
-    assert.deepEqual([scale.plain, scale.short], ["35 20", "35 ms 20 ms"], "The unit 1 is not printed");
+    assert.deepEqual([scale.plain, scale.noted, scale.short], ["35 20", "35 20", "35 ms 20 ms"], "Neither the unit 1 nor a note in braces is printed");
   } finally { await page.close(); }
 }
 
