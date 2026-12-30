@@ -135,7 +135,7 @@ mod tests {
         for group in ["product", "fleet"] {
             let mut incident = json!({"id":Uuid::new_v4(),"evidence":{}});
             incident["evidence"][group] = json!({"errors":[{"count":5}]});
-            let count = |incident| {
+            let count = |incident: &Value| {
                 summary("http://localhost", Uuid::new_v4(), incident).unwrap()["errors"].clone()
             };
             assert_eq!(count(&incident), 5);
