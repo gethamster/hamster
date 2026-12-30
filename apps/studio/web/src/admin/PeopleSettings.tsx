@@ -72,7 +72,7 @@ export function PeopleSettings({
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [editingInvitation, setEditingInvitation] = useState<string | null>(null);
   const [terms, setTerms] = useState<InviteTerms>({ projects: [], role: 'Contributor', note: '' });
-  const inviteProjects = organization.projects.map(project => ({ id: project.id, name: project.name }));
+  const inviteProjects = organization.projects.map(project => ({ id: project.id, name: project.name, archived: project.archived }));
   const [changingRole, setChangingRole] = useState<string | null>(null);
   const [confirmGit, setConfirmGit] = useState<string | null>(null);
   const tiers = organization.tiers ?? [];
