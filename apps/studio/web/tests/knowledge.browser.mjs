@@ -605,6 +605,16 @@ try{
   assert.deepEqual(await marked('textbox','Document title'),[null,null]);
   await renamed;
   assert.equal(edits.at(-1).title,'Renamed knowledge');
+  // Safari ends the composition before the key arrives, so only keyCode 229 says the Enter was the input method's.
+  const titleBox=page.getByRole('textbox',{name:'Document title',exact:true});
+  await titleBox.evaluate(box=>{
+    for(const type of ['compositionstart','compositionend'])box.dispatchEvent(new CompositionEvent(type,{bubbles:true}));
+    box.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:229,bubbles:true,cancelable:true}));
+  });
+  await painted();
+  assert.equal(await titleBox.count(),1,'an Enter that confirms an input method choice stays in the title');
+  await titleBox.press('Enter');
+  await titleBox.waitFor({state:'detached'});
   await field('Document content','');
   await page.getByRole('textbox',{name:'Document content',exact:true}).press('Tab');
   await documentAlert.filter({hasText:'Enter document content.'}).waitFor();
