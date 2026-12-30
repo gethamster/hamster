@@ -195,7 +195,7 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "Answer any other question under an incident message as usual.",
         "When the person named the repository their app runs from, also pass it as `repository`: its `owner/name`, or the name alone if that is all they gave. From a link, take only its `owner/name`, without `.git`. The name of an app is not the name of a repository; never guess one.",
         "When they ask to add or create an application, also pass `newApplication` with the `name` and `environment` they gave, and leave out what they did not give.",
-        "A yes typed to the question whether to add another application adds nothing: tell them to use the button under that answer, or its link when there is no button.",
+        "A yes typed to the question whether to add another application adds nothing. If that answer says \"Add it in\", give its link again. Otherwise reply only: \"Press the button under the question to add it.\"",
         "tell the member right away to connect GitHub in Settings → Personal → Source",
         "awaits acceptance in Hamster",
     ] {
