@@ -1441,7 +1441,11 @@ pub(crate) async fn events(
             .await?,
         None => false,
     };
-    let stored: Vec<Value> = rows.iter().rev().map(|r| r.get("event")).collect();
+    let mut stored: Vec<Value> = rows.iter().rev().map(|r| r.get("event")).collect();
+    // A failed model call is told in Hamster's own sentence, also for events stored earlier.
+    stored
+        .iter_mut()
+        .for_each(studio_core::failed_event::without_answer);
     Ok(Page {
         events: distinct(stored),
         before: oldest.filter(|_| more).map(|(g, i)| format!("{g}.{i}")),
@@ -1784,6 +1788,73 @@ mod tests {
         let events = complete_events(body);
         assert!(events[0]["data"].get("authorization").is_none());
         assert_eq!(events[0]["data"]["provider"], "github");
+    }
+
+    /// The three failure events of a turn whose key a model server refused, as an earlier agent
+    /// writes them: with the server's own text.
+    fn refused_with_answer() -> Vec<Value> {
+        let answer = "Forbidden: invalid api key made-up-key-0123456789";
+        ["step.failed", "turn.failed", "session.failed"]
+            .map(|kind| {
+                json!({"type":kind,"data":{"code":"MODEL_CALL_FAILED","message":answer,"turnId":"t1",
+                    "details":{"errorId":"e1","statusCode":403,"name":"AI_APICallError","message":answer,
+                        "detail":answer,"upstreamMessage":answer,"apiErrorMessage":answer,
+                        "responseBodySnippet":json!({"error":{"message":answer}}).to_string()},
+                    "failure":{"success":false,"code":"model_call_rejected","reason":"The model call was rejected.",
+                        "effect":"none","retryable":false,"next":"Send a message to continue."}},
+                    "meta":{"at":"2026-12-30T10:00:00Z"}})
+            })
+            .to_vec()
+    }
+
+    fn assert_no_answer(events: &[Value]) {
+        assert_eq!(events.len(), 3, "{events:?}");
+        for event in events {
+            let text = event.to_string();
+            assert!(
+                !text.contains("made-up-key") && !text.contains("Forbidden"),
+                "{text}"
+            );
+            let details = &event["data"]["details"];
+            assert_eq!(details["statusCode"], 403, "{text}");
+            assert_eq!(details["errorId"], "e1", "{text}");
+            assert_eq!(details["keyRefused"], true, "{text}");
+            assert_eq!(event["data"]["failure"]["code"], "model_call_rejected");
+        }
+    }
+
+    #[test]
+    fn a_model_servers_answer_is_not_stored() {
+        let body: String = refused_with_answer()
+            .iter()
+            .map(|event| format!("{event}\n"))
+            .collect();
+        assert_no_answer(&complete_events(body.as_bytes()));
+    }
+
+    /// A row an earlier Studio stored stays as it is, and its reader gets the kept fields.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_answer_stored_earlier_is_not_read_out() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("transcripts_old_answers", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let owner = crate::system_mcp::events::tests::member(&state, "Owner").await?;
+            let conversation = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                .bind(conversation).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'op-old','system-agent')")
+                .bind(conversation).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,'sess-old')")
+                .bind(conversation).execute(&pool).await?;
+            let old = refused_with_answer();
+            assert_eq!(store(&pool, "", conversation, None, 1, 0, &old, None).await?, 3);
+            let row: Value = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1 AND harness_index=1")
+                .bind(conversation).fetch_one(&pool).await?;
+            assert!(row.to_string().contains("made-up-key"), "the row is an earlier one");
+            assert_no_answer(&events(&pool, conversation, None).await?.events);
+            Ok(())
+        })
+        .await
     }
 
     #[test]

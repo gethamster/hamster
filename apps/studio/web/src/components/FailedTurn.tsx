@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { askAdministrator, failureParts, namedConnection, namedModel, offersSettings } from "../agent-delivery.mjs";
+import { askAdministrator, failureParts, namedConnection, namedModel, offersSettings, onFailedThread } from "../agent-delivery.mjs";
 import { request } from "../api";
 
 /** The key a model server refused: the provider it was for, and when the turn failed. */
@@ -12,10 +12,11 @@ type ModelHint = { name: string | null; settings: string; askAdministrator?: boo
  * reference) as Settings shows it, and its link opens the model choice the person can change:
  * the instance's for an administrator, their own for anyone else. Where their own choice does not
  * serve this conversation, a line that says a larger context helps asks an administrator instead.
+ * On a thread that failed (`threadFailed`) no message starts a turn, so the line names the retry.
  * A refused key (`refusedKey`) is named by its connection, with the page where it can be replaced.
  * Until Studio answers, or when it cannot, the line keeps the model's id and the person's own
  * choice. */
-export function FailedTurn({ message, model, refusedKey, conversationId }: { message: string; model?: string; refusedKey?: RefusedKey; conversationId?: string | null }) {
+export function FailedTurn({ message, model, refusedKey, conversationId, threadFailed }: { message: string; model?: string; refusedKey?: RefusedKey; conversationId?: string | null; threadFailed?: boolean }) {
   const params = new URLSearchParams();
   if (model) params.set("model", model);
   if (conversationId) params.set("conversation", conversationId);
@@ -32,7 +33,8 @@ export function FailedTurn({ message, model, refusedKey, conversationId }: { mes
   if (!message) return null;
   const named = model ? namedModel(message, model, hint.data?.name) : message;
   const reachable = hint.data?.askAdministrator ? askAdministrator(named) : named;
-  const sentence = refusedKey ? namedConnection(reachable, hint.data?.refusedKey) : reachable;
+  const said = refusedKey ? namedConnection(reachable, hint.data?.refusedKey) : reachable;
+  const sentence = threadFailed ? onFailedThread(said) : said;
   const settings = hint.data?.settings?.startsWith("#settings/") ? hint.data.settings : undefined;
   return (
     <p className="failed-turn mt-2 mb-3 text-xs text-muted-foreground" role="alert">

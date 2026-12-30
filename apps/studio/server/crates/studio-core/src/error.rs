@@ -371,6 +371,16 @@ impl ModelRefusal {
         if message == code {
             return Some(sentence);
         }
+        Self::own_sentence(message)
+    }
+
+    /// Whether a failed turn's `message` is one that Studio reads: its own sentence, exactly, or
+    /// [`Self::MODEL_ACCESS_UNAVAILABLE`]'s code. Any other text can be a model server's.
+    pub fn is_own_message(message: &str) -> bool {
+        message == Self::MODEL_ACCESS_UNAVAILABLE.0 || Self::own_sentence(message).is_some()
+    }
+
+    fn own_sentence(message: &str) -> Option<&'static str> {
         Self::ALL
             .iter()
             .map(|refusal| refusal.sentence())

@@ -55,6 +55,8 @@ struct ReaderSentences {
     failures: std::collections::HashMap<String, Sentences>,
     #[serde(rename = "refusedKey")]
     refused_key: RefusedKeySentences,
+    /// The words that fit a conversation with Chief, each with those for a failed thread.
+    thread: Vec<(String, String)>,
     unknown: Unknown,
 }
 
@@ -166,7 +168,7 @@ impl TurnFailure {
         if matches!(
             failure.code.as_str(),
             "model_configuration_invalid" | "model_call_rejected"
-        ) && key_refused(data)
+        ) && crate::failed_event::key_refused(data)
         {
             failure.refused_key = turn_model(&events[..at], &data["turnId"])
                 .as_deref()
@@ -216,12 +218,25 @@ impl TurnFailure {
         ) {
             return None;
         }
-        let data = &event["data"];
-        let mut failure = refusal(data)
-            .or_else(|| envelope(&data["failure"]))
-            .unwrap_or_else(|| uncoded(data));
+        let mut failure = Self::from_data(&event["data"]);
         failure.error_id = error_id(event);
         Some(failure)
+    }
+
+    /// The failure the `data` of a failed event records, without its error id.
+    pub(crate) fn from_data(data: &Value) -> Self {
+        refusal(data)
+            .or_else(|| envelope(&data["failure"]))
+            .unwrap_or_else(|| uncoded(data))
+    }
+
+    /// Names the step that works on a failed thread. Such a thread takes no message, so a next
+    /// step that sends one, or starts a conversation, becomes what a person asks Chief for.
+    pub fn on_thread(&mut self) {
+        for (conversation, thread) in &READER.thread {
+            self.reason = self.reason.replacen(conversation, thread, 1);
+            self.next = self.next.replacen(conversation, thread, 1);
+        }
     }
 
     /// What happened and what to do, as one or two short sentences.
@@ -292,31 +307,6 @@ fn shows_plainly(name: &str, longest: usize, markup: &str) -> bool {
         && name.chars().count() <= longest
         && !name.chars().any(|c| c.is_control() || markup.contains(c))
 }
-
-/// Whether the model server refused the key of the call that `data` records. A 401 is always
-/// about the key. A 403 can also be a permission, a region or a blocked request, so it counts
-/// only when the server's answer names the key. The answer is only read here, never shown.
-fn key_refused(data: &Value) -> bool {
-    let details = &data["details"];
-    let status = details["statusCode"]
-        .as_u64()
-        .or_else(|| data["failure"]["upstreamStatus"].as_u64());
-    match status {
-        Some(401) => true,
-        Some(403) => {
-            details["upstreamType"] == "authentication_error"
-                || ["upstreamMessage", "responseBodySnippet"]
-                    .iter()
-                    .filter_map(|field| details[*field].as_str())
-                    .map(str::to_lowercase)
-                    .any(|answer| KEY_REFUSALS.iter().any(|words| answer.contains(words)))
-        }
-        _ => false,
-    }
-}
-
-/// How a model server's answer says that it does not know the key.
-const KEY_REFUSALS: [&str; 3] = ["invalid_api_key", "invalid api key", "incorrect api key"];
 
 /// The model the failed turn last asked, as its `step.started` recorded it with its outer
 /// router (`openrouter/particle-ai/particle-1`). `None` when the turn recorded none or the
@@ -1010,6 +1000,63 @@ mod tests {
             let failure = refused_call(model, code, details.clone(), json!({}));
             assert_eq!(failure.refused_key, None, "{code} {details}");
         }
+    }
+
+    /// A failed thread takes no message, so no step on it sends one or starts a conversation, a
+    /// step the harness wrote for a code Studio does not know included.
+    #[test]
+    fn no_step_on_a_failed_thread_sends_a_message() {
+        let words = &READER.refused_key;
+        let own = READER.failures.values().map(|s| (&*s.reason, &*s.next));
+        let key = [&words.replace, &words.ask, &words.own, &words.member_next];
+        let harness = [
+            "The work done before the call stands. Send a message to continue.",
+            "Send a message to try again. If it fails again, ask an administrator.",
+            "Check the model access and its budget, then send a message to continue.",
+            "Change the request, then send it again.",
+            "Start a new conversation, or select another model.",
+            "Start a new conversation with a short message, or select a model with a larger context.",
+        ];
+        let step = |next: &str| {
+            let next = next.to_lowercase();
+            next.contains("send") || next.contains("new conversation")
+        };
+        for (reason, next) in own
+            .chain([(
+                &*READER.unknown.sentences.reason,
+                &*READER.unknown.sentences.next,
+            )])
+            .chain(key.map(|next| ("It failed.", next.as_str())))
+            .chain(harness.map(|next| ("It failed.", next)))
+        {
+            let mut failed = failure("any", reason, next, true);
+            failed.on_thread();
+            assert!(!step(&failed.next), "{next} -> {}", failed.next);
+            assert_eq!(step(next), failed.next != next, "{next}");
+            let asks = failed.next.to_lowercase().contains("ask chief to");
+            assert_eq!(step(next), asks, "{next} -> {}", failed.next);
+        }
+        let on_thread = |code: &str, reason: &str, next: &str| {
+            let mut failed = failure(code, reason, next, false);
+            failed.on_thread();
+            failed.sentence()
+        };
+        let known = |code: &str| {
+            let (reason, next) = TurnFailure::known(code).unwrap();
+            on_thread(code, reason, next)
+        };
+        assert_eq!(
+            on_thread("any", "It failed.", &words.ask),
+            "It failed. An admin can replace the key in Settings → Instance → Inference → Connections. Then ask Chief to retry this thread."
+        );
+        assert_eq!(
+            known("model_request_refused"),
+            "The model refused this request. Ask Chief to start a new thread with a changed request."
+        );
+        assert_eq!(
+            known("conversation_too_long"),
+            "This thread does not fit in the model's context. Ask Chief to start a new thread with a smaller request, or choose a model with a larger context in Settings."
+        );
     }
 
     #[test]
