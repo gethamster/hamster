@@ -334,10 +334,8 @@ pub struct IncidentsList {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IncidentGet {
-    /// The incident link or ID in the message the person typed, copied whole: always send it when
-    /// there is one. Or the incident they pick from a list you gave. Omit it only when they do
-    /// neither, as in "what happened here?": a link that the host context alone gives is just the
-    /// first incident of the message, and Studio answers for all of them.
+    /// The incident link or ID that the person gives, or the one they pick from a list. Omit for
+    /// the incident of the message that this conversation is under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incident: Option<String>,
 }
