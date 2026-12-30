@@ -168,9 +168,26 @@ thread.)`. Every push checks the current project grants. A branch named `main` i
 repository whose base branch differs is an ordinary branch. Studio refuses any push
 that deletes the base branch, whatever the pusher's grants; in a repository Studio
 never enrolled, it refuses deleting `main`. Coding sessions push only thread branches:
-a push with the delivery credential may create or update branches named exactly
+a push with the delivery credential (`STUDIO_OUR_GIT_DELIVERY_TOKEN` or
+`STUDIO_OUR_GIT_ENROLL_TOKEN`, under any name the Git service has for it) may create or
+update branches named exactly
 `threads/<thread id>`, and Hamster opens changes from them. Studio refuses any other ref,
-a branch below a thread's branch included, and any deletion, in Git's own report. Other installation services keep their host-level authority.
+a branch below a thread's branch included, and any deletion, in Git's own report.
+Other installation services keep their host-level authority.
+A thread's own sign-in (`hot_`) is for one repository. Studio checks it itself, as it checks
+a member's, and forwards the request with the delivery credential. It reads the repository,
+and while the thread's work goes on it creates or updates `threads/<thread id>` there and
+nothing else. Each authorized push keeps `git.push.authorized` with `threadId`. Studio
+stores its SHA-256 hash; the token itself is only at the sandbox gateway, under the
+repository's variable. It ends when the thread's sandbox is deleted. Like a member's token,
+it works only where `/git/` reaches Studio's own route.
+
+At its start Studio asks its Git service who the delivery credential is, and logs one
+warning when neither setting is there, when the Git service knows no name for a
+credential, when that name is not in `STUDIO_GIT_SERVICE_PRINCIPALS_JSON`, or when it is
+also in `STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON`. The warning names the setting, never
+its value. The start does not wait for the answer.
+
 On repositories Studio creates, the Git host also refuses deleting the base
 branch, force-pushing any branch, and any write to `threads/*` except by the
 delivery and Source principals (`system-source-no-delete`,

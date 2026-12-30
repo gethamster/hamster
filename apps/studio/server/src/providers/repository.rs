@@ -260,6 +260,9 @@ pub(crate) async fn can_detach(
             {
                 continue;
             }
+            if crate::source::is_thread_sign_in(pool, org, name).await? {
+                continue;
+            }
             if let Some(id) = name
                 .strip_prefix("openrouter-")
                 .or_else(|| name.strip_prefix("tuara-"))
