@@ -1149,17 +1149,12 @@ async fn postgres_typed_refusal_survives_live_lease_renewal_and_history() -> any
         );
 
         // The page asks what to do next as soon as it hears of a failure: before any copy.
-        harness.emit(
-            loaded.session.as_deref().expect("the conversation has a session"),
-            json!({
-                "type":"turn.failed",
-                "data":{
-                    "code":"MODEL_CALL_FAILED",
-                    "message":"The model did not answer.",
-                    "details":{"personFacingReason":"team_model_key_invalid","retryable":false}
-                },
-                "meta":{"id":"evt-dead-key"}
-            }),
+        harness.fail_turn(
+            loaded
+                .session
+                .as_deref()
+                .expect("the conversation has a session"),
+            "team_model_key_invalid",
         );
         let cookie = format!("studio-session-{:x}", Sha256::digest("http://localhost"));
         let response = app

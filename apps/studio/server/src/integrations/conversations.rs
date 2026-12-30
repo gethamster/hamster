@@ -978,27 +978,20 @@ fn member_origin(state: &AppState) -> MessageOrigin {
     })
 }
 
-/// [`send`] for a message that failed, with the `chat` facts its first send recorded.
+/// [`send`] for a message that failed, with the files and the `chat` facts of its first send.
 pub(crate) async fn resend(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
     operation: &str,
     text: &str,
+    files: &[Value],
+    file_ids: &[Uuid],
     chat: Option<&Value>,
 ) -> AppResult<Value> {
     let origin = member_origin(state);
     send_scoped(
-        state,
-        actor,
-        id,
-        operation,
-        text,
-        &[],
-        &[],
-        None,
-        origin,
-        chat,
+        state, actor, id, operation, text, files, file_ids, None, origin, chat,
     )
     .await
 }
