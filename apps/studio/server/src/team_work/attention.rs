@@ -688,9 +688,10 @@ fn waits_for_machine(s: &Signals, waits: Waits) -> String {
     }
 }
 
-/// The failure line, with who can retry the thread when the line does not name the retry itself.
+/// The failure line, with who can retry the thread when the line does not already say what to
+/// ask Chief for.
 fn retry_hint(line: &str) -> String {
-    if line.contains("retry this thread") {
+    if line.contains("sk Chief to ") {
         line.to_owned()
     } else {
         format!("{line} An authorized teammate can retry it.")

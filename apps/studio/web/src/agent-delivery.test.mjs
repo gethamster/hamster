@@ -336,12 +336,17 @@ test("a failed thread takes no message, so its line names the retry", () => {
   const steps = [...Object.values(turnFailures.failures), turnFailures.unknown].map(({ next }) => next);
   for (const next of [...steps, replace, ask, own, memberNext]) {
     const said = onFailedThread(`It failed. ${next} (Error e1)`);
-    assert.doesNotMatch(said, /\bsend\b/i, next);
-    assert.equal(/ask Chief to/i.test(said), /\bsend\b/i.test(next), next);
+    const step = /\bsend\b|new conversation/i;
+    assert.doesNotMatch(said, step, next);
+    assert.equal(/ask Chief to/i.test(said), step.test(next), next);
     assert.ok(said.startsWith("It failed. ") && said.endsWith(" (Error e1)"), said);
   }
   assert.equal(onFailedThread(`${MODEL_FAILED} (Error e1)`),
     "A model call failed. The work before it stands. Ask Chief to retry this thread. (Error e1)");
+  assert.equal(onFailedThread(line(turnFailures.failures.model_request_refused)),
+    "The model refused this request. Ask Chief to start a new thread with a changed request.");
+  assert.equal(onFailedThread(line(turnFailures.failures.conversation_too_long)),
+    "This thread does not fit in the model's context. Ask Chief to start a new thread with a smaller request, or choose a model with a larger context in Settings.");
   assert.equal(onFailedThread("The agent stopped before it finished. Send your message again."),
     "The agent stopped before it finished. Ask Chief to retry this thread.");
 });

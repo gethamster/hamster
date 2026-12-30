@@ -55,8 +55,7 @@ struct ReaderSentences {
     failures: std::collections::HashMap<String, Sentences>,
     #[serde(rename = "refusedKey")]
     refused_key: RefusedKeySentences,
-    /// The steps that send a message, each with what a person does on a failed thread in its
-    /// place. The first one a sentence holds is replaced.
+    /// The words that fit a conversation with Chief, each with those for a failed thread.
     thread: Vec<(String, String)>,
     unknown: Unknown,
 }
@@ -232,14 +231,11 @@ impl TurnFailure {
     }
 
     /// Names the step that works on a failed thread. Such a thread takes no message, so a next
-    /// step that sends one becomes the retry a person asks Chief for.
+    /// step that sends one, or starts a conversation, becomes what a person asks Chief for.
     pub fn on_thread(&mut self) {
-        if let Some((message, retry)) = READER
-            .thread
-            .iter()
-            .find(|(message, _)| self.next.contains(message))
-        {
-            self.next = self.next.replacen(message, retry, 1);
+        for (conversation, thread) in &READER.thread {
+            self.reason = self.reason.replacen(conversation, thread, 1);
+            self.next = self.next.replacen(conversation, thread, 1);
         }
     }
 
@@ -1006,37 +1002,60 @@ mod tests {
         }
     }
 
-    /// A failed thread takes no message, so no step on it sends one, a step the harness wrote for
-    /// a code Studio does not know included.
+    /// A failed thread takes no message, so no step on it sends one or starts a conversation, a
+    /// step the harness wrote for a code Studio does not know included.
     #[test]
     fn no_step_on_a_failed_thread_sends_a_message() {
         let words = &READER.refused_key;
-        let own = READER.failures.values().map(|s| s.next.as_str());
+        let own = READER.failures.values().map(|s| (&*s.reason, &*s.next));
         let key = [&words.replace, &words.ask, &words.own, &words.member_next];
         let harness = [
             "The work done before the call stands. Send a message to continue.",
             "Send a message to try again. If it fails again, ask an administrator.",
             "Check the model access and its budget, then send a message to continue.",
             "Change the request, then send it again.",
+            "Start a new conversation, or select another model.",
+            "Start a new conversation with a short message, or select a model with a larger context.",
         ];
-        for next in own
-            .chain([READER.unknown.sentences.next.as_str()])
-            .chain(key.map(String::as_str))
-            .chain(harness)
+        let step = |next: &str| {
+            let next = next.to_lowercase();
+            next.contains("send") || next.contains("new conversation")
+        };
+        for (reason, next) in own
+            .chain([(
+                &*READER.unknown.sentences.reason,
+                &*READER.unknown.sentences.next,
+            )])
+            .chain(key.map(|next| ("It failed.", next.as_str())))
+            .chain(harness.map(|next| ("It failed.", next)))
         {
-            let mut failed = failure("any", "It failed.", next, true);
+            let mut failed = failure("any", reason, next, true);
             failed.on_thread();
-            let said = failed.next.to_lowercase();
-            assert!(!said.contains("send"), "{next} -> {said}");
-            let sends = next.to_lowercase().contains("send");
-            assert_eq!(sends, failed.next != next, "{next} -> {said}");
-            assert_eq!(sends, said.contains("ask chief to"), "{next} -> {said}");
+            assert!(!step(&failed.next), "{next} -> {}", failed.next);
+            assert_eq!(step(next), failed.next != next, "{next}");
+            let asks = failed.next.to_lowercase().contains("ask chief to");
+            assert_eq!(step(next), asks, "{next} -> {}", failed.next);
         }
-        let mut refused = failure("any", "It failed.", &words.ask, false);
-        refused.on_thread();
+        let on_thread = |code: &str, reason: &str, next: &str| {
+            let mut failed = failure(code, reason, next, false);
+            failed.on_thread();
+            failed.sentence()
+        };
+        let known = |code: &str| {
+            let (reason, next) = TurnFailure::known(code).unwrap();
+            on_thread(code, reason, next)
+        };
         assert_eq!(
-            refused.next,
-            "An admin can replace the key in Settings → Instance → Inference → Connections. Then ask Chief to retry this thread."
+            on_thread("any", "It failed.", &words.ask),
+            "It failed. An admin can replace the key in Settings → Instance → Inference → Connections. Then ask Chief to retry this thread."
+        );
+        assert_eq!(
+            known("model_request_refused"),
+            "The model refused this request. Ask Chief to start a new thread with a changed request."
+        );
+        assert_eq!(
+            known("conversation_too_long"),
+            "This thread does not fit in the model's context. Ask Chief to start a new thread with a smaller request, or choose a model with a larger context in Settings."
         );
     }
 

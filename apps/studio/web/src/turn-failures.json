@@ -105,7 +105,10 @@
     ["Send a message to try again", "Ask Chief to retry this thread"],
     ["Send your message again", "Ask Chief to retry this thread"],
     ["send your message again", "ask Chief to retry this thread"],
-    ["Change the request, then send it again", "Ask Chief to start a new thread with a changed request"]
+    ["Change the request, then send it again", "Ask Chief to start a new thread with a changed request"],
+    ["Start a new conversation, or select another model", "Ask Chief to start a new thread with a changed request"],
+    ["This conversation does not fit", "This thread does not fit"],
+    ["Start a new conversation with a short message", "Ask Chief to start a new thread with a smaller request"]
   ],
   "unknown": {
     "code": "turn_failed",
