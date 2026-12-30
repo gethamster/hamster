@@ -282,7 +282,8 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
             .bind(chief).fetch_one(&pool).await?;
         assert_eq!(session, ("active".into(), Some("chief-session".into())),
             "reading the way forward must not end the workspace's session");
-        assert_eq!(offer["tryAgain"], "Try again", "{offer}");
+        assert!(offer["text"].is_string(), "{offer}");
+        assert!(offer["tryAgain"].is_null(), "no message of anyone failed: {offer}");
         workspace_server.abort();
         shared_server.abort();
         assert!(active_stream_route(&state, Some(binding)).await?);

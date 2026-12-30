@@ -424,6 +424,12 @@ fn secret_input(kind: &str, value: &Value, native: bool) -> AppResult<()> {
     }
     Ok(())
 }
+fn valid_name(name: &str) -> AppResult<()> {
+    if name.trim().is_empty() || name.chars().count() > 120 {
+        return Err(invalid("Enter a connection name."));
+    }
+    Ok(())
+}
 async fn save(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -438,9 +444,7 @@ async fn save(
         &input.secrets,
         input.configuration.get("nativePort").is_some(),
     )?;
-    if input.name.trim().is_empty() || input.name.len() > 120 {
-        return Err(invalid("Enter a connection name."));
-    }
+    valid_name(&input.name)?;
     if input.projects.len() > 1024
         || input
             .projects
@@ -864,6 +868,15 @@ mod tests {
         assert!(
             configuration("builds", &json!({"network":Uuid::nil(),"daggerPort":65536})).is_err()
         );
+    }
+    #[test]
+    fn an_infrastructure_name_is_measured_in_characters() {
+        assert!(valid_name(&"名".repeat(41)).is_ok());
+        assert!(valid_name(&"名".repeat(120)).is_ok());
+        let Err(AppError::Invalid(message)) = valid_name(&"名".repeat(121)) else {
+            panic!("a name of 121 characters is refused");
+        };
+        assert_eq!(message, "Enter a connection name.");
     }
     #[test]
     fn provider_pool_and_capacity_validation() {

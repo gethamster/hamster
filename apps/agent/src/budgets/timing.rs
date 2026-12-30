@@ -39,7 +39,12 @@ impl LanguageModel for TimingModel {
     ) -> adam::BoxFuture<'_, ModelResult<u64>> {
         super::earlier_files_as_names(&mut request);
         super::confine_model(&mut request, self.inner.provider());
-        self.inner.count_input_tokens(request)
+        Box::pin(async move {
+            self.inner
+                .count_input_tokens(request)
+                .await
+                .map_err(crate::model_answer::plain)
+        })
     }
     fn stream(&self, mut request: ModelRequest) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
         super::earlier_files_as_names(&mut request);
@@ -53,7 +58,8 @@ impl LanguageModel for TimingModel {
             call.dispatch("model_dispatch");
             let observation =
                 crate::telemetry::inference::Observation::current(self.provider(), self.model_id());
-            call.open(self.inner.stream(request).await)
+            let result = crate::model_answer::kept(self.inner.stream(request).await);
+            call.open(result)
                 .map(|stream| super::confined_stream(observation.stream(stream), confined))
         })
     }
@@ -73,12 +79,12 @@ impl LanguageModel for TimingModel {
             call.dispatch("model_dispatch");
             let observation =
                 crate::telemetry::inference::Observation::current(self.provider(), self.model_id());
-            call.open(
-                self.inner
-                    .stream_with_output_token_ceiling(request, ceiling)
-                    .await,
-            )
-            .map(|stream| super::confined_stream(observation.stream(stream), confined))
+            let result = self
+                .inner
+                .stream_with_output_token_ceiling(request, ceiling)
+                .await;
+            call.open(crate::model_answer::kept(result))
+                .map(|stream| super::confined_stream(observation.stream(stream), confined))
         })
     }
 }

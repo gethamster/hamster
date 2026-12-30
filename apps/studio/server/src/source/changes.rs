@@ -1587,7 +1587,8 @@ pub(super) async fn refresh_verdict(
         verdict_refresh::Queued::NoSandbox => {
             Err(AppError::Conflict(verdict_refresh::NO_SANDBOX.into()))
         }
-        verdict_refresh::Queued::Refused => Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into())),
+        // A person's own request never rests.
+        verdict_refresh::Queued::Refused | verdict_refresh::Queued::Rests => Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into())),
     }
 }
 

@@ -18,7 +18,7 @@ use super::{
     observe::{
         DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
         decision_change, decision_payload, describe, finish_summary, invocation_payload,
-        is_source_step, source_step_reaches, thread_payload, with_card,
+        is_source_step, show_sandbox_wait, source_step_reaches, thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -1214,12 +1214,10 @@ pub(super) async fn observe<K: Observed>(
             links::annotate(offer.operation, &mut status, &origin, grant.project_id);
             // Only chat mirrors turn the wait into a progress edit. Keep the
             // delivery agent's own progress and other subscribers unchanged.
-            if (subscription.origin == super::chat::ORIGIN
-                || subscription.origin == super::thread_list_feed::ORIGIN)
-                && status["attention"]["waitingFor"]["sandboxQueue"] == true
+            if subscription.origin == super::chat::ORIGIN
+                || subscription.origin == super::thread_list_feed::ORIGIN
             {
-                status["progress"] = status["attention"]["waitingFor"]["message"].clone();
-                status["sandboxQueue"] = json!(true);
+                show_sandbox_wait(&mut status);
             }
         }
         let mut observed = K::of(&status);

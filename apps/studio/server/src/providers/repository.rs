@@ -161,6 +161,37 @@ pub(crate) async fn selected_on(
     Ok(by_slot)
 }
 
+/// The connection whose key a sandbox holds in one slot.
+pub(crate) struct HeldKey {
+    /// Its name in Settings.
+    pub name: String,
+    /// The person it belongs to, for a personal connection.
+    pub owner: Option<Uuid>,
+    /// Whether it belongs to one organization and not to the instance.
+    pub organization: bool,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The connection that [`selected`] gives the sandbox of `org` and `actor` in `slot`.
+pub(crate) async fn held_in_slot(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    actor: Option<Uuid>,
+    slot: &str,
+) -> AppResult<Option<HeldKey>> {
+    let Ok(tenant) = tenant() else {
+        return Ok(None);
+    };
+    let row = sqlx::query(&format!("SELECT label,scope,owner_user_id,created_at FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} AND slot=$4 ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END DESC,id DESC LIMIT 1"))
+        .bind(tenant).bind(org).bind(actor).bind(slot).fetch_optional(conn).await?;
+    Ok(row.map(|row| HeldKey {
+        name: row.get("label"),
+        owner: row.get("owner_user_id"),
+        organization: row.get::<String, _>("scope") == "organization",
+        created_at: row.get("created_at"),
+    }))
+}
+
 /// The personal connections a thread sandbox of `org` and `actor` selects, as
 /// `(connection, library, method, public configuration)`. Uses the same rule as
 /// [`selected`]. Only the owner of a personal connection may act on its profile.

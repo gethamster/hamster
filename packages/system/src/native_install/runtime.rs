@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_profile::launch::Compared;
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
@@ -166,7 +167,10 @@ fn readiness_urls(url: &str) -> Vec<String> {
 }
 const LIVENESS_PATH: &str = "/minio/health/live";
 const CLUSTER_PATH: &str = "/minio/health/cluster";
-fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
+/// Runs the initializers of the service `name`. They can read its package: `system sandbox
+/// prepare` takes the image names from the OpenShell package. So the start compares that package
+/// first, and `compared` is the proof.
+fn initialize(catalog: &Catalog, state: &Path, name: &str, compared: &Compared) -> Result<()> {
     for init in catalog
         .initialise
         .iter()
@@ -192,7 +196,8 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
         let log_path = state.join(format!("{}-initialize.log", init.service));
         let deadline = Instant::now() + INITIALIZE_PATIENCE;
         loop {
-            let mut command = native_profile::launch::command(&profile, &init.service, state)?;
+            let mut command =
+                native_profile::launch::command_after(&profile, &init.service, state, compared)?;
             let log = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -336,9 +341,12 @@ fn launch_selected(
         .iter()
         .filter(|name| selected.contains(name) && !off.contains(name))
     {
-        initialize(catalog, state, name)?;
-        // Revalidate immutable bytes even when a service is already running.
-        let mut command = native_profile::launch::command(&catalog.profile, name, state)?;
+        // Revalidate immutable bytes even when a service is already running. This is the one
+        // comparison of the service's package in a start, before anything reads from it.
+        let compared = native_profile::launch::compare(&catalog.profile, name, state)?;
+        initialize(catalog, state, name, &compared)?;
+        let mut command =
+            native_profile::launch::command_after(&catalog.profile, name, state, &compared)?;
         if name == "studio" && !super::telemetry::on(state)? {
             command.env("STUDIO_SIGNALS_TELEMETRY", "off");
         }
@@ -1622,3 +1630,6 @@ mod identity_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod initializer_tests;

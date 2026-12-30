@@ -131,10 +131,25 @@ function turnModel(events, before, turnId) {
   return undefined;
 }
 
+/** The failures a refused key can have, by their code. */
+const KEY_FAILURES = ["model_configuration_invalid", "model_call_rejected"];
+
+/** Whether the model server refused the key of the failed call. Studio decides it from the
+ * server's answer (`failed_event::key_refused`) and sends the page only the decision. */
+const keyRefused = data => data?.details?.keyRefused === true;
+
 /** A turn's failure, its rate limit naming the model the turn asked by its id; `model` is that
- * model's reference, for a reader that looks up its display name (`namedModel`). */
+ * model's reference, for a reader that looks up its display name (`namedModel`). `refusedKey`
+ * says that the model server refused the key: the provider it was for, and when, for a reader
+ * that asks Studio for the connection (`namedConnection`). */
 function failureOfTurn(events, index) {
   const failure = turnFailure(events[index]);
+  if (KEY_FAILURES.includes(failure?.code) && keyRefused(events[index].data)) {
+    const reference = turnModel(events, index, events[index].data?.turnId);
+    if (!reference?.includes("/")) return failure;
+    const at = events[index].meta?.at;
+    return { ...failure, refusedKey: { provider: reference.slice(0, reference.indexOf("/")), ...(typeof at === "string" && { at }) } };
+  }
   if (failure?.code !== "model_provider_rate_limited") return failure;
   const model = turnModel(events, index, events[index].data?.turnId);
   return model ? { ...failure, reason: failure.reason.replace(SELECTED_MODEL, modelId(model)), model } : failure;
@@ -148,6 +163,22 @@ export function namedModel(sentence, reference, name) {
   const shown = (name.includes(": ") ? name.slice(name.indexOf(": ") + 2) : name).trim();
   if (!shown || [...shown].length > 80 || /[\u0000-\u001f\u007f<>`*_[\]]/.test(shown)) return sentence;
   return sentence.replace(modelId(reference), shown);
+}
+
+/** `sentence` with Studio's words for the refused key (`{ reason, next }`) in place of the
+ * failure's own. The error id stays. Without an answer from Studio the sentence stays. */
+export function namedConnection(sentence, answer) {
+  if (typeof answer?.reason !== "string" || typeof answer.next !== "string") return sentence;
+  const own = KEY_FAILURES.map(code => `${READER_SENTENCES[code].reason} ${READER_SENTENCES[code].next}`)
+    .find(text => sentence.startsWith(text));
+  return own ? `${answer.reason} ${answer.next}${sentence.slice(own.length)}` : sentence;
+}
+
+/** The sentence for a failed thread: such a thread takes no message, so a step that sends one, or
+ * starts a conversation, becomes what a person asks Chief for, as Studio's
+ * `TurnFailure::on_thread` says it. */
+export function onFailedThread(sentence) {
+  return turnFailures.thread.reduce((said, [conversation, thread]) => said.replace(conversation, thread), sentence);
 }
 
 /** The words of a rate limit's sentence that link to the model choice in Settings. */

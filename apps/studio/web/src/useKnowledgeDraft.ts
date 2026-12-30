@@ -7,6 +7,12 @@ import { toast } from "./components/ui/sonner";
 import type { DocumentView } from "./knowledge-types";
 import { userMessage } from "./api-errors.mjs";
 
+/** What a changed document still needs before it can be saved. An unchanged one needs nothing, even with no title. */
+function missingPart(values: { title: string; content: string }, saved: { title: string; content: string }) {
+  if (values.title === saved.title && values.content === saved.content) return "";
+  return !values.title.trim() ? "Enter a title." : !values.content.trim() ? "Enter document content." : "";
+}
+
 type Edit = { expectedRevision: string; title: string; content: string };
 export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved: (view: DocumentView) => void) {
   const identity = `knowledge-edit:${projectId}:${view.document.id}`;
@@ -19,6 +25,10 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
   const alive = useRef(true);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
+  // What the last save stopped for. An edit that changes the answer clears it until the next save looks again.
+  const [stoppedFor, setStoppedFor] = useState("");
+  const missing = missingPart({ title, content }, baseline.current);
+  if (stoppedFor && stoppedFor !== missing) setStoppedFor("");
   const editable = view.canEdit === true;
   const locked = !editable || !!error && !!pendingOperation(identity);
   const url = `/api/v1/projects/${projectId}/knowledge/documents/${view.document.id}`;
@@ -27,8 +37,9 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
     if (saving.current || !editable) return;
     const values = latest.current;
     const operation = pendingOperation<Edit>(identity);
-    if (!operation && values.title === baseline.current.title && values.content === baseline.current.content) return;
-    if (!values.title.trim() || !values.content.trim()) return;
+    if (!operation && values.title === baseline.current.title && values.content === baseline.current.content) { setStoppedFor(""); return; }
+    if (!values.title.trim() || !values.content.trim()) { setStoppedFor(missingPart(values, baseline.current)); return; }
+    setStoppedFor("");
     if (values.title.trim().length > 200 || new TextEncoder().encode(values.content).length > 256 * 1024) {
       if (alive.current) setError("Keep the title under 200 characters and the document under 256 KB.");
       return;
@@ -79,5 +90,5 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
     } catch (failure) { if (alive.current) setError(userMessage(failure)); }
   }
   return { title: editable ? title : view.document.title || "", content: editable ? content : body,
-    setTitle, setContent, save, error, locked, discard };
+    setTitle, setContent, save, error, missing: editable && !error && stoppedFor === missing ? missing : "", locked, discard };
 }

@@ -19,7 +19,7 @@ import { AboutPill } from "./MessageAbout";
 import { milestoneDotClass } from "./MilestoneBadge";
 import { MarkdownView } from "../MarkdownView";
 import type { MediaTileImage } from "../media-card.mjs";
-import { type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
+import { milestoneActionLabel, type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
 import { shortDate } from "../reader-dates.mjs";
 import { eventTime } from "../thread-timeline.mjs";
 import {
@@ -49,12 +49,6 @@ function statusToneDotClass(tone: WhereWereAtTone): string {
   if (tone === "ended") return "bg-muted-foreground/60";
   if (tone === "wait") return "bg-warning";
   return "bg-info";
-}
-
-function milestoneActionLabel(item: ThreadMilestone): string {
-  if (item.kind === "change") return item.status === "done" || item.waitsForChecks ? "Open" : "Review";
-  if (item.status !== "done" && item.kind === "question" && !item.isHold) return "Answer";
-  return "View";
 }
 
 function SingleAidCard({

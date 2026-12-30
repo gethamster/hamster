@@ -11,10 +11,13 @@
 //! ([`super::selection::selected`]), so the personal link always reaches the model in use. A
 //! conversation that does not fit can come from any connection: where a member's own choice
 //! does not serve it, the sentence asks an administrator and has no link.
+//!
+//! The same request tells the web app which connection's key a model server refused
+//! ([`super::refused_key`]).
 use super::*;
 use axum::extract::{Query, State};
 use serde::Deserialize;
-use studio_core::turn_failure::TurnFailure;
+use studio_core::turn_failure::{RefusedKey, TurnFailure};
 
 /// The words of the sentence that link to the model choice.
 pub(crate) const LINK_TEXT: &str = "choose another model in Settings";
@@ -106,11 +109,17 @@ pub(crate) fn link_on(origin: &str, admin: bool, label: &str) -> Value {
 pub(super) struct Hint {
     model: Option<String>,
     conversation: Option<Uuid>,
+    /// The provider of the model whose key was refused.
+    refused: Option<String>,
+    /// When that turn failed.
+    at: Option<String>,
 }
 
 /// `GET /api/v1/models/rate-limit-hint?model=<reference>&conversation=<id>`: the display name of
 /// the model a rate-limited turn named (`null` when no catalog names it), the Settings page the
 /// person's link opens, and whether only an administrator can change the conversation's model.
+/// With `&refused=<provider>&at=<time>`, `refusedKey` has the sentences that name the connection
+/// whose key the model server refused in that turn; `null` keeps the failure's own sentence.
 pub(super) async fn hint(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -131,10 +140,28 @@ pub(super) async fn hint(
         Some(conversation) => asks_administrator(&state, user.user_id, admin, conversation).await,
         None => false,
     };
+    let refused_key = match (input.conversation, input.refused) {
+        (Some(conversation), Some(provider)) => {
+            let reader = refused_key::Reader {
+                id: user.user_id,
+                admin,
+            };
+            let refused = RefusedKey {
+                provider,
+                at: input.at,
+            };
+            refused_key::connection(&state, Some(reader), conversation, &refused).await
+        }
+        _ => None,
+    };
     Ok(settings::response(json!({
         "name": name,
         "settings": settings_path(admin),
         "askAdministrator": ask,
+        "refusedKey": refused_key.map(|connection| {
+            let (reason, next) = connection.sentences();
+            json!({"reason": reason, "next": next})
+        }),
     })))
 }
 

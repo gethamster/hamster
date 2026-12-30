@@ -98,6 +98,32 @@ pub(super) async fn settle(pool: &sqlx::PgPool) -> AppResult<Vec<Uuid>> {
     Ok(threads)
 }
 
+/// Why the sandbox could not get the commit to check ready, as people read it on the change.
+/// The sandbox names only the `cause`, never Git's own words, which can hold an address. An
+/// agent from before causes names none.
+fn checkout_failure(cause: Option<&str>) -> &'static str {
+    match cause {
+        Some("changed_files") => {
+            "The delivery sandbox holds files that were never committed, so the check did not run. Hamster left them as they are. Someone must look at those files before the check can run."
+        }
+        Some("access") => {
+            "The delivery sandbox was refused access to the repository, so it could not fetch the latest commit. Check that the person who started this work can read the repository. Then try again."
+        }
+        Some("credential") => {
+            "The delivery sandbox had no sign-in for the repository, so it could not fetch the latest commit. Try again in a few minutes."
+        }
+        Some("fetch") => {
+            "The delivery sandbox could not fetch the latest commit from the repository. Try again in a few minutes."
+        }
+        Some("git") => {
+            "Git could not open the latest commit in the delivery sandbox, so the check did not run. Someone must look at the sandbox before the check can run."
+        }
+        _ => {
+            "The review checkout could not be verified. Try again after checking repository access."
+        }
+    }
+}
+
 pub(super) async fn complete(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     binding: &minion::Binding,
@@ -123,10 +149,8 @@ pub(super) async fn complete(
     let record = &args["record"];
     if record.is_null() {
         let reason = match args["failure"].as_str() {
-            Some("checkout") => {
-                "The review checkout could not be verified. Try again after checking repository access."
-            }
-            Some("interrupted") => "The Verdict check was interrupted. Try again.",
+            Some("checkout") => checkout_failure(args["cause"].as_str()),
+            Some("interrupted") => verdict_refresh::INTERRUPTED,
             Some("freeze") => {
                 "The original frozen contract is unavailable in the delivery sandbox."
             }
@@ -166,4 +190,25 @@ pub(super) async fn complete(
         verdict_refresh::finish_claim(tx, submission, &target, attempt).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checkout_failure;
+
+    /// Each cause the sandbox names reads differently, and an agent that names none, or one
+    /// this Studio does not know, keeps the general words.
+    #[test]
+    fn a_checkout_failure_names_its_cause() {
+        let general = checkout_failure(None);
+        assert_eq!(checkout_failure(Some("later-cause")), general);
+        let named: std::collections::BTreeSet<_> =
+            ["changed_files", "access", "credential", "fetch", "git"]
+                .into_iter()
+                .map(|cause| checkout_failure(Some(cause)))
+                .collect();
+        assert_eq!(named.len(), 5);
+        assert!(!named.contains(general));
+        assert!(named.iter().all(|words| words.chars().count() <= 500));
+    }
 }

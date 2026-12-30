@@ -320,15 +320,15 @@ fn title_of(body: &str) -> String {
 /// restate the person's words rather than copy them exactly. Quoted or fenced text in the
 /// message is pasted material and supports nothing. Returns the message's operation ID.
 /// The person's newest message in this conversation that they typed themselves (human
-/// source, no forwarded provenance): its operation ID and text. Other turns stand behind
-/// nothing a person is said to have stated.
+/// source, no forwarded provenance, not a message from Slack that Try again sent once more): its
+/// operation ID and text. Other turns stand behind nothing a person is said to have stated.
 pub(crate) async fn newest_human_message(
     tx: &mut Transaction<'_, Postgres>,
     org: Uuid,
     actor: Uuid,
     conversation: Uuid,
 ) -> AppResult<Option<(String, String)>> {
-    Ok(sqlx::query_as("SELECT b.operation_id,b.request->>'text' FROM backend_operations b WHERE b.org_id=$1 AND b.resource_id=$2 AND b.actor_id=$3 AND b.action='agent_message' AND b.request->>'sourceKind'='human' AND b.state IN ('pending','dispatching','complete') AND COALESCE(b.request->'provenance','null'::jsonb)='null'::jsonb AND NOT EXISTS(SELECT 1 FROM backend_operations newer WHERE newer.org_id=b.org_id AND newer.resource_id=b.resource_id AND newer.actor_id=b.actor_id AND newer.action='agent_message' AND newer.updated_at>b.updated_at)")
+    Ok(sqlx::query_as("SELECT b.operation_id,b.request->>'text' FROM backend_operations b WHERE b.org_id=$1 AND b.resource_id=$2 AND b.actor_id=$3 AND b.action='agent_message' AND b.request->>'sourceKind'='human' AND b.state IN ('pending','dispatching','complete') AND COALESCE(b.request->'provenance','null'::jsonb)='null'::jsonb AND (jsonb_typeof(b.request->'chat') IS DISTINCT FROM 'object' OR b.request->'chat'->>'place'='hamster') AND NOT EXISTS(SELECT 1 FROM backend_operations newer WHERE newer.org_id=b.org_id AND newer.resource_id=b.resource_id AND newer.actor_id=b.actor_id AND newer.action='agent_message' AND newer.updated_at>b.updated_at)")
         .bind(org).bind(conversation).bind(actor).fetch_optional(&mut **tx).await?)
 }
 

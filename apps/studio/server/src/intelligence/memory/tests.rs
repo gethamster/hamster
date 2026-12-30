@@ -181,17 +181,20 @@ impl World {
             .await?)
     }
     async fn conversation(&self, user: Uuid) -> anyhow::Result<Uuid> {
+        self.conversation_in(user, self.project).await
+    }
+    async fn conversation_in(&self, user: Uuid, project: Uuid) -> anyhow::Result<Uuid> {
         let id = Uuid::new_v4();
         let mut tx = self.state.pool.begin().await?;
         // A Chief session the person started in the project, as the Chief panel creates it.
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$4,$2,'conversation',true,$3)")
-            .bind(id).bind(self.org).bind(user).bind(self.project).execute(&mut *tx).await?;
+            .bind(id).bind(self.org).bind(user).bind(project).execute(&mut *tx).await?;
         self.state
             .authz
             .grant_owner_in_tx(&mut tx, self.org, id, user)
             .await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$5,$3,$4,'system-agent')")
-            .bind(id).bind(self.org).bind(user).bind(format!("test-{id}")).bind(self.project).execute(&mut *tx).await?;
+            .bind(id).bind(self.org).bind(user).bind(format!("test-{id}")).bind(project).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -322,6 +325,131 @@ async fn postgres_s3_dreaming_retries_starting_workspace_in_same_run() -> anyhow
         server.abort();
         Ok(())
     }).await
+}
+
+/// Nobody can work in an archived project, so no run is sent to one. While all text waits in
+/// archived projects, or in ones the owner can no longer read, there is no run and no try is used
+/// up; with text in a live project the run goes there, also for text that earlier runs set aside.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; no agent is reached"]
+async fn postgres_s3_memory_run_is_never_sent_to_an_archived_project() -> anyhow::Result<()> {
+    isolated("memory_archived_project", |w| async move {
+        use crate::integrations::conversations::fake_harness::Environment;
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let runtime = "http://127.0.0.1:1";
+        // SAFETY: isolated database smokes run serially; Environment restores these.
+        unsafe {
+            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({w.org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+            std::env::set_var("STUDIO_HARNESS_URL", runtime);
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+        }
+        let pool = w.state.pool.clone();
+        let old = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Old','old')")
+            .bind(old).bind(w.org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(old).bind(w.org).bind(w.alice).execute(&pool).await?;
+        // The live project's workspace is starting, so a run sent there waits to be delivered.
+        sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase) VALUES($1,$2,'starting')")
+            .bind(w.project).bind(w.org).execute(&pool).await?;
+        let in_old = w.conversation_in(w.alice, old).await?;
+        w.say(w.alice, in_old, "I prefer tabs").await?;
+        // The owner's run conversation in that project, as earlier runs left it.
+        let operation = format!("memory-dream:{old}");
+        let earlier = || crate::integrations::conversations::ensure_isolated(&w.state, w.alice, w.org, None, Some(old), &operation);
+        let conversation = earlier().await?;
+        sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1").bind(old).execute(&pool).await?;
+        // What refuses a run there: the owner may still read the project and the conversation,
+        // and may no longer comment.
+        for resource in [old, conversation] {
+            w.state.authz.check(w.alice, w.org, resource, "read").await?;
+        }
+        let comment = w.state.authz.check(w.alice, w.org, conversation, "comment").await;
+        assert!(matches!(comment, Err(AppError::Forbidden)), "{comment:?}");
+        let reused = earlier().await;
+        assert!(matches!(reused, Err(AppError::Forbidden)), "{reused:?}");
+
+        // One background step with the owner due.
+        let step = || async {
+            sqlx::query("UPDATE memory_dream_owners SET next_due_at=now()-interval '1 minute'").execute(&pool).await?;
+            dreaming::tick(&w.state, &w.state).await
+        };
+        // Every run: its state, error, number of texts and the project it was sent to.
+        type Sent = (String, Option<String>, i64, Option<Uuid>);
+        let runs = || async {
+            sqlx::query_as::<_, Sent>("SELECT d.state,d.error,cardinality(d.evidence_ids)::bigint,c.project_id FROM memory_dream_runs d LEFT JOIN agent_conversations c ON c.id=d.conversation_id ORDER BY d.created_at DESC")
+                .fetch_all(&pool).await
+        };
+        let tries = |conversation: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, i64)>("SELECT state,attempts+unanswered FROM memory_evidence WHERE conversation_id=$1 AND excerpt IS NOT NULL")
+                    .bind(conversation).fetch_one(&pool).await
+            }
+        };
+        step().await?;
+        assert_eq!(runs().await?, Vec::<Sent>::new(), "text only in an archived project starts no run");
+        assert_eq!(tries(in_old).await?, ("pending".into(), 0), "and uses up no try");
+
+        // The newest text is in the archived project, an older one in a live project.
+        let in_live = w.conversation(w.alice).await?;
+        w.say(w.alice, in_live, "I prefer concise project updates").await?;
+        sqlx::query("UPDATE memory_evidence SET captured_at=captured_at-interval '1 hour' WHERE conversation_id=$1")
+            .bind(in_live).execute(&pool).await?;
+        step().await?;
+        let sent = runs().await?;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (state, error, texts, project) = &sent[0];
+        assert_eq!((state.as_str(), *texts, *project), ("proposing", 2, Some(w.project)), "{error:?}");
+
+        // Runs that were refused before set both texts aside. A day later the oldest, now the one
+        // in the archived project, is tried again by itself, and the answer brings back the other.
+        sqlx::query("UPDATE memory_dream_runs SET state='failed',created_at=now()-interval '2 days'").execute(&pool).await?;
+        sqlx::query("UPDATE memory_evidence SET state='pending',run_id=NULL,unanswered=3,captured_at=CASE WHEN conversation_id=$1 THEN now() ELSE now()-interval '1 hour' END")
+            .bind(in_live).execute(&pool).await?;
+        step().await?;
+        let sent = runs().await?;
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        let (state, error, texts, project) = &sent[0];
+        assert_eq!((state.as_str(), *texts, *project), ("proposing", 1, Some(w.project)), "{error:?}");
+        let run: Uuid = sqlx::query_scalar("SELECT id FROM memory_dream_runs WHERE state='proposing'").fetch_one(&pool).await?;
+        w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run})).await?;
+        let answered = w.direct(w.alice, "memory.dream_propose", json!({"runId":run,"noChange":{"reason":"Nothing durable."}})).await?;
+        assert_eq!(answered["outcome"], "no_change", "{answered}");
+        assert_eq!(tries(in_live).await?, ("pending".into(), 0), "the text set aside waits for a run again");
+
+        // Bob was removed from the live project, and the other text is in the archived one.
+        sqlx::query("UPDATE memory_evidence SET state='settled',excerpt=NULL WHERE owner_id=$1")
+            .bind(w.alice).execute(&pool).await?;
+        let removed_from = w.conversation(w.bob).await?;
+        w.say(w.bob, removed_from, "I prefer short answers").await?;
+        let archived = w.conversation_in(w.bob, old).await?;
+        w.say(w.bob, archived, "I prefer spaces").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(w.org).bind(w.bob).execute(&pool).await?;
+        let read = w.state.authz.check(w.bob, w.org, w.project, "read").await;
+        assert!(matches!(read, Err(AppError::Forbidden)), "{read:?}");
+        step().await?;
+        let sent = runs().await?;
+        assert_eq!(sent.len(), 2, "no open project the owner can read starts no run: {sent:?}");
+        for conversation in [removed_from, archived] {
+            assert_eq!(tries(conversation).await?, ("pending".into(), 0), "and uses up no try");
+        }
+
+        // Back in the live project, the run goes there with both texts.
+        let mut tx = pool.begin().await?;
+        w.state.authz.grant_owner_in_tx(&mut tx, w.org, w.project, w.bob).await?;
+        tx.commit().await?;
+        step().await?;
+        let sent = runs().await?;
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        let (state, error, texts, project) = &sent[0];
+        assert_eq!((state.as_str(), *texts, *project), ("proposing", 2, Some(w.project)), "{error:?}");
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

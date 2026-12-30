@@ -112,6 +112,24 @@ impl Harness {
         }
     }
 
+    /// The turn of the session's latest message fails, for `reason`.
+    pub(crate) fn fail_turn(&self, session: &str, reason: &str) {
+        let events = self.events(session);
+        let taken_in = |event: &&Value| event["type"] == "message.received";
+        let turn = events
+            .iter()
+            .rfind(taken_in)
+            .expect("a message was taken in")["data"]["turnId"]
+            .clone();
+        self.fail(session, &turn, reason);
+    }
+
+    /// `turn` of the session fails, for `reason`.
+    pub(crate) fn fail(&self, session: &str, turn: &Value, reason: &str) {
+        self.emit(session, json!({"type":"turn.failed","data":{"turnId":turn,"code":"MODEL_CALL_FAILED",
+            "message":"The model did not answer.","details":{"personFacingReason":reason,"retryable":false}}}));
+    }
+
     /// The agent emits events that reach a live read in one piece.
     pub(crate) fn emit_together(&self, session: &str, together: impl IntoIterator<Item = Value>) {
         if let Some(events) = self.sessions.lock().unwrap().get_mut(session) {

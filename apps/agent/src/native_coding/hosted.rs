@@ -148,7 +148,7 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         } if over_context(&message) => Failure::TooLarge,
         ModelError::Aborted => Failure::Stopped,
         // Throttles, overloads and transport failures (408, 429, 5xx, network).
-        // The provider's own words stay in the log; Hamster's own sentence is kept.
+        // The provider's own words ended in `model_answer`; Hamster's own sentence is kept.
         other if other.is_retryable() => {
             tracing::warn!(error = %other, "a coding model call failed");
             Failure::Transient(match (other.status_code(), other) {
@@ -198,7 +198,7 @@ fn lasting(reason: &str) -> Option<&'static str> {
 }
 
 /// Whether a provider says that the request is longer than the model reads.
-fn over_context(message: &str) -> bool {
+pub(crate) fn over_context(message: &str) -> bool {
     let message = message.to_lowercase();
     [
         "context length",
@@ -459,7 +459,7 @@ impl Hosted for Gateway {
             return Err(Failure::TooLarge);
         }
         let call = async {
-            let stream = self.model.stream(request).await?;
+            let stream = crate::model_answer::kept(self.model.stream(request).await)?;
             adam::model::collect_stream(stream).await
         };
         match tokio::time::timeout(GATEWAY_CALL, call).await {
