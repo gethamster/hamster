@@ -12516,7 +12516,8 @@ pub(in crate::chat) mod tests {
     }
 
     /// A question under an incident message is about that incident's project, and the agent gets
-    /// the incident's link. Naming another project still moves the question there.
+    /// the link to that project's incidents. It gets no single incident: Studio reads which one
+    /// "here" means. Naming another project still moves the question there.
     #[test]
     #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
     fn postgres_a_reply_under_an_incident_message_is_about_its_project() -> anyhow::Result<()> {
@@ -12547,7 +12548,8 @@ pub(in crate::chat) mod tests {
                         .bind(&id).fetch_one(&pool).await?;
                     assert_eq!(home, project, "{text}");
                     let sent = harness.messages.lock().unwrap().last().unwrap().to_string();
-                    assert!(sent.contains(&format!("/projects/{zephyr}/incidents/{incident}")), "{sent}");
+                    assert!(sent.contains(&crate::system_mcp::links::signals_incidents(state.config.origin(), zephyr)), "{sent}");
+                    assert!(!sent.contains(&incident.to_string()), "{sent}");
                 }
                 Ok(())
             }).await
