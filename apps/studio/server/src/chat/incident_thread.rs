@@ -193,8 +193,10 @@ pub(crate) async fn readers(pool: &PgPool, context: &ExecutionContext) -> AppRes
     })
 }
 
-/// What the agent is told about a message in a thread under an incident message. The same words
-/// however many incidents join the message, so a retried delivery sends the same input.
+/// What the agent is told about a message in a thread under an incident message. It names no
+/// single incident: the agent would ask about that one, not about "here" or the link the person
+/// typed. Studio reads which incidents "here" means itself ([`here`]). The same words however
+/// many incidents join the message, so a retried delivery sends the same input.
 pub(crate) async fn host_entry(
     state: &AppState,
     conn: &mut sqlx::PgConnection,
@@ -206,14 +208,10 @@ pub(crate) async fn host_entry(
     let Some(told) = told(conn, &place).await? else {
         return Ok(None);
     };
-    Ok(told.incidents.first().map(|first| {
-        let origin = state.config.origin();
-        format!(
-            "{} This Slack thread is under {}'s own message about production incidents. \"This\" and \"here\" mean them. The first one is {}. If the message is about more than one, all are at {}. Give the person the matching link with your answer.",
-            crate::integrations::conversations::host_context::PREFIX,
-            studio_core::product_name!(),
-            links::incident(origin, told.project, &first.to_string()),
-            links::signals_incidents(origin, told.project),
-        )
-    }))
+    Ok(Some(format!(
+        "{} This Slack thread is under {}'s own message about production incidents. \"This\" and \"here\" mean them. They are all at {}. When you answer in your own words, give the person that link.",
+        crate::integrations::conversations::host_context::PREFIX,
+        studio_core::product_name!(),
+        links::signals_incidents(state.config.origin(), told.project),
+    )))
 }
