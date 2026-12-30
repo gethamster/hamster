@@ -12,7 +12,9 @@ use crate::chat::card_render::SLACK_SELECT_MAX_OPTIONS;
 use crate::chat::project_routing::{WRONG_PROJECT, readable_rows};
 use crate::system_mcp::links::{self, ProjectSettingsPage};
 use crate::telemetry::{
-    self, RepositoryChoice, exporter,
+    self, RepositoryChoice,
+    application::{NAME_MAX, NewApplication},
+    exporter,
     host::{self, Host},
     setups::{self, NewSetup, Reading, Setup},
 };
@@ -32,7 +34,6 @@ pub(crate) const REVOKE: &str = "hamster_telemetry_revoke";
 /// The dialog's Environment field, which redraws its incident choices ([`environment_changed`]).
 pub(super) const ENVIRONMENT: &str = "environment";
 pub(crate) const OPEN_THREAD: &str = "hamster_telemetry_open_thread";
-const NAME_MAX: usize = 128;
 /// The card's buttons. After a space comes the repository the person named ([`option_value`]),
 /// or [`UNMATCHED`], so the dialog opens on it or on none.
 const CARD_BLOCK: &str = "telemetry_setup";
@@ -60,6 +61,30 @@ fn names(admins: &[String]) -> String {
     }
 }
 
+/// What the setup button carries. Without an application it is the project's ID alone, as on
+/// cards from before.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Pressed {
+    project: Uuid,
+    #[serde(default)]
+    application: NewApplication,
+    /// The project has an application already, so the card offers another.
+    #[serde(default)]
+    another: bool,
+}
+
+impl Pressed {
+    fn read(value: &Value) -> Option<Self> {
+        match id(value) {
+            Some(project) => Some(Self {
+                project,
+                ..Self::default()
+            }),
+            None => serde_json::from_str(word(value)?).ok(),
+        }
+    }
+}
+
 /// What the card under a telemetry answer needs.
 pub(crate) struct CardFacts {
     pub project: Uuid,
@@ -69,7 +94,12 @@ pub(crate) struct CardFacts {
     pub named: bool,
     pub admins: Vec<String>,
     pub asker: Asker,
-    /// The asker can use another project, so the card says how to correct this one.
+    /// The application the person asked to add, which the dialog opens with.
+    pub application: Option<NewApplication>,
+    /// The project has an application already, so the card offers another.
+    pub another: bool,
+    /// The asker can use another project, so the card says how to correct this one. The question
+    /// about another application says it itself, when the project is a guess.
     pub other_projects: bool,
 }
 
@@ -140,19 +170,31 @@ pub(crate) async fn asker(
 /// a direct message to a member who is not an admin gets the admins' names only.
 pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
     let project_name = crate::chat::slack::escaped(&facts.project_name);
+    // The answer above asked about this application, so the card and its button name it.
+    let add = match &facts.application {
+        Some(new) if facts.another => {
+            // The card's form cannot add an environment it does not have.
+            let mut new = new.clone();
+            if new.settings_environment().is_some() {
+                new.environment = None;
+            }
+            format!("add {}", crate::chat::slack::escaped(&new.as_another()))
+        }
+        _ => "add an application".into(),
+    };
     let offer = match &facts.repository {
         RepositoryChoice::One(repo) => format!(
-            "Signals is on for {project_name}. I can add an application, open a thread that adds OpenTelemetry to `{}`, and tell you here when the first errors arrive.",
+            "Signals is on for {project_name}. I can {add}, open a thread that adds OpenTelemetry to `{}`, and tell you here when the first errors arrive.",
             repo.label
         ),
         RepositoryChoice::Several => format!(
-            "Signals is on for {project_name}. You choose the repository your app runs from. I can add an application, open a thread that adds OpenTelemetry to that repository, and tell you here when the first errors arrive.",
+            "Signals is on for {project_name}. You choose the repository your app runs from. I can {add}, open a thread that adds OpenTelemetry to that repository, and tell you here when the first errors arrive.",
         ),
         RepositoryChoice::Unmatched => format!(
-            "Signals is on for {project_name}. The repository you named is not connected to this project, so you choose another. I can add an application, open a thread that adds OpenTelemetry to that repository, and tell you here when the first errors arrive.",
+            "Signals is on for {project_name}. The repository you named is not connected to this project, so you choose another. I can {add}, open a thread that adds OpenTelemetry to that repository, and tell you here when the first errors arrive.",
         ),
         RepositoryChoice::None => format!(
-            "Signals is on for {project_name}. I can add an application and tell you here when its first telemetry arrives.",
+            "Signals is on for {project_name}. I can {add} and tell you here when its first telemetry arrives.",
         ),
     };
     let only_admins = format!(
@@ -168,6 +210,15 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         return (format!("{offer} {only_admins}"), blocks);
     }
     let project = facts.project.to_string();
+    let pressed = match &facts.application {
+        Some(application) => json!(Pressed {
+            project: facts.project,
+            application: application.clone(),
+            another: facts.another,
+        })
+        .to_string(),
+        None => project.clone(),
+    };
     let block = match &facts.repository {
         RepositoryChoice::One(repo) if facts.named => {
             format!("{CARD_BLOCK} {}", option_value(&repo.full_name))
@@ -176,15 +227,23 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         _ => CARD_BLOCK.into(),
     };
     // Plain text, which Slack never reads as a mention or link. A button takes 75 characters.
-    let label = cut(&format!("Set up in {}", facts.project_name), 75);
-    let mut set_up = button(&label, SET_UP, &project);
+    let another = |what: &str| format!("Add {what} to {}", facts.project_name);
+    let label = match &facts.application {
+        // Too long a name would cut the project off, which the press confirms.
+        Some(NewApplication {
+            name: Some(name), ..
+        }) if facts.another && another(name).chars().count() <= 75 => another(name),
+        _ if facts.another => another("another application"),
+        _ => format!("Set up in {}", facts.project_name),
+    };
+    let mut set_up = button(&cut(&label, 75), SET_UP, &pressed);
     set_up["style"] = json!("primary");
     blocks.push(json!({"type":"actions","block_id":block,"elements":[
         set_up, button("Not now", NOT_NOW, &project)]}));
     if !(facts.asker.direct && facts.asker.is_admin) {
         blocks.push(context(&only_admins));
     }
-    if facts.other_projects {
+    if facts.other_projects && !facts.another {
         blocks.push(context(WRONG_PROJECT));
     }
     (offer, blocks)
@@ -227,6 +286,8 @@ async fn reply_card(
         named: named.is_some(),
         admins: telemetry::admin_names(&state.pool, org, project).await,
         asker,
+        application: serde_json::from_value(setup["newApplication"].clone()).unwrap_or(None),
+        another: setup["another"] == telemetry::ANOTHER,
         other_projects: readable_rows(state, grant.actor_id, org, None).await?.len() > 1,
     });
     Ok((text, blocks, asker.sees_set_up()))
@@ -304,7 +365,11 @@ pub(super) async fn form(
     person: &Member,
     raw: &Value,
 ) -> AppResult<Value> {
-    let project = id(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
+    let Pressed {
+        project,
+        application,
+        another,
+    } = Pressed::read(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
     let named = word(&raw["actions"][0]["block_id"])
         .and_then(|block| block.split_once(' '))
         .map(|(_, named)| named);
@@ -324,15 +389,24 @@ pub(super) async fn form(
         .ok_or(AppError::NotFound)?;
     let mut repositories = telemetry::connected_repositories(&state.pool, org, project).await?;
     // The person names the application: a repository's name is often not the app's.
-    let name = json!({"type":"plain_text_input","action_id":"name","max_length":NAME_MAX,
+    let mut name = json!({"type":"plain_text_input","action_id":"name","max_length":NAME_MAX,
         "placeholder":plain("card-check")});
+    if let Some(given) = &application.name {
+        name["initial_value"] = json!(given);
+    }
+    // Nothing is chosen for an environment this dialog does not have: production would be wrong.
+    let elsewhere = application.settings_environment();
+    let chosen = match (elsewhere, application.environment.as_deref()) {
+        (Some(_), _) => "",
+        (None, given) => given.unwrap_or("production"),
+    };
     let environments = telemetry::application::ENVIRONMENTS
         .iter()
         .map(|env| option(env, env))
         .collect();
     let mut environment = input(
         "Environment",
-        select(ENVIRONMENT, environments, Some("production")),
+        select(ENVIRONMENT, environments, Some(chosen)),
         false,
     );
     environment["dispatch_action"] = json!(true);
@@ -341,6 +415,12 @@ pub(super) async fn form(
         input("Application", name, false),
         environment,
     ];
+    if let Some(environment) = elsewhere {
+        blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":format!(
+            "This form does not have the `{environment}` environment. To use it, add the application in <{}|Settings → Telemetry>, where the form is filled in.",
+            application.form_link(&telemetry::telemetry_link(state, project))
+        )}]}));
+    }
     if !repositories.is_empty() {
         let selected = match named {
             Some(named) => repositories
@@ -376,7 +456,7 @@ pub(super) async fn form(
             )}]}));
         }
     }
-    blocks.extend(incidents::blocks(state, &grant, &project_name, "production").await);
+    blocks.extend(incidents::blocks(state, &grant, &project_name, chosen).await);
     blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":format!(
         "{PRODUCT_NAME} creates a token for this application. You see it in {PRODUCT_NAME}, never in Slack.")}]}));
     dialog(
@@ -387,6 +467,7 @@ pub(super) async fn form(
                 project,
                 source: clicked_thread(raw),
                 card: word(&raw["message"]["ts"]).map(str::to_owned),
+                another,
             },
         },
         blocks,
@@ -728,6 +809,7 @@ fn disconnected(state: &AppState, project: Uuid) -> String {
 
 /// Adds the application as the linked member, after proving their Slack membership and their
 /// `manage_access` again. Replies in the Slack thread the card was in.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn submit(
     state: &AppState,
     install: &Install,
@@ -735,6 +817,7 @@ pub(super) async fn submit(
     grant: &Grant,
     source: Option<(String, String)>,
     card: Option<&str>,
+    another: bool,
     fields: &Value,
 ) -> AppResult<bool> {
     let (org, project, actor) = (grant.org_id, grant.project_id, grant.actor_id);
@@ -800,7 +883,11 @@ pub(super) async fn submit(
             "Setting up {} ({environment})...",
             crate::chat::slack::escaped(&name)
         );
-        let offered = json!({"projectId": project, "repository": repository});
+        let mut offered = json!({"projectId": project, "repository": repository});
+        if another {
+            offered["another"] = json!(telemetry::ANOTHER);
+            offered["newApplication"] = json!({"name": name, "environment": environment});
+        }
         if !take_card(
             state,
             install,

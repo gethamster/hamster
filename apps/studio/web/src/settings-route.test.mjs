@@ -35,3 +35,13 @@ test("settingsMemberFromHash reads the person an Access link names", async () =>
   assert.equal(settingsMemberFromHash(`#settings/projects/p1/source?member=${id}`), null);
   assert.equal(settingsMemberFromHash("#settings/projects/p1/access?member=nobody"), null);
 });
+
+test("settingsApplicationFromHash reads the application a Telemetry link asks to add", async () => {
+  const { settingsApplicationFromHash } = await loadSettingsRoute();
+
+  assert.deepEqual(settingsApplicationFromHash("#settings/projects/p1/telemetry?add=shop-worker&environment=production"), { name: "shop-worker", environment: "production" });
+  assert.deepEqual(settingsApplicationFromHash("#settings/projects/p1/telemetry?add=shop+worker"), { name: "shop worker", environment: "" });
+  assert.deepEqual(settingsApplicationFromHash("#settings/projects/p1/telemetry?add="), { name: "", environment: "" });
+  assert.equal(settingsApplicationFromHash("#settings/projects/p1/telemetry"), null);
+  assert.equal(settingsApplicationFromHash("#settings/projects/p1/access?add=shop-worker"), null);
+});
