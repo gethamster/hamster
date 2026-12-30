@@ -232,8 +232,8 @@ pub struct NewApplication {
     /// name. Omit when they gave none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The environment they gave: `production`, `staging`, `preview` or `development`. Omit when
-    /// they gave none.
+    /// The environment they gave, as they wrote it, such as `production` or `qa`. Omit when they
+    /// gave none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
 }
