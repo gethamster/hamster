@@ -272,14 +272,14 @@ const GUESSED_PROJECT_NOTE: &str = "The project was guessed. This guide and ever
 /// decides who may press it when it posts; this only names the project. A guessed project gets
 /// no offer, so a reply with a name is never a yes to one. The one exception is the question
 /// whether to add another application: only its button, which names the project, is a yes. The
-/// answer says how to correct a guess ([`telemetry_help`]), and `note` stops the model from putting another project's name over this
-/// project's links.
+/// answer says how to correct a guess ([`telemetry_help`]), and `note` stops the model from putting
+/// another project's name over this project's links.
 fn offer_set_up(guide: &mut Value, project: Uuid, guess: bool) {
     if guess {
         crate::telemetry::drop_thread_offer(guide);
         guide["note"] = json!(GUESSED_PROJECT_NOTE);
     }
-    if guide["another"].is_string() || (!guess && guide["envLines"].is_array()) {
+    if guide["another"] == ANOTHER || (!guess && guide["envLines"].is_array()) {
         guide["setUp"] = json!({ "projectId": project });
     }
 }
@@ -810,6 +810,10 @@ mod tests {
         offer_set_up(&mut another, project, true);
         assert_eq!(another["setUp"]["projectId"], json!(project));
         assert!(another["note"].is_string());
+        // One that is there already is not offered.
+        let mut exists = json!({"answer": "Atlas already has it.", "another": "exists"});
+        offer_set_up(&mut exists, project, false);
+        assert!(exists["setUp"].is_null());
     }
 
     #[test]

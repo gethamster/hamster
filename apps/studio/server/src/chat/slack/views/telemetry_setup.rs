@@ -98,7 +98,8 @@ pub(crate) struct CardFacts {
     pub application: Option<NewApplication>,
     /// The project has an application already, so the card offers another.
     pub another: bool,
-    /// The asker can use another project, so the card says how to correct this one.
+    /// The asker can use another project, so the card says how to correct this one. The question
+    /// about another application says it itself, when the project is a guess.
     pub other_projects: bool,
 }
 
@@ -172,6 +173,11 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
     // The answer above asked about this application, so the card and its button name it.
     let add = match &facts.application {
         Some(new) if facts.another => {
+            // The card's form cannot add an environment it does not have.
+            let mut new = new.clone();
+            if new.settings_environment().is_some() {
+                new.environment = None;
+            }
             format!("add {}", crate::chat::slack::escaped(&new.as_another()))
         }
         _ => "add an application".into(),
@@ -237,7 +243,7 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
     if !(facts.asker.direct && facts.asker.is_admin) {
         blocks.push(context(&only_admins));
     }
-    if facts.other_projects {
+    if facts.other_projects && !facts.another {
         blocks.push(context(WRONG_PROJECT));
     }
     (offer, blocks)
@@ -297,8 +303,7 @@ pub(crate) async fn post_card(
     result: &Value,
 ) {
     let setup = &result["telemetrySetup"];
-    // An application that is there already is not offered again.
-    if setup.is_null() || setup["another"] == telemetry::ANOTHER_EXISTS {
+    if setup.is_null() {
         return;
     }
     let card = reply_card(state, install, grant, conversation, setup).await;
@@ -389,7 +394,12 @@ pub(super) async fn form(
     if let Some(given) = &application.name {
         name["initial_value"] = json!(given);
     }
-    let chosen = application.environment.as_deref().unwrap_or("production");
+    // Nothing is chosen for an environment this dialog does not have: production would be wrong.
+    let elsewhere = application.settings_environment();
+    let chosen = match (elsewhere, application.environment.as_deref()) {
+        (Some(_), _) => "",
+        (None, given) => given.unwrap_or("production"),
+    };
     let environments = telemetry::application::ENVIRONMENTS
         .iter()
         .map(|env| option(env, env))
@@ -405,6 +415,12 @@ pub(super) async fn form(
         input("Application", name, false),
         environment,
     ];
+    if let Some(environment) = elsewhere {
+        blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":format!(
+            "This form does not have the `{environment}` environment. To use it, add the application in <{}|Settings → Telemetry>, where the form is filled in.",
+            application.form_link(&telemetry::telemetry_link(state, project))
+        )}]}));
+    }
     if !repositories.is_empty() {
         let selected = match named {
             Some(named) => repositories

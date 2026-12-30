@@ -169,6 +169,12 @@ fn the_card_says_how_to_correct_the_project_only_when_there_is_another() {
     };
     assert!(line(true));
     assert!(!line(false));
+    // The question about another application says it above the card, for a guessed project.
+    let (_, blocks) = card(&CardFacts {
+        another: true,
+        ..facts(true, true)
+    });
+    assert!(!Value::Array(blocks).to_string().contains("Wrong project?"));
 }
 
 #[test]
@@ -235,6 +241,15 @@ fn the_card_for_another_application_names_it_and_its_button_carries_it() {
     let (_, label, pressed) = shown(new(&"é".repeat(NAME_MAX), None), true);
     assert_eq!(label, "Add another application to Payments");
     assert_eq!(pressed.application.name.unwrap().chars().count(), NAME_MAX);
+
+    // The dialog has no qa, so the card does not offer it, but the button still carries it.
+    let (offer, label, pressed) = shown(new("jobs", Some("qa")), true);
+    assert!(
+        offer.contains("add `jobs` as another application"),
+        "{offer}"
+    );
+    assert_eq!(label, "Add jobs to Payments");
+    assert_eq!(pressed.application.environment.as_deref(), Some("qa"));
 
     // The first application's card reads as it does without a name; only its dialog knows it.
     let (offer, label, pressed) = shown(cloudflare.clone(), false);
@@ -1224,6 +1239,16 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         let metadata: Value =
             serde_json::from_str(filled["private_metadata"].as_str().expect("metadata"))?;
         assert_eq!(metadata["request"]["TelemetrySetUp"]["another"], true);
+        // An environment the dialog does not have: none is chosen, and the link has it.
+        named["actions"][0]["value"] = json!(json!({"project":project,"another":true,
+            "application":{"name":"noodler","environment":"qa"}}).to_string());
+        let qa = form(&state, &loaded, "U1", &person, &named).await?;
+        assert_eq!(qa["blocks"][1]["element"]["initial_value"], "noodler");
+        assert!(qa["blocks"][2]["element"]["initial_option"].is_null(), "{qa}");
+        let line = qa["blocks"][3]["elements"][0]["text"].as_str().expect("a line");
+        assert!(line.starts_with("This form does not have the `qa` environment."), "{line}");
+        assert!(line.contains("/telemetry?add=noodler&environment=qa|Settings → Telemetry>"), "{line}");
+        assert!(!qa.to_string().contains("Analyze new incidents"), "{qa}");
 
         // Another environment replaces the incident choices with one line, and production
         // brings them back. The rest of the dialog stays.

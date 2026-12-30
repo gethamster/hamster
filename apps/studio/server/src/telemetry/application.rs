@@ -1,7 +1,7 @@
 //! Adds an application (a Signals telemetry credential) to a project. Settings → Telemetry and
 //! the Slack Set it up dialog both come here, so both check `manage_access`, open the same
 //! diagnostics thread and record who created the key.
-use super::{Clients, add_refusal, scope};
+use super::{Clients, add_refusal, scope, sending::plain_environment};
 use crate::chat::incident_notice::code;
 use crate::{
     AppState,
@@ -18,7 +18,7 @@ pub(crate) const ENVIRONMENTS: [&str; 4] = ["production", "staging", "preview", 
 pub(crate) const NAME_MAX: usize = 128;
 
 /// An environment as the dialog names it, from the short form people type.
-pub(super) fn environment(typed: &str) -> String {
+pub(crate) fn environment(typed: &str) -> String {
     match typed.trim().to_ascii_lowercase().as_str() {
         "prod" => "production".into(),
         "stage" => "staging".into(),
@@ -39,10 +39,12 @@ pub(crate) struct NewApplication {
 }
 
 impl NewApplication {
-    /// Only what the form can open with. A name Signals would refuse stays: the form says why.
+    /// Without what a chat reads as formatting, a link or a mention. A name Signals would refuse
+    /// stays: the form says why. So does an environment the Slack dialog does not have
+    /// ([`Self::settings_environment`]).
     pub(crate) fn cleaned(self) -> Self {
         let name = self.name.map(|name| {
-            let name = name.replace('`', "");
+            let name = name.replace(['`', '<', '>', '&'], "");
             name.split_whitespace().collect::<Vec<_>>().join(" ")
         });
         Self {
@@ -53,9 +55,16 @@ impl NewApplication {
             }),
             environment: self
                 .environment
-                .map(|typed| environment(&typed))
-                .filter(|name| ENVIRONMENTS.contains(&name.as_str())),
+                .map(|typed| plain_environment(&environment(&typed)))
+                .filter(|name| !name.is_empty()),
         }
+    }
+
+    /// The environment, when only Settings can add it: the Slack dialog does not have it.
+    pub(crate) fn settings_environment(&self) -> Option<&str> {
+        self.environment
+            .as_deref()
+            .filter(|name| !ENVIRONMENTS.contains(name))
     }
 
     /// "`shop` (staging) as another application", or what is known of it.
@@ -71,7 +80,7 @@ impl NewApplication {
     }
 
     /// The Telemetry page's link with its form open and filled in.
-    pub(super) fn form_link(&self, page: &str) -> String {
+    pub(crate) fn form_link(&self, page: &str) -> String {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("add", self.name.as_deref().unwrap_or_default())
             .extend_pairs(self.environment.iter().map(|value| ("environment", value)))

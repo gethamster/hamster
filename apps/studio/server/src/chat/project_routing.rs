@@ -462,6 +462,9 @@ const DOUBT: [&str; 12] = [
     "compared", "copy",
 ];
 
+/// Words that refuse or complain, so the project a message names is not certain.
+const REFUSAL: [&str; 6] = ["no", "never", "cannot", "stop", "wrong", "remove"];
+
 /// Whether `chosen` is the only project the text names, with no word that negates or compares.
 /// Narrow on purpose: a missed name costs one reply, a wrong one sets up the wrong project.
 fn names_only(text: &str, chosen: &ProjectCandidate, candidates: &[ProjectCandidate]) -> bool {
@@ -507,34 +510,82 @@ const THIS_IS: [&str; 10] = [
 ];
 
 /// Words that go on after a project's name, so "control flow" or "control's" is not that name.
-const AFTER_NAME: [&str; 7] = ["called", "named", "so", "for", "in", "using", "please"];
+const AFTER_NAME: [&str; 6] = ["called", "named", "so", "for", "in", "please"];
 
-/// Whether a message about telemetry names the project without the word "project": "create a
-/// telemetry application for noodler called noodler-cloudflare". `normal` is [`normalized`].
-fn telemetry_for(normal: &str, name: &str) -> bool {
-    super::telemetry_guess::mentions_telemetry(normal)
+/// Words that ask for something, before the project's name in the same clause.
+const REQUEST: [&str; 7] = [
+    "setup", "create", "add", "connect", "enable", "want", "need",
+];
+
+/// Whether the clause up to a project's name asks for something. "We set up telemetry for
+/// control" says what they have.
+fn requests(clause: &str) -> bool {
+    let clause = clause.trim_start();
+    let told = clause.starts_with("we set up")
+        || clause.starts_with("i set up")
+        || clause.contains("ve set up");
+    !told
+        && (["set up", "would like", "'d like"]
+            .iter()
+            .any(|phrase| clause.contains(phrase))
+            || clause
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| REQUEST.contains(&word)))
+}
+
+/// Whether a message about telemetry asks for it in the project without the word "project":
+/// "create a telemetry application for noodler called noodler-cloudflare". A statement about
+/// the project, or a line the person quoted, asks for nothing.
+fn telemetry_for(text: &str, name: &str) -> bool {
+    let own: Vec<_> = text
+        .lines()
+        .filter(|line| {
+            !line.trim_start().starts_with(['>']) && !line.trim_start().starts_with("&gt;")
+        })
+        .map(normalized)
+        .collect();
+    let all = own.join(" ");
+    super::telemetry_guess::mentions_telemetry(&all)
         // "We already have telemetry for control" says where it is, not where to add it.
-        && !normal.split(' ').any(|word| word == "already")
-        && whole_word_spans(normal, name).iter().any(|at| {
-            let after = &normal[at.end..];
-            let ends = after.is_empty() || after.starts_with(['.', ',', '!', '?', ';', ':']);
-            matches!(
-                normal[..at.start].trim_end().rsplit(' ').next(),
-                Some("for" | "in" | "under")
-            ) && (ends
-                || after
-                    .split_whitespace()
-                    .next()
-                    .is_some_and(|word| AFTER_NAME.contains(&word)))
+        && !all.split(' ').any(|word| word == "already")
+        && !is_environment(name)
+        && own.iter().any(|line| {
+            whole_word_spans(line, name).iter().any(|at| {
+                let (before, after) = (line[..at.start].trim_end(), &line[at.end..]);
+                // "node.js" and "control.example.com" go on after the dot.
+                let ends = after.is_empty()
+                    || after.starts_with([',', '!', '?', ';'])
+                    || (after.starts_with(['.', ':'])
+                        && after[1..].chars().next().is_none_or(|c| c == ' '));
+                let clause = [". ", "! ", "? ", ", ", "; ", ": "]
+                    .iter()
+                    .filter_map(|mark| before.rfind(mark))
+                    .max()
+                    .map_or(before, |start| &before[start + 1..]);
+                matches!(
+                    before.rsplit(' ').next(),
+                    Some("for" | "in" | "under")
+                ) && requests(clause)
+                    && (ends
+                        || after
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|word| AFTER_NAME.contains(&word)))
+            })
         })
 }
 
-/// Whether a reply in a thread that is on `project` names that project itself, so it is no
-/// longer a guess.
+/// Whether a project's name is also an environment's: "in production" then names no project.
+fn is_environment(name: &str) -> bool {
+    use crate::telemetry::application::{ENVIRONMENTS, environment};
+    ENVIRONMENTS.contains(&environment(name).as_str())
+}
+
+/// Whether a reply in a thread that is on `project` asks for something in that project by name,
+/// so it is no longer a guess. A name that only ends the reply can be a complaint: "why would
+/// you look in control?".
 pub(crate) fn names_home(text: &str, project: Uuid, readable: &[ProjectCandidate]) -> bool {
-    explicit_project_override(text, readable)
-        .or_else(|| project_in_sentence(text, readable))
-        .is_some_and(|idx| readable[idx].id == project)
+    project_in_sentence(text, readable).is_some_and(|idx| readable[idx].id == project)
         && names_clearly(text, project, readable)
 }
 
@@ -574,7 +625,7 @@ fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<us
     };
     let mut named = candidates.iter().enumerate().filter(|(_, candidate)| {
         project_names(candidate).any(|name| {
-            telemetry_for(&normal, &name)
+            telemetry_for(text, &name)
                 || ["the ", "our ", "my "]
                     .iter()
                     .flat_map(|lead| {
@@ -597,13 +648,27 @@ fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<us
 }
 
 /// Whether the text makes `project` certain: the whole message is its name, or it is the only
-/// project the message names. A name can route a message without making the project certain.
+/// project the message names, with no [`REFUSAL`], and not only as an environment. A name can
+/// route a message without making the project certain.
 pub(crate) fn names_clearly(text: &str, project: Uuid, readable: &[ProjectCandidate]) -> bool {
     bare_project_reply(text, readable).is_some_and(|idx| readable[idx].id == project)
         || readable
             .iter()
             .find(|c| c.id == project)
-            .is_some_and(|chosen| names_only(text, chosen, readable))
+            .is_some_and(|chosen| {
+                let normal = normalized(text);
+                let refuses = normal
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| REFUSAL.contains(&word));
+                let environment = super::telemetry_guess::mentions_telemetry(&normal)
+                    && project_names(chosen).any(|name| is_environment(&name))
+                    && !project_names(chosen).any(|name| {
+                        [format!("{name} project"), format!("project {name}")]
+                            .iter()
+                            .any(|phrase| !whole_word_spans(&normal, phrase).is_empty())
+                    });
+                !refuses && !environment && names_only(text, chosen, readable)
+            })
 }
 
 fn strip_optional_project_qualifiers(rest: &str) -> Vec<&str> {
@@ -1797,6 +1862,93 @@ mod tests {
             "Is Atlas connected? Set up telemetry for the control project",
         ] {
             assert!(is_guess(text, &home(text), &[], &all), "{text}");
+        }
+        // A name that is a common word, a domain or an environment, a statement about the
+        // project, or a line someone else wrote does not ask for telemetry there.
+        for (name, text) in [
+            ("Node", "Set up telemetry in node.js for my app"),
+            ("Go", "add telemetry in go using the otel sdk"),
+            (
+                "Production",
+                "Create a telemetry application in production called jobs",
+            ),
+            (
+                "Production",
+                "Create a telemetry application called jobs in production",
+            ),
+            (
+                "control",
+                "send telemetry for control.example.com to Hamster",
+            ),
+            (
+                "control",
+                "There is no telemetry for control, only for my app. Fix my app",
+            ),
+            (
+                "control",
+                "I never asked for telemetry in control. Set it up in my app",
+            ),
+            (
+                "control",
+                "I cannot use the telemetry for control, set up another one",
+            ),
+            (
+                "control",
+                "We have telemetry for control, how do I set it up here?",
+            ),
+            (
+                "control",
+                "We have telemetry for control. Open a thread that adds it to my app",
+            ),
+            (
+                "control",
+                "Set it up in my app, we have telemetry for control",
+            ),
+            (
+                "control",
+                "We set up telemetry for control. How do I get it in my app?",
+            ),
+            (
+                "control",
+                "&gt; Set up telemetry for control so we see errors\nWhat did Max mean by this?",
+            ),
+            (
+                "control",
+                "> Set up telemetry for control so we see errors\nWhat did Max mean by this?",
+            ),
+        ] {
+            let all = [
+                atlas.clone(),
+                candidate(name, &name.to_lowercase(), None, &[]),
+            ];
+            let route = resolve_home_project(text, true, false, &[], None, None, &all);
+            assert!(is_guess(text, &route, &[], &all), "{text}: {route:?}");
+        }
+        // The environment's name with the word "project" is still the project.
+        let staging = [atlas.clone(), candidate("Staging", "staging", None, &[])];
+        let text = "Set up telemetry for the staging project";
+        let route = resolve_home_project(text, true, false, &[], None, None, &staging);
+        assert_eq!(route, routed(staging[1].id, RouteReason::ExplicitOverride));
+        assert!(!is_guess(text, &route, &[], &staging));
+        // The request this rule is for, next to a project of its own.
+        let noodler = [atlas.clone(), candidate("Noodler", "noodler", None, &[])];
+        let text = "i want to create a telemetry application for noodler called noodler-cloudflare for the env production";
+        let route = resolve_home_project(text, true, false, &[], None, None, &noodler);
+        assert_eq!(route, routed(noodler[1].id, RouteReason::ExplicitOverride));
+        assert!(!is_guess(text, &route, &[], &noodler));
+        // In a thread guessed on control, a complaint confirms nothing; a request does.
+        for (reply, named) in [
+            ("Wrong, I never asked for control", false),
+            ("No, why would you look in control?", false),
+            ("stop looking in control", false),
+            ("why are you answering for control?", false),
+            (
+                "create a telemetry application for control called jobs",
+                true,
+            ),
+            ("add a telemetry application called jobs for control", true),
+        ] {
+            assert_eq!(names_home(reply, control.id, &all), named, "{reply}");
         }
         // A longer name beats a shorter one inside it.
         let nested = [

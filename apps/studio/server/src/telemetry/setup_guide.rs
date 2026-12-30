@@ -25,7 +25,7 @@ const NAMED_ADMINS: i64 = 3;
 /// The guide's `another`: a new application was asked for in a project that has one already.
 pub(crate) const ANOTHER: &str = "offer";
 /// The guide's `another`: the application asked for is there already.
-pub(crate) const ANOTHER_EXISTS: &str = "exists";
+const ANOTHER_EXISTS: &str = "exists";
 
 /// The six states that drive setup copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -500,6 +500,19 @@ pub(crate) fn answer_above_card(guide: &Value, direct: bool) -> String {
     );
     // It asks the question, and the button under it is the yes.
     if guide["another"] == ANOTHER {
+        let new: NewApplication =
+            serde_json::from_value(guide["setUp"]["newApplication"].clone()).unwrap_or_default();
+        if let Some(environment) = new.settings_environment() {
+            return format!(
+                "{}\n\nThe form in Slack does not have the {} environment. To use it, open {}, where the form is filled in.",
+                guide["summary"].as_str().unwrap_or_default(),
+                incident_notice::code(environment),
+                md_link(
+                    "Settings → Telemetry",
+                    guide["form"].as_str().unwrap_or_default()
+                ),
+            );
+        }
         return format!(
             "{}\n\n{by_hand}",
             guide["summary"].as_str().unwrap_or_default()
@@ -954,8 +967,8 @@ mod tests {
                 "add `jobs` as another application?",
             ),
             (
-                asked(Some("jobs"), Some("eu-1")),
-                "add `jobs` as another application?",
+                asked(Some("jobs"), Some("QA")),
+                "add `jobs` (qa) as another application?",
             ),
             (
                 asked(None, Some("staging")),
@@ -989,6 +1002,45 @@ mod tests {
         }
         let staging = receipt(&noodler(asked(Some("noodler"), Some("staging")), true));
         assert_eq!(staging["another"], ANOTHER);
+        // The same name in an environment only Settings has is a new application too.
+        let mut qa = receipt(&noodler(asked(Some("noodler"), Some("qa")), true));
+        assert_eq!(qa["another"], ANOTHER);
+        let form = format!("{LINK}?add=noodler&environment=qa");
+        assert_eq!(qa["form"], form);
+        assert_eq!(
+            qa["answer"],
+            format!(
+                "In Noodler, {NOODLER}\n\nDo you want to add `noodler` (qa) as another application? Add it in [Settings → Telemetry]({form})."
+            )
+        );
+        qa["setUp"] = json!({"newApplication": asked(Some("noodler"), Some("qa"))});
+        assert_eq!(
+            answer_above_card(&qa, true),
+            format!(
+                "In Noodler, {NOODLER}\n\nDo you want to add `noodler` (qa) as another application?\n\nThe form in Slack does not have the `qa` environment. To use it, open [Settings → Telemetry]({form}), where the form is filled in."
+            )
+        );
+        // Once it is there, qa is a duplicate like any other.
+        let mut both = noodler(asked(Some("noodler"), Some("qa")), true);
+        both.applications = sending::applications(
+            &[json!({"name":"noodler","environment":"QA","last_received_at":""})],
+            chrono::Utc::now(),
+        );
+        assert_eq!(receipt(&both)["another"], ANOTHER_EXISTS);
+    }
+
+    #[test]
+    fn a_requested_name_carries_no_mention_or_link() {
+        let new = asked(Some("<!channel> & <https://e.example|jobs>"), None).unwrap();
+        assert_eq!(new.name.as_deref(), Some("!channel https://e.example|jobs"));
+        let guide = receipt(&noodler(asked(Some("<!channel>"), None), true));
+        assert!(
+            guide["answer"]
+                .as_str()
+                .unwrap()
+                .contains("add `!channel` as")
+        );
+        assert!(!guide.to_string().contains("<!"), "{guide}");
     }
 
     #[test]

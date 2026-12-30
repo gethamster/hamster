@@ -62,7 +62,7 @@ impl Application {
             && asked
                 .environment
                 .as_ref()
-                .is_none_or(|asked| *asked == environment(&self.environment))
+                .is_none_or(|asked| *asked == plain_environment(&environment(&self.environment)))
     }
 
     pub(super) fn production(&self) -> bool {
