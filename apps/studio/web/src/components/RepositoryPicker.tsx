@@ -409,7 +409,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
   const filter = <SearchInput label="Filter repositories" value={query} onChange={setQuery} inputProps={{
     role: 'searchbox', disabled: busy, onKeyDown: event => {
       if (event.key === 'Enter') event.preventDefault();
-      if (event.key === 'Escape' && query && !event.nativeEvent.isComposing) {
+      if (event.key === 'Escape' && query && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
         event.preventDefault();
         setQuery('');
       }
