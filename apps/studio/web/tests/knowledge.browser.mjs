@@ -578,22 +578,37 @@ try{
     if(!await box.count())await page.getByRole('button',{name:label,exact:true}).click();
     await box.fill(value);
   };
+  const marked=(role,label)=>page.getByRole(role,{name:label,exact:true}).evaluate(box=>[box.getAttribute('aria-invalid'),document.getElementById(box.getAttribute('aria-describedby'))?.textContent??null]);
   const editsBefore=edits.length;
   await field('Document title','');
   await documentAlert.filter({hasText:'Enter a title.'}).waitFor();
   assert.equal(await documentAlert.getByRole('button',{name:'Retry',exact:true}).count(),0);
   assert.equal(await documentAlert.getByRole('button',{name:'Discard my changes',exact:true}).count(),1);
   assert.equal(edits.length,editsBefore,'nothing is sent without a title');
+  assert.deepEqual(await marked('textbox','Document title'),['true','Enter a title.']);
+  assert.deepEqual(await marked('button','Document content'),[null,null],'only the missing field is marked');
   const renamed=page.waitForResponse(response=>response.request().method()==='PATCH'&&response.url().includes(uncertainCreate.id));
   await page.keyboard.insertText('Renamed knowledge');
   await documentAlert.waitFor({state:'detached'});
+  assert.deepEqual(await marked('textbox','Document title'),[null,null]);
   await renamed;
   assert.equal(edits.at(-1).title,'Renamed knowledge');
   await field('Document content','');
   await page.getByRole('textbox',{name:'Document content',exact:true}).press('Tab');
   await documentAlert.filter({hasText:'Enter document content.'}).waitFor();
+  assert.deepEqual(await marked('button','Document content'),[null,'Enter document content.'],'a field that is left keeps its message');
   await field('Document content','Later edits also save automatically.');
   await documentAlert.waitFor({state:'detached'});
+  // Discard brings the saved words back on screen.
+  for(const [label,saved,message] of [['Document title','Renamed knowledge','Enter a title.'],['Document content','Later edits also save automatically.','Enter document content.']]){
+    await field(label,'');
+    await documentAlert.filter({hasText:message}).waitFor();
+    assert.deepEqual(await marked('textbox',label),['true',message]);
+    await documentAlert.getByRole('button',{name:'Discard my changes',exact:true}).click();
+    await documentAlert.waitFor({state:'detached'});
+    assert.equal((await page.getByRole('button',{name:label,exact:true}).innerText()).trim(),saved);
+    assert.deepEqual(await marked('button',label),[null,null]);
+  }
   await field('Document title','x'.repeat(201));
   await documentAlert.filter({hasText:'Keep the title under 200 characters and the document under 256 KB.'}).waitFor();
   assert.equal(await documentAlert.getByRole('button',{name:'Retry',exact:true}).count(),1);
