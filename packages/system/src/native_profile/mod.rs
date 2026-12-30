@@ -1,5 +1,7 @@
 //! Verified native archive preparation and foreground execution; no supervisor or Docker.
 mod archive;
+#[cfg(test)]
+pub(crate) use archive::take_verified;
 pub(crate) mod launch;
 pub(crate) mod paths;
 use anyhow::{Result, ensure};

@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_profile::launch::Compared;
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
@@ -166,25 +167,10 @@ fn readiness_urls(url: &str) -> Vec<String> {
 }
 const LIVENESS_PATH: &str = "/minio/health/live";
 const CLUSTER_PATH: &str = "/minio/health/cluster";
-/// `launch::command` checks the package of the program it runs. An initializer from another
-/// package can read the service's own one: `system sandbox prepare` takes the image names from
-/// the OpenShell package. So compare that package with its checksum in the signed catalog before
-/// the initializer reads it.
-fn verify_package_it_reads(catalog: &Catalog, init: &Initialise, state: &Path) -> Result<()> {
-    let own = &catalog.profile.services[&init.service].artifact;
-    let package = &catalog.profile.artifacts[own];
-    let runs_another = init.artifact.as_ref().is_some_and(|program| program != own);
-    let reads_own = init
-        .arguments
-        .iter()
-        .any(|argument| argument.contains(&package.sha256));
-    if runs_another && reads_own {
-        let root = paths::under(state, &format!("artifacts/{}", package.sha256))?;
-        native_profile::verify_prepared(&root, package)?;
-    }
-    Ok(())
-}
-fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
+/// Runs the initializers of the service `name`. They can read its package: `system sandbox
+/// prepare` takes the image names from the OpenShell package. So the start compares that package
+/// first, and `compared` is the proof.
+fn initialize(catalog: &Catalog, state: &Path, name: &str, compared: &Compared) -> Result<()> {
     for init in catalog
         .initialise
         .iter()
@@ -207,11 +193,11 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
             service.executable = executable.clone();
         }
         profile.validate()?;
-        verify_package_it_reads(catalog, init, state)?;
         let log_path = state.join(format!("{}-initialize.log", init.service));
         let deadline = Instant::now() + INITIALIZE_PATIENCE;
         loop {
-            let mut command = native_profile::launch::command(&profile, &init.service, state)?;
+            let mut command =
+                native_profile::launch::command_after(&profile, &init.service, state, compared)?;
             let log = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -355,9 +341,12 @@ fn launch_selected(
         .iter()
         .filter(|name| selected.contains(name) && !off.contains(name))
     {
-        initialize(catalog, state, name)?;
-        // Revalidate immutable bytes even when a service is already running.
-        let mut command = native_profile::launch::command(&catalog.profile, name, state)?;
+        // Revalidate immutable bytes even when a service is already running. This is the one
+        // comparison of the service's package in a start, before anything reads from it.
+        let compared = native_profile::launch::compare(&catalog.profile, name, state)?;
+        initialize(catalog, state, name, &compared)?;
+        let mut command =
+            native_profile::launch::command_after(&catalog.profile, name, state, &compared)?;
         if name == "studio" && !super::telemetry::on(state)? {
             command.env("STUDIO_SIGNALS_TELEMETRY", "off");
         }
