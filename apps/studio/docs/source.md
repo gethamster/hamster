@@ -171,6 +171,13 @@ never enrolled, it refuses deleting `main`. Coding sessions push only thread bra
 a push with the delivery credential may create or update branches under `threads/`, and
 Hamster opens changes from them. Studio refuses any other ref and any deletion, in Git's
 own report. Other installation services keep their host-level authority.
+A thread's own sign-in (`hot_`) is for one repository. Studio checks it itself, as it checks
+a member's, and forwards the request with the delivery credential. It reads the repository,
+and while the thread's work goes on it creates or updates `threads/<thread id>` there and
+nothing else. Each authorized push keeps `git.push.authorized` with `threadId`. Studio
+stores its SHA-256 hash; the token itself is only at the sandbox gateway, under the
+repository's variable. It ends when the thread's sandbox is deleted. Like a member's token,
+it works only where `/git/` reaches Studio's own route.
 On repositories Studio creates, the Git host also refuses deleting the base
 branch, force-pushing any branch, and any write to `threads/*` except by the
 delivery and Source principals (`system-source-no-delete`,

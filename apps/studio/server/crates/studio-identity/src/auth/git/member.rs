@@ -8,6 +8,14 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 /// as password) or Bearer. `None` when it presents another credential or none.
 /// `Some(Err)` when it presents a `hog_` token in a form Studio does not accept.
 pub(super) fn presented(headers: &HeaderMap) -> Option<Result<String, StatusCode>> {
+    presented_with(headers, crate::agent_access::GIT_TOKEN_PREFIX)
+}
+
+/// [`presented`], for the tokens that start with `prefix`.
+pub(super) fn presented_with(
+    headers: &HeaderMap,
+    prefix: &str,
+) -> Option<Result<String, StatusCode>> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values.next()?.to_str().ok()?;
     let token = if let Some(token) = value.strip_prefix("Bearer ") {
@@ -17,7 +25,7 @@ pub(super) fn presented(headers: &HeaderMap) -> Option<Result<String, StatusCode
         let decoded = String::from_utf8(STANDARD.decode(encoded.trim()).ok()?).ok()?;
         decoded.split_once(':')?.1.to_owned()
     };
-    if !token.starts_with(crate::agent_access::GIT_TOKEN_PREFIX) {
+    if !token.starts_with(prefix) {
         return None;
     }
     if values.next().is_some() {
@@ -92,20 +100,20 @@ pub(super) fn reader(config: &Config) -> Result<HeaderMap, StatusCode> {
 
 /// The headers to forward an authorized request with. A member's request goes on with the
 /// installation's `read` credential for reads and its `member` credential for writes, and
-/// without the member's token or cookies. Any other request keeps its own.
+/// without the member's token or cookies. A thread's request goes on with the delivery
+/// credential in the same way. Any other request keeps its own.
 pub(super) fn forwarded(
     headers: &HeaderMap,
     config: &Config,
     target: &Target,
     caller: &Caller,
 ) -> Result<HeaderMap, StatusCode> {
-    if matches!(caller, Caller::Host(_)) {
-        return Ok(headers.clone());
-    }
-    let credential = match target.access {
-        Access::Read => config.read_authorization.clone(),
-        Access::Write | Access::Receive => config.member_authorization.clone(),
-        Access::Admin => None,
+    let credential = match (caller, &target.access) {
+        (Caller::Host(_), _) => return Ok(headers.clone()),
+        (_, Access::Admin) => None,
+        (Caller::Thread(_), _) => config.delivery_authorizations.first().cloned(),
+        (Caller::Member(_), Access::Read) => config.read_authorization.clone(),
+        (Caller::Member(_), Access::Write | Access::Receive) => config.member_authorization.clone(),
     }
     .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let mut result = headers.clone();

@@ -327,6 +327,21 @@ async fn authorize_credential(
         {
             return Err(AppError::Forbidden);
         }
+        if let Some(allowed) = crate::source::may_write_thread_sign_in(
+            pool,
+            input.organization_id,
+            input.actor_id,
+            &input.sandbox_ref,
+            input.method.as_deref(),
+        )
+        .await?
+        {
+            return if allowed && input.our_git_profile_config.is_none() {
+                Ok(json!({"authorized":true}))
+            } else {
+                Err(AppError::Forbidden)
+            };
+        }
         let system = input.actor_id == SYSTEM_PLACEMENT_ACTOR;
         if system || input.our_git_profile_config.is_some() {
             let config = input.our_git_profile_config.as_ref();
