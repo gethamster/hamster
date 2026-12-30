@@ -142,3 +142,27 @@ async fn postgres_investigate_keeps_the_traces_spans_for_the_analysis() -> anyho
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_trace_has_one_investigation_at_a_time() -> anyhow::Result<()> {
+    investigations("one_trace_investigation", async |world| {
+        // Clicks at the same moment start one.
+        let click = || world.investigate(TRACE);
+        let (first, b, c, d) = tokio::try_join!(click(), click(), click(), click())?;
+        assert_eq!([b, c, d], [first; 3]);
+        // A later click opens it while it waits and while it runs, in either letter case.
+        assert_eq!(click().await?, first);
+        sqlx::query("UPDATE signals_discovery_jobs SET dispatched_at=now() WHERE id=$1")
+            .bind(first)
+            .execute(&world.state.pool)
+            .await?;
+        assert_eq!(world.investigate(&TRACE.to_uppercase()).await?, first);
+        assert_ne!(world.investigate(&"b".repeat(32)).await?, first);
+        // Once it ended, a new one starts.
+        world.end(first).await?;
+        assert_ne!(click().await?, first);
+        Ok(())
+    })
+    .await
+}
