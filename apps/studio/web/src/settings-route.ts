@@ -41,20 +41,31 @@ export function settingsMemberFromHash(hash = window.location.hash): string | nu
   return member && /^[0-9a-f-]{36}$/i.test(member) ? member : null;
 }
 
-// The app rewrites settings links once it opens them, so the person a link names is kept here
-// from the moment it arrives, for the project it names, until Add access is used or closed or
-// Settings is left.
+// The application a Telemetry link asks to add (`?add=<name>&environment=<name>`), so Add application opens filled in.
+export type AskedApplication = { name: string; environment: string };
+export function settingsApplicationFromHash(hash = window.location.hash): AskedApplication | null {
+  if (settingsPageFromHash(hash) !== "telemetry" || !settingsProjectFromHash(hash) || !hash.includes("?")) return null;
+  const query = new URLSearchParams(hash.slice(hash.indexOf("?") + 1));
+  return query.has("add") ? { name: query.get("add") ?? "", environment: query.get("environment") ?? "" } : null;
+}
+
+// The app rewrites settings links once it opens them, so the person or application a link names
+// is kept here from the moment it arrives, for the project it names, until its form is used or
+// closed or Settings is left.
 let askedMember: { project: string; member: string } | null = null;
-function rememberSettingsMember() {
+let askedApplication: { project: string; application: AskedApplication } | null = null;
+function rememberSettingsLink() {
   const member = settingsMemberFromHash();
   const project = settingsProjectFromHash();
+  const application = settingsApplicationFromHash();
   if (member && project) askedMember = { project, member };
-  // Leaving Settings ends the link's visit: Access opened later starts as usual.
-  else if (settingsPageFromHash() === null) askedMember = null;
+  if (application && project) askedApplication = { project, application };
+  // Leaving Settings ends the link's visit: a page opened later starts as usual.
+  if (settingsPageFromHash() === null) askedMember = askedApplication = null;
 }
 if (typeof window !== "undefined") {
-  rememberSettingsMember();
-  window.addEventListener("hashchange", rememberSettingsMember);
+  rememberSettingsLink();
+  window.addEventListener("hashchange", rememberSettingsLink);
 }
 
 export function settingsMemberFor(project: string): string | null {
@@ -63,6 +74,14 @@ export function settingsMemberFor(project: string): string | null {
 
 export function clearSettingsMember() {
   askedMember = null;
+}
+
+export function settingsApplicationFor(project: string): AskedApplication | null {
+  return askedApplication?.project === project ? askedApplication.application : null;
+}
+
+export function clearSettingsApplication() {
+  askedApplication = null;
 }
 
 // Hash of the page beneath the open panel. One panel per app, so module state is enough.

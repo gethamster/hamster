@@ -8,6 +8,7 @@ mod git_oauth;
 mod guard;
 mod oauth;
 mod registration;
+mod thread_git;
 pub use connections::{
     WEB_CLIENT, WEB_CLIENT_LABEL, WEBHOOK_CLIENT, cover, cover_created, create_internal,
     end_internal, renew_internal,
@@ -21,6 +22,10 @@ use guard::drain_revoked;
 pub use guard::{OperationGuard, operation_guard};
 pub use registration::{
     CHATGPT_REDIRECT_URI, CLAUDE_REDIRECT_URI, CURSOR_WEB_REDIRECT_URI, Host, client_name, host,
+};
+pub use thread_git::{
+    THREAD_GIT_TOKEN_PREFIX, ThreadGit, authenticate_thread_git_token, new_thread_git_token,
+    thread_is_working,
 };
 
 use crate::{

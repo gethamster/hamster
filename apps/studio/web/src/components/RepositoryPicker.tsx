@@ -5,6 +5,7 @@ import { repositoryLabel, repositoryShortLabel } from '../repository-label.mjs';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Field, formClass } from '../admin/AdminControls';
+import { isInputMethodKey } from './input-method.mjs';
 import { SearchInput } from './SearchInput';
 import { Alert } from './ui/alert';
 import { Button } from './ui/button';
@@ -409,7 +410,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
   const filter = <SearchInput label="Filter repositories" value={query} onChange={setQuery} inputProps={{
     role: 'searchbox', disabled: busy, onKeyDown: event => {
       if (event.key === 'Enter') event.preventDefault();
-      if (event.key === 'Escape' && query && !event.nativeEvent.isComposing) {
+      if (event.key === 'Escape' && query && !isInputMethodKey(event.nativeEvent)) {
         event.preventDefault();
         setQuery('');
       }

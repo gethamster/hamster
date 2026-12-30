@@ -23,7 +23,7 @@ import { revokeMemberGitConnections } from '@/git-connections';
 import { MemberRole, roleDetails, roleSummary } from './MemberRole';
 import type { PageProps } from './admin-types';
 import { PRODUCT_NAME } from '@/product-name.mjs';
-import { InvitationAccessEditor, InviteAccessFields, MAX_INVITE_EMAILS, accessSummary, parseEmails, type InviteTerms } from './InviteAccess';
+import { InvitationAccessEditor, InviteAccessFields, MAX_INVITE_EMAILS, ArchivedProjectsReason, accessSummary, invitableProjects, parseEmails, type InviteTerms } from './InviteAccess';
 import { dateAndTime } from '../reader-dates.mjs';
 
 /** How regular members get in, beside the hosted recovery-account form. Where the instance's identity service can
@@ -73,6 +73,8 @@ export function PeopleSettings({
   const [editingInvitation, setEditingInvitation] = useState<string | null>(null);
   const [terms, setTerms] = useState<InviteTerms>({ projects: [], role: 'Contributor', note: '' });
   const inviteProjects = organization.projects.map(project => ({ id: project.id, name: project.name, archived: project.archived }));
+  const listedProjects = invitableProjects(inviteProjects, terms.projects);
+  const archivedTicked = listedProjects.some(project => project.archived);
   const [changingRole, setChangingRole] = useState<string | null>(null);
   const [confirmGit, setConfirmGit] = useState<string | null>(null);
   const tiers = organization.tiers ?? [];
@@ -81,6 +83,7 @@ export function PeopleSettings({
   const [invitationError, setInvitationError] = useState('');
   const accountErrorId = useId();
   const invitationErrorId = useId();
+  const archivedReasonId = useId();
 
   const [passwordError, setPasswordError] = useState('');
   const passwordInput = useRef<HTMLInputElement>(null);
@@ -283,9 +286,9 @@ export function PeopleSettings({
           <p id={emailErrorId} role="alert" hidden={!emailError} className="text-sm text-destructive">{emailError}</p>
           <p className="m-0 px-(--card-inset) text-sm text-muted-foreground">Paste one address or many. A name applies when you invite one person.</p>
           <Field label="Name (optional)"><Input name="name" autoComplete="off" maxLength={200} /></Field>
-          <InviteAccessFields value={terms} onChange={setTerms} projects={organization.projects.filter(project => !project.archived)} disabled={busy} />
+          <InviteAccessFields value={terms} onChange={setTerms} projects={listedProjects} projectsReason={archivedTicked && <ArchivedProjectsReason id={archivedReasonId} />} disabled={busy} />
           {invitationError && <p id={invitationErrorId} role="alert" className="text-sm text-destructive">{invitationError}</p>}
-          <SettingsActions busy={busy} submitLabel="Create" />
+          <SettingsActions busy={busy} disabled={archivedTicked} submitLabel="Create" submitDescribedBy={archivedTicked ? archivedReasonId : undefined} />
         </fieldset>
       </FormSection>}
       {linkShown && linkPanel}

@@ -450,6 +450,17 @@ mod tests {
         assert_eq!(get("GITHUB_INSTALLATION_TOKEN"), None);
         assert!(shell("true".into(), false, agent()).env.is_empty());
     }
+
+    /// Waits until every call that ended in `root` has given up its lock.
+    fn ended_calls_are_free(root: &Path) {
+        for file in fs::read_dir(root.join("commands")).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|kind| kind == "lock") {
+                crate::test_locks::wait_until_free(&path);
+            }
+        }
+    }
+
     #[test]
     fn replay_returns_receipt_but_a_new_call_can_repeat_the_same_command() {
         let root = tempfile::tempdir().unwrap();
@@ -461,6 +472,7 @@ mod tests {
         };
         let result = json!({"exitCode":0,"stdout":"done","stderr":"","truncated":false});
         first.complete(&Ok(result.clone())).unwrap();
+        ended_calls_are_free(root.path());
         let Begin::Replayed(replayed) =
             Attempt::begin(root.path(), "session", "call-1", &input).unwrap()
         else {
@@ -487,6 +499,7 @@ mod tests {
             .write_all(b"already wrote file")
             .unwrap();
         drop(attempt);
+        ended_calls_are_free(root.path());
         let Begin::Interrupted(result) =
             Attempt::begin(root.path(), "session", "call", &input).unwrap()
         else {
@@ -494,6 +507,7 @@ mod tests {
         };
         assert_eq!(result["exitCode"], 125);
         assert_eq!(result["stdout"], "already wrote file");
+        ended_calls_are_free(root.path());
         assert!(
             Attempt::begin(
                 root.path(),

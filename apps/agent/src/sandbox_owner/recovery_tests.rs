@@ -969,6 +969,12 @@ impl Harness {
     }
 }
 
+/// An owner over the records of one that was just dropped, as after a restart.
+fn reopened(config: Config, placement: Arc<Scripted>) -> Owner {
+    crate::test_locks::wait_until_free(&config.root.join("owner.lock"));
+    Owner::with_placement(config, placement, route::Routes::default()).unwrap()
+}
+
 async fn complete_promotions(h: &mut Harness, work: &Value) -> Result<()> {
     if h.owner.promotions.is_empty() {
         return Ok(());
@@ -2477,12 +2483,10 @@ async fn ambiguous_initial_create_reuses_request_after_restart(workspace: bool) 
     assert!(placement.sandboxes.lock().unwrap().is_empty());
     // Reopen the actual persisted store, so an in-memory UUID alone cannot pass.
     drop(owner);
-    let mut owner = Owner::with_placement(
+    let mut owner = reopened(
         config(_root.path(), &system.uri(), &_identity.path),
         placement.clone(),
-        route::Routes::default(),
-    )
-    .unwrap();
+    );
     assert_eq!(
         owner
             .store
@@ -3189,12 +3193,10 @@ async fn an_idle_workspace_attaches_its_clock_after_owner_restart_and_upgrades_i
         .unwrap();
     // Reload the durable record with empty owner-local relay/activity maps.
     drop(h.owner);
-    h.owner = Owner::with_placement(
+    h.owner = reopened(
         config(h._root.path(), &h.system.uri(), &h._identity.path),
         h.placement.clone(),
-        route::Routes::default(),
-    )
-    .unwrap();
+    );
     h.owner.config.sandbox_agent =
         Some(super::agent_bundle::SandboxAgent::fixture(&"b".repeat(64)));
     assert_eq!(h.owner.quiet(&key), None);
@@ -5074,12 +5076,10 @@ async fn deleting_cleanup_replays_transport_failure_but_not_a_received_rejection
     for attempt in 0..2 {
         if attempt == 1 {
             drop(h.owner);
-            h.owner = Owner::with_placement(
+            h.owner = reopened(
                 config(h._root.path(), &h.system.uri(), &h._identity.path),
                 h.placement.clone(),
-                route::Routes::default(),
-            )
-            .unwrap();
+            );
         }
         assert!(
             h.owner

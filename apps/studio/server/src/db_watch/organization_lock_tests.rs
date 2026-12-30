@@ -111,6 +111,7 @@ async fn keep(pool: sqlx::PgPool, part: &str, long: Duration) -> anyhow::Result<
         request_id: "request".into(),
         trace_id: TRACE.into(),
         traceparent: format!("00-{TRACE}-0123456789abcdef-01"),
+        made_traceparent: false,
     };
     let work = async {
         let mut tx = pool.begin().await?;

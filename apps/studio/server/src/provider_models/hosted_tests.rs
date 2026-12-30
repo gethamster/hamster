@@ -1102,6 +1102,14 @@ async fn postgres_a_call_whose_first_claim_ran_out_of_export_time_is_claimed_on_
 // unclaimed reservation and its claim gets a lease.
 async fn claim_after_slow_export(pool: sqlx::PgPool) -> anyhow::Result<()> {
     use axum::http::StatusCode;
+    let logs = Logged::default();
+    let writer = logs.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
     let claims = Claims::new(pool.clone()).await?;
     claims.export(true);
     let first = claims.reserve().await?;
@@ -1112,6 +1120,12 @@ async fn claim_after_slow_export(pool: sqlx::PgPool) -> anyhow::Result<()> {
         claims.claim(&first).await.0,
         StatusCode::SERVICE_UNAVAILABLE,
         "a slow export leaves the permit unclaimed"
+    );
+    let said = logs.lines("a saved provider key cannot be read");
+    assert_eq!(said.len(), 1, "a 503 for an unreadable key says why once");
+    assert!(
+        said[0].contains(r#"step="ask_key_source" code="provider_key_timeout""#),
+        "{said:?}"
     );
     claims.export(false);
     let retry = claims.reserve().await?;
@@ -1377,6 +1391,16 @@ async fn hosted_source_claim(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }), Some(BROKER_AUTHORITY), "", "").await;
         assert_eq!(completed.status(), StatusCode::OK);
     }
+    // The access service refuses a name that is no saved connection: the code says so, and
+    // does not call it an outage.
+    let refused = super::saved_openrouter::export_named("tenant", "not-a-connection").await;
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .ends_with("provider_key_invalid_argument"),
+        "a refusal is not an outage"
+    );
     // Compare the existing Standalone source with the new hosted source against the
     // same gateway. Repeated resolution also proves that the transport carries no key cache.
     for hosted in [false, true] {

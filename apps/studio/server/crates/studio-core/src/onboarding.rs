@@ -36,10 +36,21 @@ pub struct Context {
     pub request_id: String,
     pub trace_id: String,
     pub traceparent: String,
+    /// Studio made `traceparent` because the request sent none. The trace ID is real; the
+    /// span it names as the parent does not exist.
+    pub made_traceparent: bool,
 }
 
 tokio::task_local! {
     static CURRENT: Context;
+}
+
+/// Whether the active request's `traceparent` names a parent span that does not exist,
+/// because [`middleware`] made the header itself.
+pub fn made_traceparent() -> bool {
+    CURRENT
+        .try_with(|context| context.made_traceparent)
+        .unwrap_or(false)
 }
 
 /// Returns the active request's correlation context, if running inside [`scope`]
@@ -354,6 +365,7 @@ pub async fn middleware(mut request: Request, next: Next) -> Response {
         request_id: request_id.clone(),
         trace_id: trace_id.clone(),
         traceparent,
+        made_traceparent: !had_traceparent_header,
     };
     request.extensions_mut().insert(ctx.clone());
 

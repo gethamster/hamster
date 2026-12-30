@@ -3251,6 +3251,9 @@ async fn pinned_home(
         home.fallback = false;
         home.guess = false;
         home.redo = Some(readable[idx].name.clone());
+    } else if routing::names_home(text, pinned, &readable) {
+        home.fallback = false;
+        home.guess = false;
     }
     Ok(home)
 }
@@ -11549,7 +11552,7 @@ pub(in crate::chat) mod tests {
                 // (message, its thread, project, guess, the request runs again)
                 let mut conversations = Vec::new();
                 for (n, (text, thread, project, guess, redo)) in [
-                    ("Set up telemetry for Zephyr so we see errors", None, system, true, None),
+                    ("Set up telemetry so we see errors", None, system, true, None),
                     // A follow-up that names nothing keeps the guess; naming it confirms it.
                     ("what does that need?", Some("1700.0"), system, true, None),
                     ("this isn't the System project", Some("1700.0"), system, true, None),
@@ -11560,6 +11563,10 @@ pub(in crate::chat) mod tests {
                     ("not the System project, zephyr", Some("1700.5"), zephyr, false, Some("Zephyr")),
                     ("How do I connect OpenTelemetry so the System project sends its errors?", None, system, false, None),
                     ("What environment variables does my app need to send its errors to Hamster? It is the Zephyr project.", None, zephyr, false, None),
+                    ("i want to create a telemetry application for system called system-jobs for the env production", None, system, false, None),
+                    // Naming the guessed project in a request confirms it, and nothing runs again.
+                    ("Set up error telemetry", None, system, true, None),
+                    ("create a telemetry application for system called jobs", Some("1700.10"), system, false, None),
                 ].into_iter().enumerate() {
                     let (id, ts) = (format!("guess-{n}"), format!("1700.{n}"));
                     let event = dm_event(&id, "U_MEMBER", "D_TEST", &ts, thread, text);
@@ -12509,7 +12516,8 @@ pub(in crate::chat) mod tests {
     }
 
     /// A question under an incident message is about that incident's project, and the agent gets
-    /// the incident's link. Naming another project still moves the question there.
+    /// the link to that project's incidents. It gets no single incident: Studio reads which one
+    /// "here" means. Naming another project still moves the question there.
     #[test]
     #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
     fn postgres_a_reply_under_an_incident_message_is_about_its_project() -> anyhow::Result<()> {
@@ -12540,7 +12548,8 @@ pub(in crate::chat) mod tests {
                         .bind(&id).fetch_one(&pool).await?;
                     assert_eq!(home, project, "{text}");
                     let sent = harness.messages.lock().unwrap().last().unwrap().to_string();
-                    assert!(sent.contains(&format!("/projects/{zephyr}/incidents/{incident}")), "{sent}");
+                    assert!(sent.contains(&crate::system_mcp::links::signals_incidents(state.config.origin(), zephyr)), "{sent}");
+                    assert!(!sent.contains(&incident.to_string()), "{sent}");
                 }
                 Ok(())
             }).await

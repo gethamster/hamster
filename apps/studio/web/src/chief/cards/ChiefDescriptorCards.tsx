@@ -414,6 +414,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
       icon={<Scale className="size-3.5" aria-hidden />}
       title={card.title?.trim() || textOf(card.data?.title) || "Decision"}
       status={status}
+      state={standing}
       headerActions={headerActions}
       link={link}
     >

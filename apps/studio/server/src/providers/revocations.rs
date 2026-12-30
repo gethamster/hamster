@@ -63,6 +63,11 @@ pub async fn run(state: AppState) {
             Ok(finished) => tracing::info!(finished, "Provider revocations finished"),
             Err(error) => tracing::warn!(%error, "Provider revocations pending"),
         }
+        match crate::source::retire_thread_sign_ins(&state, &access).await {
+            Ok(0) => {}
+            Ok(deleted) => tracing::info!(deleted, "Threads' Git sign-ins deleted"),
+            Err(error) => tracing::warn!(%error, "Threads' Git sign-ins not deleted"),
+        }
     }
 }
 

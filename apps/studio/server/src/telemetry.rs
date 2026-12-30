@@ -36,6 +36,8 @@ mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
 #[cfg(test)]
+mod investigate_tests;
+#[cfg(test)]
 mod platform_source_tests;
 mod sending;
 #[cfg(test)]
@@ -44,10 +46,11 @@ mod setup_guide;
 pub(crate) mod setups;
 mod signal_releases;
 mod trace_errors;
+mod trace_incident;
 pub(crate) mod trace_snapshot;
 
 pub(crate) use setup_guide::{
-    CHECK_FIRST, KnownCredentials, RepositoryChoice, admin_names, answer_above_card,
+    ANOTHER, CHECK_FIRST, KnownCredentials, RepositoryChoice, admin_names, answer_above_card,
     connected_repositories, contains_token_key, drop_thread_offer, env_block, env_lines,
     full_answer_if_short, merge_order_ask, names_with, not_configured_message, setup_guide_with,
     telemetry_link,
