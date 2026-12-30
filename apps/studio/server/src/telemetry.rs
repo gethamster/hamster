@@ -46,6 +46,7 @@ mod setup_guide;
 pub(crate) mod setups;
 mod signal_releases;
 mod trace_errors;
+mod trace_incident;
 pub(crate) mod trace_snapshot;
 
 pub(crate) use setup_guide::{
