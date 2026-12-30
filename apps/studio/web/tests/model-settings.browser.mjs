@@ -377,6 +377,25 @@ try {
     defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };
   await open();
   await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
+
+  // A member can't open the instance's pickers, so a cut provider or model name shows whole on hover.
+  const longProvider = 'Customer onboarding and billing platform OpenRouter', longModel = 'Particle Instruct Preview with extended reasoning, December';
+  catalogModels = [{ id: 'particle-ai/particle-1', name: longModel }];
+  const named = { ...settings.connections[0], name: longProvider };
+  settings = { ...settings, connections: [named], defaults: [...settings.defaults, { scope: 'instance', role: 'decisions', connectionId: named.id, modelId: jev.id }],
+    decisions: { ...complete.decisions, connections: [platform, named] } };
+  await open();
+  await modelScope('instance');
+  for (const [name, whole] of [['Default provider', longProvider], ['Default model', longModel], ['Decisions provider', longProvider]]) {
+    const picker = dialog.getByRole('combobox', { name, exact: true });
+    await picker.scrollIntoViewIfNeeded();
+    await picker.filter({ hasText: whole }).waitFor();
+    assert.equal(await picker.isDisabled(), true);
+    assert.equal(await picker.evaluate(button => {
+      const { left, top, width, height } = button.getBoundingClientRect();
+      return document.elementFromPoint(left + width / 2, top + height / 2).closest('[title]')?.title;
+    }), whole, `${name} under the pointer`);
+  }
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), 'Model settings should fit the narrow dialog');
   assert.deepEqual(errors, []);

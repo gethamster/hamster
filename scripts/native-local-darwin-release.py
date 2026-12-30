@@ -4,7 +4,7 @@
 One work directory holds one release. Its ``release.json`` names the accepted
 source commit, the release tag and the changed components; every step reads
 that file and writes only below the work directory, except ``tracks`` (the
-repository's ``distribution/tracks.json``) and ``stage --execute`` (the GitHub
+published list saved as ``distribution/tracks.json``, which is not in Git) and ``stage --execute`` (the GitHub
 release and the private artifact bucket). Run the steps in order:
 
 ``baseline``  download the current signed Mac and Linux targets of a track
@@ -185,7 +185,9 @@ def fetch(uri, destination, pin=None):
 
 
 def selected_track(release):
-    return track_catalog.load(release.repository / "distribution/tracks.json")["tracks"][release.track]
+    path = release.repository / "distribution/tracks.json"
+    require(path.is_file(), f"save the published release list as {path} first; see docs/native-updates.md")
+    return track_catalog.load(path)["tracks"][release.track]
 
 
 def baseline(release):

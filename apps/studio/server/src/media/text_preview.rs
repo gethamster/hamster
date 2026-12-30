@@ -1447,59 +1447,80 @@ mod tests {
         );
     }
 
-    #[test]
-    fn adversarial_unclosed_tags_in_title_and_pre_stay_linear_time() {
-        let evil_title = "<a".repeat(200_000);
-        let evil_pre = format!("first line\n{}\nsecond line", "<a".repeat(50_000));
-        let html = media_py_text_html(&evil_title, &evil_pre);
-        let start = Instant::now();
-        let extracted = extract(&html, "fallback").expect("should extract safely");
-        assert!(extracted.title.as_deref().unwrap().chars().count() <= MAX_TITLE_CHARS);
-        assert_eq!(extracted.lines, vec!["first line"]);
+    /// Processor time this thread has used: unlike the clock, it stands still while other
+    /// work has the machine.
+    fn thread_time() -> std::time::Duration {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: `time` is a valid place to write the answer to.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+        assert_eq!(read, 0);
+        std::time::Duration::new(
+            time.tv_sec.try_into().unwrap(),
+            time.tv_nsec.try_into().unwrap(),
+        )
+    }
+
+    /// Asserts that `work`, given a size, takes processor time in step with that size.
+    fn assert_grows_in_step(what: &str, work: impl Fn(usize) -> std::time::Duration) {
+        /// How much larger the second size is. Reading on to the end of the page, or of a tag,
+        /// from every tag would take this much squared.
+        const GROWTH: usize = 32;
+        let (small, large) = (work(1), work(GROWTH));
+        // Five times what growth in step gives, and about a sixth of the square.
         assert!(
-            start.elapsed().as_millis() < 100,
-            "adversarial unclosed tags took {}ms",
-            start.elapsed().as_millis()
+            large < small * GROWTH as u32 * 5,
+            "{what}: a page {GROWTH} times as large took {large:?} instead of {small:?}"
         );
     }
 
     #[test]
+    fn adversarial_unclosed_tags_in_title_and_pre_stay_linear_time() {
+        assert_grows_in_step("unclosed tags in title and pre", |size| {
+            let evil_title = "<a".repeat(6_250 * size);
+            let evil_pre = format!("first line\n{}\nsecond line", "<a".repeat(1_562 * size));
+            let html = media_py_text_html(&evil_title, &evil_pre);
+            let start = thread_time();
+            let extracted = extract(&html, "fallback").expect("should extract safely");
+            let took = thread_time() - start;
+            assert!(extracted.title.as_deref().unwrap().chars().count() <= MAX_TITLE_CHARS);
+            assert_eq!(extracted.lines, vec!["first line"]);
+            took
+        });
+    }
+
+    #[test]
     fn structured_html_adversarial_unclosed_tags_and_quotes_stay_linear_time() {
+        let read = |html: &str| {
+            let start = thread_time();
+            let (lines, ..) = extract_structured_lines(html);
+            let took = thread_time() - start;
+            assert!(lines.len() <= MAX_LINES);
+            took
+        };
         // 1. No closing `>` anywhere after `<!doctype html>`: the first `<a` reads to the end
         //    of the page and stops.
-        let no_gt = format!("<!doctype html>{}", "<a".repeat(200_000));
-        let start = Instant::now();
-        let (lines, ..) = extract_structured_lines(&no_gt);
-        assert!(lines.len() <= MAX_LINES);
-        assert!(
-            start.elapsed().as_millis() < 100,
-            "no-gt structured HTML took {}ms",
-            start.elapsed().as_millis()
-        );
+        assert_grows_in_step("no closing bracket", |size| {
+            read(&format!("<!doctype html>{}", "<a".repeat(12_500 * size)))
+        });
 
         // 2. Repeated `<a<a...>` windows: each window is one long tag.
-        let window = format!("{}>", "<a".repeat(2_000));
-        let repeated_windows = format!("<!doctype html><div>{}</div>", window.repeat(50));
-        let start = Instant::now();
-        let (lines, ..) = extract_structured_lines(&repeated_windows);
-        assert!(lines.len() <= MAX_LINES);
-        assert!(
-            start.elapsed().as_millis() < 100,
-            "repeated <a windows took {}ms",
-            start.elapsed().as_millis()
-        );
-
         // 3. Repeated unclosed attribute quotes: every scan starts where the last ended.
-        let quoted_window = format!("{}>", "<a x=\"".repeat(2_000));
-        let repeated_quotes = format!("<!doctype html><div>{}</div>", quoted_window.repeat(50));
-        let start = Instant::now();
-        let (lines, ..) = extract_structured_lines(&repeated_quotes);
-        assert!(lines.len() <= MAX_LINES);
-        assert!(
-            start.elapsed().as_millis() < 200,
-            "repeated unclosed quotes took {}ms",
-            start.elapsed().as_millis()
-        );
+        for piece in ["<a", "<a x=\""] {
+            let page = |pieces: usize, windows: usize| {
+                let window = format!("{}>", piece.repeat(pieces));
+                format!("<!doctype html><div>{}</div>", window.repeat(windows))
+            };
+            assert_grows_in_step(&format!("longer windows of {piece}"), |size| {
+                read(&page(504 * size, 50))
+            });
+            assert_grows_in_step(&format!("more windows of {piece}"), |size| {
+                read(&page(126, 200 * size))
+            });
+        }
     }
 
     #[test]

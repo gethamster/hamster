@@ -52,6 +52,14 @@ export function accessSummary(access: InvitationAccess | null | undefined): stri
   return `${where} · ${access.role}`;
 }
 
+/** The projects an invitation form lists: every open one, and an archived one among `kept`, so it can be taken off. */
+export const invitableProjects = (projects: InviteProject[], kept: string[]) => projects.filter(project => !project.archived || kept.includes(project.id));
+
+/** Why the form can't be saved while an archived project is ticked. */
+export function ArchivedProjectsReason({ id }: { id?: string }) {
+  return <p id={id} className="m-0 text-muted-foreground">Remove archived projects from this invitation or restore them in <a className="underline underline-offset-4" href="#settings/projects">Projects</a>.</p>;
+}
+
 /** The role, projects and note of an invitation. With `project`, the invitation is for that project only and the
  * project list is not shown. Admin is offered only for the workspace: an Admin has every project. */
 export function InviteAccessFields({ value, onChange, projects, project, projectsReason, disabled }: {
@@ -105,11 +113,11 @@ export function InvitationAccessEditor({ label, access, note, projects, busy, on
   });
   const reasonId = useId();
   const named = access?.scope === 'projects' ? access.projects.map(project => project.projectId) : [];
-  const listed = projects.filter(project => !project.archived || named.includes(project.id));
+  const listed = invitableProjects(projects, [...named, ...terms.projects]);
   const blocked = listed.some(project => project.archived && terms.projects.includes(project.id));
   return <section aria-label={label} className="grid gap-2">
     <InviteAccessFields value={terms} onChange={setTerms} projects={listed} disabled={busy}
-      projectsReason={blocked && <p id={reasonId} className="m-0 text-muted-foreground">Remove archived projects from this invitation or restore them in <a className="underline underline-offset-4" href="#settings/projects">Projects</a>.</p>} />
+      projectsReason={blocked && <ArchivedProjectsReason id={reasonId} />} />
     <div className="flex flex-wrap gap-2 px-(--card-inset)">
       <Button size="sm" disabled={busy || blocked} aria-describedby={blocked ? reasonId : undefined} onClick={() => onSave(terms)}>Save access</Button>
       <Button size="sm" variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>

@@ -31,6 +31,8 @@ const OPTIONAL: &[(&str, &[&str], &str)] = &[
     ("goals_list", &["standing"], "every standing"),
     ("grep", &["context", "glob", "ignoreCase", "limit", "literal", "path"], "a pattern over the workspace"),
     ("hand_off_to_local_agent", &["note"], "hands off with the thread alone"),
+    ("incident_get", &["incident"], "the incident of the message this conversation is under; with none, the answer says that it does not know which one"),
+    ("incidents_list", &["projectId"], "the project of this conversation"),
     ("knowledge_context", &["seeds", "terms"], "finds guidance from the request alone"),
     ("knowledge_dream_read", &["document", "offset"], "the review batch"),
     ("knowledge_files", &["prefix", "after", "limit", "applies_to"], "the first page of every file"),

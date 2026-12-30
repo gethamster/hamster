@@ -117,8 +117,8 @@ cp target/release/studio /studio
 BUILD
 
 # Our Git (WALGIT) ships inside Studio, which starts it as a child process. It is built
-# from the commit `distribution/tracks.json` records for walgit. These stages read
-# nothing from this repository, so they rebuild only when the commit below changes.
+# from the commit named below. These stages read nothing from this repository, so
+# they rebuild only when that commit changes.
 FROM node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2 AS our-git-web
 ADD https://github.com/tobi/walgit.git#80e9a20b29e29aefd16a4dae6f8e274cce85cca5 /src
 WORKDIR /src/web

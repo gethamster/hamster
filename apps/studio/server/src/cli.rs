@@ -600,6 +600,7 @@ async fn serve() -> anyhow::Result<()> {
     );
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
+    crate::auth::check_our_git_delivery_credential();
     let shutdown = restart.or(Shutdown::on_signal()?);
     // A replacement Studio binds the same port before this one stops, so requests stay
     // answered during an update.

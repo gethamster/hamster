@@ -14,7 +14,7 @@ selected root entry. With its exact pinned images already available in Docker:
 
 ```sh
 python3 scripts/package-kubernetes-track.py \
-  --manifest distribution/tracks.json --track developer-preview \
+  --manifest /private/tracks.json --track developer-preview \
   --output /tmp/kubernetes-target.json
 ```
 
@@ -48,9 +48,13 @@ hold until a complete matching target is available.
 
 ## Track contract
 
-`distribution/tracks.json` is the versioned release catalog template for the whole
-installation. It contains `general-release`, `early-release`, and
-`developer-preview`. General release is the default. The operator-enabled Foundry
+The release list is published, not kept in this repository: its current signed
+form is `https://dl.tryhamster.dev/channels/tracks.json`. Take packages only from
+there. `distribution/tracks.example.json` shows the form for tests and is not kept
+current.
+
+The list covers the whole installation. It contains `general-release`,
+`early-release`, and `developer-preview`. General release is the default. The operator-enabled Foundry
 controller automatically advances published builds through Early release and
 General release using the SRE publisher; the Releases workspace observes that
 policy without adding an approval gate. Track selection belongs to the installation; all of its users share the same software and boolean
@@ -131,8 +135,8 @@ the baked image is only a bootstrap source. Missing or incompatible targets
 hold installation. Studio's separate build environment keeps its existing
 bootstrap path. Retained installations keep their selected track and policy.
 
-`system tracks validate distribution/tracks.json` checks the source contract.
-`system tracks resolve distribution/tracks.json general-release TARGET` shows
+`system tracks validate LIST` checks the source contract.
+`system tracks resolve LIST general-release TARGET` shows
 the exact entry and digest without installing anything. Runtime reports
 distinguish the requested track from the installed track and include the
 installed digest and component versions.

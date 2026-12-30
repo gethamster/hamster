@@ -2110,6 +2110,14 @@ pub(super) async fn execute(
                     if args["skipSummary"] == true {
                         return Ok(json!({"invocationId": id, "answered": true}));
                     }
+                    // An answer from outside Slack: the question's record there closes, as after
+                    // an answer on the page. Left open, it takes the thread's next message for a
+                    // late answer.
+                    if let Err(error) =
+                        crate::chat::prompts::answered_outside_slack(state, id).await
+                    {
+                        tracing::warn!(conversation=%id, %error, "Slack question card not updated");
+                    }
                     invocation(state, grant, id, None).await
                 }
                 Err(AppError::NotFound) => {

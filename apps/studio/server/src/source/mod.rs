@@ -40,6 +40,7 @@ pub(crate) mod raise;
 pub(crate) mod readiness;
 mod revisions;
 mod selection;
+mod thread_sign_in;
 pub(crate) use changes::{
     CHANGE_STATES, ThreadChange, approve_as_member, change_as_member, change_for_actor,
     changes_as_member, changes_for_actor, github_thread_merge, keep_branch_heads,
@@ -47,6 +48,9 @@ pub(crate) use changes::{
     reject_as_member, submit_as_member, submit_thread_head, thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
+pub(crate) use thread_sign_in::{
+    is_thread_sign_in, may_write as may_write_thread_sign_in, retire as retire_thread_sign_ins,
+};
 mod first_run;
 mod status;
 pub(crate) mod submissions;

@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from "react";
+import { isInputMethodKey } from "./input-method.mjs";
 
 /** Keyboard for a composer's suggestion listbox (thread commands, mentions):
  * arrows wrap the active option, Enter (and Tab when `chooseOnTab`) picks it,
@@ -14,7 +15,7 @@ export function handleListboxKey(
     chooseOnTab?: boolean;
   },
 ) {
-  if (!count || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
+  if (!count || isInputMethodKey(event.nativeEvent)) return false;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     onActive((active + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
   } else if (!event.shiftKey && (event.key === "Enter" || (chooseOnTab && event.key === "Tab"))) {

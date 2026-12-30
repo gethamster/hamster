@@ -120,6 +120,7 @@ async fn postgres_member_git_connections_follow_live_rights_and_the_push_rules()
             merge_authorization: Some(HeaderValue::from_static("Bearer merger")),
             read_authorization: Some(HeaderValue::from_static("Bearer read")),
             member_authorization: Some(HeaderValue::from_static("Bearer member")),
+            delivery_authorizations: Vec::new(),
             organization: Some(org),
         };
         let receive = "/git/team/app.git/git-receive-pack";

@@ -25,7 +25,7 @@ export function splitFrontmatter(content) {
 
 /** Code ticks and emphasis marks, for reading Markdown as plain text. An underscore inside a word (`NODE_ENV`) and a
  * lone tilde (`~40`) are the author's own characters. */
-export const EMPHASIS_MARKS = /[`*]+|~{2,}|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}_])/gu;
+export const EMPHASIS_MARKS = /[`*]+|~{2,}|(?<![\p{L}\p{N}_])_+|_+(?![\p{L}\p{N}_])/gu;
 
 /** Reads Markdown as plain text with `read`, and leaves what stands between code ticks as written, so `_id` keeps its
  * underscore. A tick with no partner before the next blank line opens no code, nor does one behind a backslash.

@@ -8,8 +8,13 @@ use std::{collections::BTreeSet, net::IpAddr};
 
 pub const OUR_GIT_TOKEN_KEY: &str = "OUR_GIT_TOKEN";
 
-pub fn our_git_token_alias(connection: &str) -> String {
-    format!("{OUR_GIT_TOKEN_KEY}_{connection}")
+/// The variable that holds the credential of repository `repository` in a sandbox.
+pub fn our_git_token_alias(repository: &str) -> String {
+    format!("{OUR_GIT_TOKEN_KEY}_{repository}")
+}
+
+fn is_id(value: &str) -> bool {
+    connection_id(&connection_name(value)) == Some(value)
 }
 
 pub(super) fn resolve(
@@ -19,14 +24,21 @@ pub(super) fn resolve(
     execution_scope: ExecutionScope,
 ) -> Result<Resolved, String> {
     if method != "token"
-        || connection_id(&connection_name(connection)) != Some(connection)
+        || !is_id(connection)
         || public
             .keys()
-            .any(|key| !["remote", "allowedIps"].contains(&key.as_str()))
+            .any(|key| !["remote", "allowedIps", "repository"].contains(&key.as_str()))
         || public.values().any(|value| value.len() > 4096)
     {
         return Err("Invalid Our Git credential configuration.".into());
     }
+    // A repository's own connection has the repository's id. Another connection to it names
+    // the repository, so a sandbox finds either credential in the same variable.
+    let repository = public.get("repository").map_or(connection, String::as_str);
+    if !is_id(repository) {
+        return Err("Invalid Our Git repository id.".into());
+    }
+    let alias = our_git_token_alias(repository);
     let remote = url::Url::parse(
         public
             .get("remote")
@@ -121,7 +133,7 @@ pub(super) fn resolve(
     };
     let encoded = serde_json::to_string(public).map_err(|_| "Invalid Our Git configuration.")?;
     let mut profile = json!({"id":profile_name(connection),"displayName":"Our Git","category":4,"inferenceCapable":false,
-        "credentials":[{"name":OUR_GIT_TOKEN_KEY,"envVars":[our_git_token_alias(connection),OUR_GIT_TOKEN_KEY],"required":true,"authStyle":"bearer","headerName":"authorization"}],
+        "credentials":[{"name":OUR_GIT_TOKEN_KEY,"envVars":[alias,OUR_GIT_TOKEN_KEY],"required":true,"authStyle":"bearer","headerName":"authorization"}],
         "endpoints":[{"host":host,"port":remote.port_or_known_default(),"protocol":"rest","enforcement":1,"path":format!("{base}/**"),"rules":rules,"allowedIps":addresses}],
         "binaries":binaries.into_iter().map(|path|json!({"path":path})).collect::<Vec<_>>(),
         "annotations":{"system.library":"our-git","system.method":"token","system.config":encoded}});
@@ -140,7 +152,7 @@ pub(super) fn resolve(
         endpoint_reach: EndpointReach::Public,
         profile,
         config,
-        credentials: vec![our_git_token_alias(connection)],
+        credentials: vec![alias],
         refresh: None,
     })
 }
@@ -209,6 +221,42 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_connection_can_name_the_repository_whose_variable_it_fills() {
+        const REPOSITORY: &str = "fedcba9876543210fedcba9876543210";
+        let own = Configuration::from([(
+            "remote".into(),
+            "https://git.example.test/team/app.git".into(),
+        )]);
+        let mut named = own.clone();
+        named.insert("repository".into(), REPOSITORY.into());
+        for scope in [ExecutionScope::Process, ExecutionScope::Sandbox] {
+            let resolved = crate::resolve_for_scope("our-git", "token", ID, &named, scope).unwrap();
+            assert_eq!(resolved.credentials, [our_git_token_alias(REPOSITORY)]);
+            assert_eq!(
+                resolved.profile["credentials"][0]["envVars"],
+                json!([our_git_token_alias(REPOSITORY), OUR_GIT_TOKEN_KEY])
+            );
+            // The connection keeps its own profile, with the same access as any other.
+            let other = crate::resolve_for_scope("our-git", "token", ID, &own, scope).unwrap();
+            for part in ["id", "endpoints", "binaries", "inferenceCapable"] {
+                assert_eq!(resolved.profile[part], other.profile[part], "{part}");
+            }
+            crate::wire::validate_profile_for_scope(
+                &crate::wire::encode("ProviderProfile", &resolved.profile).unwrap(),
+                scope,
+            )
+            .unwrap();
+        }
+        for repository in ["", "app", &REPOSITORY[1..], &REPOSITORY.to_uppercase()] {
+            named.insert("repository".into(), repository.into());
+            assert!(
+                resolve("token", ID, &named, ExecutionScope::Process).is_err(),
+                "{repository}"
+            );
+        }
     }
 
     #[test]

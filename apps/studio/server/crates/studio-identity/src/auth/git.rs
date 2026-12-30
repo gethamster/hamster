@@ -1,11 +1,17 @@
 //! Verify Git credentials with their issuer before applying Studio project roles. A member's
-//! Git connection token (`hog_`) is checked by Studio itself; every other credential is
-//! asked of the Git service.
+//! Git connection token (`hog_`) and a thread's own Git token (`hot_`) are checked by Studio
+//! itself; every other credential is asked of the Git service.
+mod delivery_check;
 mod member;
 mod public;
 mod receive;
+mod thread;
 use super::{identity::ZitadelClient, tenant_roles};
-use crate::{AppState, agent_access::GitMember, error::AppError};
+use crate::{
+    AppState,
+    agent_access::{GitMember, ThreadGit},
+    error::AppError,
+};
 use axum::{
     Router,
     extract::State,
@@ -13,6 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
+pub use delivery_check::check_delivery_credential;
 pub use receive::bump_refs;
 use serde::Deserialize;
 use sqlx::Row;
@@ -37,6 +44,10 @@ struct Config {
     /// `read` for fetches, and `member` (else `delivery`) for pushes.
     read_authorization: Option<HeaderValue>,
     member_authorization: Option<HeaderValue>,
+    /// The credentials the installation gives coding sessions, whose pushes are for `threads/*`,
+    /// each with its setting. The Git service names them as it likes. Studio forwards the
+    /// requests of a thread's own sign-in with the first.
+    delivery_authorizations: Vec<(&'static str, HeaderValue)>,
     organization: Option<Uuid>,
 }
 fn bearer(value: &str) -> Result<HeaderValue, StatusCode> {
@@ -44,6 +55,20 @@ fn bearer(value: &str) -> Result<HeaderValue, StatusCode> {
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     header.set_sensitive(true);
     Ok(header)
+}
+const DELIVERY_TOKEN: &str = "STUDIO_OUR_GIT_DELIVERY_TOKEN";
+const ENROLL_TOKEN: &str = "STUDIO_OUR_GIT_ENROLL_TOKEN";
+/// The delivery credentials by setting. An installation may have either setting, or both.
+fn delivery_credentials(
+    delivery: Option<String>,
+    enroll: Option<String>,
+) -> Result<Vec<(&'static str, HeaderValue)>, StatusCode> {
+    let enroll = enroll.filter(|value| Some(value) != delivery.as_ref());
+    [(DELIVERY_TOKEN, delivery), (ENROLL_TOKEN, enroll)]
+        .into_iter()
+        .filter_map(|(setting, value)| Some((setting, value?)))
+        .map(|(setting, value)| Ok((setting, bearer(&value)?)))
+        .collect()
 }
 fn setting(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
@@ -81,12 +106,14 @@ impl Config {
             setting("STUDIO_OUR_GIT_MEMBER_TOKEN")
         };
         let member_authorization = member
-            .or_else(|| setting("STUDIO_OUR_GIT_DELIVERY_TOKEN"))
+            .or_else(|| setting(DELIVERY_TOKEN))
             .map(|value| bearer(&value))
             .transpose()?;
         let read_authorization = setting("STUDIO_OUR_GIT_READ_TOKEN")
             .map(|value| bearer(&value))
             .transpose()?;
+        let delivery_authorizations =
+            delivery_credentials(setting(DELIVERY_TOKEN), setting(ENROLL_TOKEN))?;
         Ok(Self {
             auth_url: auth_url_checked(&auth_url)?,
             services: serde_json::from_str(&services)
@@ -96,6 +123,7 @@ impl Config {
             merge_authorization,
             read_authorization,
             member_authorization,
+            delivery_authorizations,
             organization: std::env::var("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
                 .ok()
                 .and_then(|value| Uuid::parse_str(&value).ok())
@@ -418,10 +446,12 @@ async fn listed_repositories(
 
 async fn authorize(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let result = match Config::from_env() {
-        // The edge forwards the client's own credential, which a member's Git token is not
-        // for the Git service: only Studio's own `/git/` route serves those. 403, not 401:
-        // a 401 makes Git's helper throw the token away and sign in again, in a loop.
-        Ok(config) if member::presented(&headers).is_none() => {
+        // The edge forwards the client's own credential, which a member's or a thread's Git
+        // token is not for the Git service: only Studio's own `/git/` route serves those. 403,
+        // not 401: a 401 makes Git's helper throw the token away and sign in again, in a loop.
+        Ok(config)
+            if member::presented(&headers).is_none() && thread::presented(&headers).is_none() =>
+        {
             authorize_request(&state, &headers, &config, None, None)
                 .await
                 .map(|_| ())
@@ -439,22 +469,25 @@ async fn authorize(State(state): State<AppState>, headers: HeaderMap) -> Respons
 }
 
 /// Who a Git request comes from: a credential the Git service vouches for, or a member's
-/// Git connection that Studio checked itself.
+/// Git connection or a thread's own sign-in that Studio checked itself.
 enum Caller {
     Host(Principal),
     Member(GitMember),
+    Thread(ThreadGit),
 }
 impl Caller {
     fn write(&self) -> bool {
         match self {
             Self::Host(principal) => principal.write,
             Self::Member(member) => member.ceiling == crate::agent_access::Ceiling::Write,
+            Self::Thread(_) => true,
         }
     }
     fn connection(&self) -> Option<Uuid> {
         match self {
             Self::Host(_) => None,
             Self::Member(member) => Some(member.connection),
+            Self::Thread(thread) => Some(thread.connection),
         }
     }
 }
@@ -467,6 +500,11 @@ async fn caller(
     target: &Target,
     address: Option<&str>,
 ) -> Result<Caller, StatusCode> {
+    if let Some(token) = thread::presented(headers) {
+        return thread::authenticate(state, &token?, target)
+            .await
+            .map(Caller::Thread);
+    }
     match member::presented(headers) {
         Some(token) => member::authenticate(state, &token?, target, address)
             .await
@@ -478,7 +516,7 @@ async fn caller(
 }
 
 /// Authorizes a request that is not a push and returns the headers to forward it with: the
-/// client's own, or, for a member's Git connection, an installation credential instead.
+/// client's own, or, for a member's or a thread's token, an installation credential instead.
 async fn authorize_request(
     state: &AppState,
     headers: &HeaderMap,
@@ -499,7 +537,7 @@ async fn authorize_request(
 }
 
 /// Checks the caller's rights for the target and returns the member acting, or `None` for an
-/// installation service. `base`: the push updates the base branch, which only a merge service
+/// installation service or a thread, whose sign-in was checked for the target. `base`: the push updates the base branch, which only a merge service
 /// does with its own credential; a person's base push is checked by the receive route.
 async fn authorize_verified(
     state: &AppState,
@@ -515,6 +553,7 @@ async fn authorize_verified(
     }
     let principal = match caller {
         Caller::Host(principal) => principal,
+        Caller::Thread(_) => return Ok(None),
         Caller::Member(member) => {
             if target.access == Access::Admin {
                 return Err(StatusCode::FORBIDDEN);

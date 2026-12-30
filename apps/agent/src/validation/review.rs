@@ -434,6 +434,8 @@ mod tests {
             Ok(())
         );
         drop(first);
+        // `worker_lock` does not wait. A review check tries again after ten seconds.
+        crate::test_locks::wait_until_free(&root.path().join("verdict-refresh.lock"));
         assert!(worker_lock(root.path()).unwrap().is_some());
     }
 

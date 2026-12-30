@@ -168,14 +168,27 @@ impl App {
     }
 }
 
+/// The `sandbox-access-gateway` levels this build serves, as `contracts/interfaces.json`
+/// declares them (a test keeps the two equal). Studio reads them on `GET /version`, because
+/// another version can run here while Studio does. Level 3 is an Our Git connection that names
+/// its `repository`.
+const SANDBOX_ACCESS_GATEWAY: (u64, u64) = (1, 3);
+
+fn version() -> system_service_lifecycle::version::Version {
+    let mut version =
+        system_service_lifecycle::version::Version::of("sandbox-access", option_env!("GIT_SHA"));
+    let (min, max) = SANDBOX_ACCESS_GATEWAY;
+    version.interfaces.insert(
+        "sandbox-access-gateway".into(),
+        serde_json::json!({"serves": {"min": min, "max": max}}),
+    );
+    version
+}
+
 /// Construct private provisioning, identity discovery, and bounded gRPC routes.
 pub fn router(app: App) -> Router {
-    use system_service_lifecycle::version;
     Router::new()
-        .merge(version::route(version::Version::of(
-            "sandbox-access",
-            option_env!("GIT_SHA"),
-        )))
+        .merge(system_service_lifecycle::version::route(version()))
         .route(
             "/healthz",
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
@@ -316,3 +329,22 @@ impl ApiError {
 #[cfg(test)]
 #[path = "snapshot_tests.rs"]
 mod snapshot_tests;
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn version_reports_the_declared_gateway_levels() {
+        let declared: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contracts/interfaces.json"
+        )))
+        .expect("interface declaration");
+        let reported = serde_json::to_value(super::version()).expect("version");
+        assert_eq!(reported["component"], "sandbox-access");
+        assert_eq!(
+            reported["interfaces"]["sandbox-access-gateway"]["serves"],
+            declared["interfaces"]["sandbox-access-gateway"]["serves"],
+            "raise SANDBOX_ACCESS_GATEWAY with the contract's sandbox-access-gateway serves"
+        );
+    }
+}

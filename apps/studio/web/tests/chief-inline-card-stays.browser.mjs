@@ -432,6 +432,26 @@ try {
     await page.close();
   }
 
+  // A past decision opened on its own: the server calls it only "Decision", so its dot comes from its standing.
+  {
+    const decision = (id, standing) => ({ type: 'action.result', meta: { id }, data: at({ result: { toolName: 'chief_card', output: { card: {
+      kind: 'decision', title: `A ${standing} decision`, status: { label: 'Decision', tone: 'neutral' }, data: { standing }, link: { url: `/knowledge/${id}`, label: 'Open decision' } } } } }) });
+    scenario = {
+      name: 'a past decision keeps its dot',
+      hint: false,
+      turn: [...opening, [50, decision('past', 'historical')], [50, { type: 'message.completed', meta: { id: 'past-reply' }, data: at({ message: 'Here it is.' }) }], [0, { type: 'turn.completed', meta: { id: 'past-done' }, data: at({}) }]],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('show the old decision');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const pill = page.locator('[data-chief-inline-card="decision"] .status-pill');
+    await pill.waitFor();
+    assert.deepEqual([await pill.textContent(), await pill.getAttribute('data-tone')], ['Decision', 'ended']);
+    await page.close();
+  }
+
   // Scenario 7: Post-save handoff UI ("Continue with Chief" sends follow-up message to Chief).
   {
     currentGithub = { ...github, projectRepositories: [] };

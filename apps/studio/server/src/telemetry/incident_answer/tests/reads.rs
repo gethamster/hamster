@@ -430,6 +430,12 @@ async fn postgres_here_is_the_incident_of_the_message_above() -> anyhow::Result<
         assert!(said.ends_with("Which one do you mean?"), "{said}");
         let said = world.about(&several, &ids[2].to_string()).await?;
         assert!(said.contains(&ids[2].to_string()) && !said.contains("Which one"), "{said}");
+        // A link the person typed wins over the message, also over one about a single incident.
+        let typed = links::incident(world.state.config.origin(), world.owner.project_id, &ids[2].to_string());
+        for context in [&several, &post] {
+            let said = world.about(context, &typed).await?;
+            assert!(said.contains(&ids[2].to_string()) && !said.contains("Which one"), "{said}");
+        }
         // A direct message.
         let dm = world.asks(&world.editor, Some(("D1", "3.3")), false).await?;
         assert!(world.here(&dm).await?.contains(&ids[3].to_string()));
@@ -467,7 +473,9 @@ async fn postgres_here_is_the_incident_of_the_message_above() -> anyhow::Result<
         let chat = json!({"slackThread":
             {"install": world.install, "conversation": "C1", "thread": "1.1"}});
         let before = host_entry(&world.state, &mut *world.state.pool.acquire().await?, Some(&chat)).await?.expect("an entry");
-        assert!(before.contains(&ids[0].to_string()), "{before}");
+        assert!(before.contains(&links::signals_incidents(origin, world.owner.project_id)), "{before}");
+        // No single incident: the agent would send it in place of "here" or of a typed link.
+        assert!(ids.iter().all(|id| !before.contains(&id.to_string())), "{before}");
         world.joined(ids[0], ids[3]).await?;
         assert!(world.here(&post).await?.starts_with("This message is about 2 incidents:"));
         assert_eq!(host_entry(&world.state, &mut *world.state.pool.acquire().await?, Some(&chat)).await?, Some(before));
