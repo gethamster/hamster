@@ -171,22 +171,18 @@ pub(super) async fn tick(
         return Err(AppError::Forbidden);
     }
     let org = grant.org_id;
+    // Nothing can be analyzed: feedback waits in its queue, where no age limit applies.
+    if !super::handoff::worker_may_run(state, &grant).await? {
+        return Ok(());
+    }
     // A disconnected telemetry source must not delay the project's durable feedback queue.
-    let (work, feedback) = tokio::join!(
-        async {
-            if !super::handoff::worker_may_run(state, &grant).await? {
-                return Ok(());
-            }
-            let (signals, job) = tokio::join!(
-                ingest_signals(state, org, project, grant_id, worker_started_at),
-                run_one(state, &grant)
-            );
-            signals?;
-            job
-        },
-        ingest_feedback(state, org, project)
+    let (signals, job, feedback) = tokio::join!(
+        ingest_signals(state, org, project, grant_id, worker_started_at),
+        run_one(state, &grant),
+        ingest_feedback(state, org, project, grant_id)
     );
-    work?;
+    signals?;
+    job?;
     feedback
 }
 
@@ -646,8 +642,25 @@ pub(super) fn fleet_thread_context(reference: &Value) -> Option<String> {
     ))
 }
 
-async fn ingest_feedback(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
+async fn ingest_feedback(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    grant_id: Uuid,
+) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
+    // `claim` runs jobs only from this cursor. The lock makes turning the hand-off off, which
+    // deletes the cursor before it ends the waiting jobs, wait for these and end them too.
+    let runs: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2 FOR KEY SHARE",
+    )
+    .bind(project)
+    .bind(grant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if runs.is_none() {
+        return Ok(());
+    }
     let events = sqlx::query(
         "SELECT id,payload FROM intelligence_events
          WHERE org_id=$1 AND resource_id=$2 AND producer='studio:signals.feedback'

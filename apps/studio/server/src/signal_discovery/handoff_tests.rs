@@ -506,9 +506,13 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
                 .bind(job).fetch_one(&state.pool)
         };
         assert_eq!(job_state().await?, (None, "pending".into()), "member hand-off must not admit without create");
-        let recorded: bool = sqlx::query_scalar("SELECT state='complete' FROM intelligence_events WHERE id=$1")
-            .bind(feedback).fetch_one(&state.pool).await?;
-        assert!(recorded, "feedback intake still records the report");
+        let report = || {
+            sqlx::query_as::<_, (String, bool)>(
+                "SELECT state,EXISTS(SELECT 1 FROM signals_discovery_jobs WHERE source_key='feedback:'||e.id)
+                 FROM intelligence_events e WHERE id=$1")
+                .bind(feedback).fetch_one(&state.pool)
+        };
+        assert_eq!(report().await?, ("queued".into(), false), "the report waits in its queue, where it does not expire");
 
         // SAFETY: as above.
         unsafe {
@@ -517,6 +521,7 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         }
         worker::tick(&state, project, selected, chrono::Utc::now()).await?;
         assert_eq!(job_state().await?, (Some(selected), "failed".into()), "operator hand-off still admits and advances");
+        assert_eq!(report().await?, ("complete".into(), true), "the report is taken in once the hand-off can run");
         // SAFETY: as above.
         unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
         sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(manages).execute(&state.pool).await?;
@@ -700,6 +705,58 @@ async fn postgres_a_refused_handoff_renewal_waits_before_trying_again() -> anyho
         let held: Uuid = sqlx::query_scalar("SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1")
             .bind(member.project).fetch_one(&state.pool).await?;
         assert_eq!(held, old);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_feedback_becomes_a_job_only_once_the_handoff_has_a_cursor() -> anyhow::Result<()>
+{
+    use crate::agent_access_capacity_smoke::{sign_in, state};
+    studio_db::test_util::isolated("signals_feedback_cursor", |pool| async move {
+        let state = state(pool).await?;
+        let member = sign_in(&state).await?;
+        let (grant, _) = member.connect().await?;
+        let project = member.project;
+        let org: Uuid = sqlx::query_scalar("SELECT org_id FROM agent_connections WHERE id=$1")
+            .bind(grant)
+            .fetch_one(&state.pool)
+            .await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
+        let feedback = Uuid::new_v4();
+        sqlx::query("INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload) VALUES($1,$2,$3,'studio:signals.feedback','feedback-cursor','inbox','signals.feedback.received','fixture',$4)")
+            .bind(feedback).bind(org).bind(project).bind(json!({"evidence":{"feedbackId":feedback,"body":"The page is slow"}}))
+            .execute(&state.pool).await?;
+        let report = || {
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT state,(SELECT count(*) FROM signals_discovery_jobs) FROM intelligence_events WHERE id=$1")
+                .bind(feedback).fetch_one(&state.pool)
+        };
+        // Signals is not configured here, so every pass fails to read it.
+        let pass = || worker::tick(&state, project, grant, chrono::Utc::now());
+
+        assert!(pass().await.is_err());
+        assert_eq!(report().await?, ("queued".into(), 0), "no cursor, so no job could run");
+
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+            .bind(project).bind(grant).execute(&state.pool).await?;
+        let mut turning_off = state.pool.begin().await?;
+        sqlx::query("DELETE FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).execute(&mut *turning_off).await?;
+        let (_, off) = tokio::join!(pass(), async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            turning_off.commit().await
+        });
+        off?;
+        assert_eq!(report().await?, ("queued".into(), 0), "a hand-off being turned off takes nothing in");
+
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+            .bind(project).bind(grant).execute(&state.pool).await?;
+        assert!(pass().await.is_err());
+        assert_eq!(report().await?, ("complete".into(), 1), "Signals down does not hold feedback back");
         Ok(())
     })
     .await
