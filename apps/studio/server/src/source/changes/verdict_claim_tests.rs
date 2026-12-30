@@ -221,6 +221,8 @@ async fn refused_sandbox(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let why = refused().await?;
     assert!(why.contains("had no sign-in for the repository"), "{why}");
     assert!(why.contains("a fault in Hamster"), "{why}");
+    let starter = "The person who started this work can read the repository.";
+    assert!(why.contains(starter), "{why}");
     assert!(!why.contains("Check that"), "{why}");
 
     sqlx::query("UPDATE authz_grants SET effect='deny' WHERE role_id=(SELECT id FROM authz_roles WHERE name='Git fixture')")
@@ -231,7 +233,8 @@ async fn refused_sandbox(pool: sqlx::PgPool) -> anyhow::Result<()> {
         why.contains("was refused access to the repository"),
         "{why}"
     );
-    assert!(why.contains("can read the repository"), "{why}");
+    assert!(why.contains("Check that"), "{why}");
+    assert!(!why.contains("a fault in Hamster"), "{why}");
     fixture.server.abort();
     Ok(())
 }

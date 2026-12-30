@@ -124,9 +124,9 @@ fn checkout_failure(cause: Option<&str>) -> &'static str {
     }
 }
 
-/// The repository refused a sandbox whose person may read it: the sandbox had no sign-in that
-/// the repository takes, and nobody's access is the cause.
-const NO_SIGN_IN: &str = "The delivery sandbox had no sign-in for the repository, so it could not fetch the latest commit. This is a fault in Hamster. Everyone's access is as it should be, and you do not need to change anything.";
+/// The repository refused the sandbox of work whose starter may read it: the sandbox had no
+/// sign-in that the repository takes. Only the starter's access was looked up.
+const NO_SIGN_IN: &str = "The delivery sandbox had no sign-in for the repository, so it could not fetch the latest commit. This is a fault in Hamster. The person who started this work can read the repository. You do not need to change anything.";
 
 /// Whether the person who started the work may read the repository of `submission`. Only the
 /// sandbox that reports its check waits for this.
