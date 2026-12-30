@@ -777,17 +777,23 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "DECISION LINE IN THE LIST: {listed}"
     );
 
-    // The title kept once the first turn has ended holds the same words, and a mention with no
-    // other words gets the title the list shows.
+    // The title kept once the first turn has ended holds the same words. A mention with no other
+    // words is named by the files sent with it, and without files gets the general title.
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT conversation_id,generation,max(harness_index)+1,$2 FROM conversation_events WHERE conversation_id=$1 GROUP BY conversation_id,generation")
         .bind(chief)
         .bind(json!({"type":"turn.completed","data":{}}))
         .execute(&mut *tx)
         .await?;
-    for (written, title, source) in [
-        ("What happened here?", "What happened here?", "message"),
-        ("", "Conversation with Chief", "fallback"),
+    for (written, files, title, source) in [
+        (
+            "What happened here?",
+            true,
+            "What happened here?",
+            "message",
+        ),
+        ("", true, "Shared files with Chief", "message"),
+        ("", false, "Conversation with Chief", "fallback"),
     ] {
         let text = format!("Edwin: {}{written}", decision());
         for update in [
@@ -798,6 +804,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             sqlx::query(update)
                 .bind(chief)
                 .bind(&text)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if !files {
+            sqlx::query("UPDATE backend_operations SET request=request #- '{chat,files}' WHERE resource_id=$1 AND operation_id='now'")
+                .bind(chief)
                 .execute(&mut *tx)
                 .await?;
         }
