@@ -1447,19 +1447,44 @@ mod tests {
         );
     }
 
+    /// Processor time this thread has used: unlike the clock, it stands still while other
+    /// work has the machine.
+    fn thread_time() -> std::time::Duration {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: `time` is a valid place to write the answer to.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+        assert_eq!(read, 0);
+        std::time::Duration::new(
+            time.tv_sec.try_into().unwrap(),
+            time.tv_nsec.try_into().unwrap(),
+        )
+    }
+
     #[test]
     fn adversarial_unclosed_tags_in_title_and_pre_stay_linear_time() {
-        let evil_title = "<a".repeat(200_000);
-        let evil_pre = format!("first line\n{}\nsecond line", "<a".repeat(50_000));
-        let html = media_py_text_html(&evil_title, &evil_pre);
-        let start = Instant::now();
-        let extracted = extract(&html, "fallback").expect("should extract safely");
-        assert!(extracted.title.as_deref().unwrap().chars().count() <= MAX_TITLE_CHARS);
-        assert_eq!(extracted.lines, vec!["first line"]);
+        /// How much larger the second page is. Reading on to the end of the page from every
+        /// tag would take this much squared.
+        const GROWTH: usize = 32;
+        let work = |size: usize| {
+            let evil_title = "<a".repeat(6_250 * size);
+            let evil_pre = format!("first line\n{}\nsecond line", "<a".repeat(1_562 * size));
+            let html = media_py_text_html(&evil_title, &evil_pre);
+            let start = thread_time();
+            let extracted = extract(&html, "fallback").expect("should extract safely");
+            let took = thread_time() - start;
+            assert!(extracted.title.as_deref().unwrap().chars().count() <= MAX_TITLE_CHARS);
+            assert_eq!(extracted.lines, vec!["first line"]);
+            took
+        };
+        let (small, large) = (work(1), work(GROWTH));
+        // Five times what growth in step gives, and about a sixth of the square.
         assert!(
-            start.elapsed().as_millis() < 100,
-            "adversarial unclosed tags took {}ms",
-            start.elapsed().as_millis()
+            large < small * GROWTH as u32 * 5,
+            "a page {GROWTH} times as large took {large:?} instead of {small:?}"
         );
     }
 
