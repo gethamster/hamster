@@ -1902,7 +1902,7 @@ mod tests {
             ),
             (
                 "control",
-                "Set it up in my app, we have telemetry for control",
+                "Set it up in my app, we have telemetry for control so that works",
             ),
             (
                 "control",
