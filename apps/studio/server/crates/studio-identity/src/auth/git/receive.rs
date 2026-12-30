@@ -39,6 +39,12 @@ pub(super) async fn receive_request(
     let prelude = tokio::time::timeout(Duration::from_secs(30), read_commands(body))
         .await
         .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
+    if let Caller::Host(principal) = &caller
+        && !only_moves_threads(&prelude)
+        && is_delivery(&client, config, principal).await?
+    {
+        return refuse(prelude, DELIVERY_REFUSAL).await;
+    }
     let bases = base_refs(
         state,
         target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?,
@@ -129,6 +135,42 @@ const THREADS_REFUSAL: &str =
     "Branches under threads/ are kept for delivery sandboxes. Push a branch with another name.";
 const REF_REFUSAL: &str =
     "You can push branches only. Tags and other refs are managed by releases.";
+const DELIVERY_REFUSAL: &str =
+    "You can only create or update branches under threads/, and Hamster opens changes from them.";
+
+/// Whether every ref update creates or moves a branch under `threads/`.
+fn only_moves_threads(prelude: &Prelude) -> bool {
+    prelude.updates.iter().all(|update| {
+        !deletes(update)
+            && update["ref"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("refs/heads/threads/"))
+    })
+}
+
+/// Whether `principal` is the service whose credential coding sessions push with. A
+/// credential the Git service does not know names nobody, and a service that merges is
+/// Studio itself.
+async fn is_delivery(
+    client: &reqwest::Client,
+    config: &Config,
+    principal: &Principal,
+) -> Result<bool, StatusCode> {
+    if !config.services.contains(&principal.principal)
+        || config.merge_services.contains(&principal.principal)
+    {
+        return Ok(false);
+    }
+    for authorization in &config.delivery_authorizations {
+        let headers = HeaderMap::from_iter([(header::AUTHORIZATION, authorization.clone())]);
+        match authenticate(client, config, &headers).await {
+            Ok(delivery) if delivery.principal == principal.principal => return Ok(true),
+            Ok(_) | Err(StatusCode::UNAUTHORIZED) => {}
+            Err(status) => return Err(status),
+        }
+    }
+    Ok(false)
+}
 
 /// Why a person may not push these ref updates, apart from the base branch.
 fn person_refusal(prelude: &Prelude) -> Option<&'static str> {
@@ -312,13 +354,17 @@ struct Prelude {
 impl Prelude {
     /// Whether any command deletes `name`.
     fn deletes(&self, name: &str) -> bool {
-        self.updates.iter().any(|update| {
-            update["ref"] == name
-                && update["new"]
-                    .as_str()
-                    .is_some_and(|new| new.bytes().all(|b| b == b'0'))
-        })
+        self.updates
+            .iter()
+            .any(|update| update["ref"] == name && deletes(update))
     }
+}
+
+/// Whether a ref update deletes its ref: its new object ID is all zeros.
+fn deletes(update: &serde_json::Value) -> bool {
+    update["new"]
+        .as_str()
+        .is_some_and(|new| new.bytes().all(|b| b == b'0'))
 }
 
 #[derive(Default)]
@@ -517,6 +563,9 @@ async fn forward(
     Ok(response)
 }
 
+#[cfg(test)]
+#[path = "delivery_push_tests.rs"]
+mod delivery_push_tests;
 #[cfg(test)]
 #[path = "receive_tests.rs"]
 mod tests;

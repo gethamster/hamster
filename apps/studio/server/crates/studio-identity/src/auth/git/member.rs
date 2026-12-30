@@ -149,6 +149,7 @@ mod tests {
             merge_authorization: None,
             read_authorization: Some(HeaderValue::from_static("Bearer read")),
             member_authorization: Some(HeaderValue::from_static("Bearer member")),
+            delivery_authorizations: Vec::new(),
             organization: None,
         };
         let mut headers = with(&format!("Bearer hog_{}", "a".repeat(43)));

@@ -167,8 +167,10 @@ changes only through a change. Push another branch, then raise it as a change on
 thread.)`. Every push checks the current project grants. A branch named `main` in a
 repository whose base branch differs is an ordinary branch. Studio refuses any push
 that deletes the base branch, whatever the pusher's grants; in a repository Studio
-never enrolled, it refuses deleting `main`. Installation services keep their
-host-level authority.
+never enrolled, it refuses deleting `main`. Coding sessions push only thread branches:
+a push with the delivery credential may create or update branches under `threads/`, and
+Hamster opens changes from them. Studio refuses any other ref and any deletion, in Git's
+own report. Other installation services keep their host-level authority.
 On repositories Studio creates, the Git host also refuses deleting the base
 branch, force-pushing any branch, and any write to `threads/*` except by the
 delivery and Source principals (`system-source-no-delete`,
