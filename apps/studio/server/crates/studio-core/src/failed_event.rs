@@ -1,9 +1,8 @@
 //! What Studio keeps of an agent's failed event.
 //!
-//! The agent takes a model server's own words out of a failure before it writes the event. An
-//! agent from before that copies them into `message` and `details`, and such events are also
-//! stored. That text is the server's own, so [`without_answer`] takes
-//! those fields out before an event is stored, and again where stored events are read or sent.
+//! A failed model call is told in Hamster's own sentence, whichever agent wrote the event and
+//! also for events stored earlier. [`without_answer`] keeps the fields listed here and sets
+//! that sentence, before an event is stored and where stored events are read or sent.
 //!
 //! Whether the server refused the key can only be read from its answer. It is decided first
 //! and stays as `details.keyRefused`, which every reader uses.

@@ -1,8 +1,8 @@
 //! What the agent keeps of a model server's failed answer.
 //!
-//! Adam copies a failed answer into the turn's events, the stored session, the traces and its
-//! log. The answer is the server's free text, so it ends here, where a model call returns.
-//! The error that goes on holds the status, the codes of [`KNOWN`] and Hamster's own words.
+//! A failed model call is told in Hamster's own words. They are set here, where a model call
+//! returns, so the turn's events, the session, the traces and the log all tell the same.
+//! The error that goes on holds the status, the codes of [`KNOWN`] and those words.
 //!
 //! Adam sorts a failure by its status, by those codes and by a few phrases. The phrase its
 //! rule looks for is written anew ([`phrase`]), so each failure is sorted as before.

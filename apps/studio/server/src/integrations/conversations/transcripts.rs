@@ -1442,7 +1442,7 @@ pub(crate) async fn events(
         None => false,
     };
     let mut stored: Vec<Value> = rows.iter().rev().map(|r| r.get("event")).collect();
-    // Events stored before Studio took a model server's own words out still hold them.
+    // A failed model call is told in Hamster's own sentence, also for events stored earlier.
     stored
         .iter_mut()
         .for_each(studio_core::failed_event::without_answer);
