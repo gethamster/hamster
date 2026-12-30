@@ -31,7 +31,7 @@ const rows=[
   ['Local development notes','Reference','reference','Start a local environment and verify the affected user journey.'],
   ['Project','term','reference','The shared meaning of a project and its identity.'],
 ].map(([title,type,standing,snippet],i)=>({id:id(i+1),title,type,standing,snippet,revision,path:`documents/${i+1}.md`,...(i===1&&{updatedAt:new Date(Date.now()-130*60_000).toISOString()})}));
-const calls=[]; const errors=[]; const creates=[]; const edits=[]; const decisions=[]; let deny=false; let listStatus=200; let listFailures=0; let moreStatus=200; let docStatus=200; let decideStatus=200; let createStatus=200; let projectsStatus=200; let patchHeld=null;
+const calls=[]; const errors=[]; const creates=[]; const edits=[]; const decisions=[]; let deny=false; let listStatus=200; let listFailures=0; let moreStatus=200; let docStatus=200; let decideStatus=200; let createStatus=200; let projectsStatus=200; let patchHeld=null; let patchRefused=false;
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'System'}],projects:[{id:project,orgId:'org-1',name:'System'}]}));
@@ -59,6 +59,7 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
   if(row&&route.request().method()==='PATCH'){
     const input=route.request().postDataJSON();edits.push(input);
     if(patchHeld){await patchHeld;return reply(route,{error:'The save may have completed. Retry to check.'},503);}
+    if(patchRefused)return reply(route,{error:'This edit was refused.'},400);
     row.title=input.title;row.content=input.content;row.snippet=input.content;
     return reply(route,{revision});
   }
@@ -596,10 +597,29 @@ try{
   await field('Document title','x'.repeat(201));
   await documentAlert.filter({hasText:'Keep the title under 200 characters and the document under 256 KB.'}).waitFor();
   assert.equal(await documentAlert.getByRole('button',{name:'Retry',exact:true}).count(),1);
-  await documentAlert.getByRole('button',{name:'Discard my changes',exact:true}).click();
-  await documentAlert.waitFor({state:'detached'});
+  // With an error showing, a cleared title sends nothing and the error stays, in the field and on leaving it.
+  const clearTitleUnder=async message=>{
+    const sent=edits.length;
+    await field('Document title','');
+    await page.getByRole('textbox',{name:'Document title',exact:true}).press('Tab');
+    await page.waitForTimeout(1200);
+    await documentAlert.filter({hasText:message}).waitFor();
+    assert.equal(edits.length,sent,'a cleared title is never sent');
+  };
+  const discard=async()=>{
+    await documentAlert.getByRole('button',{name:'Discard my changes',exact:true}).click();
+    await documentAlert.waitFor({state:'detached'});
+  };
+  await clearTitleUnder('Keep the title under 200 characters and the document under 256 KB.');
+  await discard();
   assert.equal(edits.length,editsBefore+1,'only the new title was sent');
-  // A save whose answer was lost comes first: its error and lock stay over a cleared title until Retry settles that save.
+  patchRefused=true;
+  await field('Document title','Refused title');
+  await documentAlert.filter({hasText:'This edit was refused.'}).waitFor();
+  await clearTitleUnder('This edit was refused.');
+  patchRefused=false;
+  await discard();
+  // A save whose answer was lost keeps its error and its lock over a cleared title, also after Retry.
   let answer;patchHeld=new Promise(resolve=>{answer=resolve});
   const lost=page.waitForRequest(request=>request.method()==='PATCH');
   await field('Document title','Sent title');
@@ -613,24 +633,20 @@ try{
     await page.waitForTimeout(1200);
     await uncertain.waitFor();
     assert.equal(await page.getByRole('textbox',{name:'Document title',exact:true}).count()+await page.getByRole('button',{name:'Document title',exact:true}).count(),0,'the title stays locked');
+    assert.equal(edits.length,sent,'nothing more is sent');
   };
   await stillLocked();
-  assert.equal(edits.length,sent,'the lost save is not sent again on its own');
-  const again=page.waitForResponse(response=>response.request().method()==='PATCH');
   await documentAlert.getByRole('button',{name:'Retry',exact:true}).click();
-  await again;
   await stillLocked();
   patchHeld=null;
-  await documentAlert.getByRole('button',{name:'Retry',exact:true}).click();
-  await documentAlert.filter({hasText:'Enter a title.'}).waitFor();
-  assert.equal(edits.length,sent+2,'each Retry sends one save');
-  assert.deepEqual(edits.slice(sent).map(edit=>[edit.operationId,edit.title]),Array(2).fill([edits[sent-1].operationId,'Sent title']));
+  await discard();
   // When editing ends while a title is missing, the saved document shows, with nothing about the draft.
   const decided=rows.find(row=>row.id===uncertainCreate.id);decided.standing='proposed';
   await page.reload();
+  await field('Document title','');
   await documentAlert.filter({hasText:'Enter a title.'}).waitFor();
   decided.standing='accepted';
-  await page.locator('.knowledge-document').getByRole('heading',{name:'Sent title',exact:true}).waitFor({timeout:20000});
+  await page.locator('.knowledge-document').getByRole('heading',{name:'Renamed knowledge',exact:true}).waitFor({timeout:20000});
   assert.equal(await documentAlert.count(),0);
   decided.standing='reference';
   await page.reload();
