@@ -27,7 +27,7 @@ JOBS = (
 
 # Exact files the release-tools job validates. Kept in sync with check.yml.
 RELEASE_PATHS = frozenset({
-    'distribution/tracks.json',
+    'distribution/tracks.example.json',
     'distribution/install.sh',
     'docs/release-tracks.md',
     '.github/workflows/release-tracks.yml',
@@ -162,7 +162,7 @@ def native_related(path):
         return True
     if under(path, 'apps/studio/deploy/identity'):
         return True
-    if path == 'distribution/tracks.json' or under(path, 'distribution/native'):
+    if path == 'distribution/tracks.example.json' or under(path, 'distribution/native'):
         return True
     return path.startswith(('scripts/native', 'scripts/portable-native', 'scripts/track_catalog'))
 

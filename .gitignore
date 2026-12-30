@@ -26,3 +26,5 @@ __pycache__/
 
 # The adam bundle a local Studio image build reads (apps/studio/Dockerfile).
 /.release-inputs/
+# The published release list, saved here by the Mac release steps.
+/distribution/tracks.json

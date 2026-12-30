@@ -318,7 +318,7 @@ def verify_helper(payload, version, source, work, env, probe_command):
     cli = payload / 'bin/system'
     require(probe_command([str(cli), '--version'], source, env) == 'system ' + version, 'Built helper version differs')
     helper.check_reader(probe_command([str(cli), '--release-trust-sha384'], source, env), source / 'distribution')
-    manifest = track_catalog.load(source / 'distribution/tracks.json', env=env)
+    manifest = track_catalog.load(source / 'distribution/tracks.example.json', env=env)
     path = work / 'resolved-tracks.json'
     save(path, manifest)
     valid = json.loads(probe_command([str(cli), 'tracks', 'validate', str(path)], source, env))

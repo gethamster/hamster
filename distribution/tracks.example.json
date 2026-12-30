@@ -734,8 +734,8 @@
             },
             "local-linux-x86_64": {
               "bytes": 482280847,
-              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz"
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-0000000000000000.tar.gz"
             }
           },
           "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5",
@@ -1806,8 +1806,8 @@
             },
             "local-linux-x86_64": {
               "bytes": 482280847,
-              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz"
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-0000000000000000.tar.gz"
             }
           },
           "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5",
@@ -2878,8 +2878,8 @@
             },
             "local-linux-x86_64": {
               "bytes": 482280847,
-              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz"
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-0000000000000000.tar.gz"
             }
           },
           "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5",

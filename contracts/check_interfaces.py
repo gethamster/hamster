@@ -41,8 +41,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 DECLARATION = 'contracts/interfaces.json'
-CATALOG = 'distribution/tracks.json'
-# Published track components the repository's catalog snapshot does not list yet.
+CATALOG = 'distribution/tracks.example.json'
+# Published track components the example list does not have.
 PUBLISHED_ONLY = {'delivery-threads'}
 # The sandbox contract's older declarations, which oss-sre's thread image guard reads.
 SANDBOX_CONTRACT = 'sandbox-contract'
