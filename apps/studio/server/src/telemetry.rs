@@ -36,6 +36,8 @@ mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
 #[cfg(test)]
+mod investigate_tests;
+#[cfg(test)]
 mod platform_source_tests;
 mod sending;
 #[cfg(test)]
