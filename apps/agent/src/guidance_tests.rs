@@ -190,7 +190,6 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "Offer a thread only when the guide's `offerThread` is true;",
         "whether Signals is connected or receiving telemetry, call `workspace_setup_help` with topic `telemetry` each time (never answer from an earlier reply)",
         "When the person named the repository their app runs from, also pass it as `repository`: its `owner/name`, or the name alone if that is all they gave. From a link, take only its `owner/name`, without `.git`. The name of an app is not the name of a repository; never guess one.",
-        "When they ask to add or create an application, also pass `newApplication` with the `name` and `environment` they gave, and leave out what they did not give.",
         "tell the member right away to connect GitHub in Settings → Personal → Source",
         "awaits acceptance in Hamster",
     ] {
