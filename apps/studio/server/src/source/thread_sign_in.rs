@@ -2,9 +2,10 @@
 //! names the credential at the sandbox gateway; the repository's id names the variable it has
 //! in the sandbox, the one the repository's shared credential uses.
 use crate::{AppState, error::AppResult, integrations::sandbox_access::SYSTEM_PLACEMENT_ACTOR};
+use serde_json::json;
 use std::collections::HashMap;
 use studio_identity::sandbox_access::{Error, SandboxAccess};
-use system_provider_library::{connection_id, connection_name, profile_name};
+use system_provider_library::{Configuration, connection_id, connection_name, profile_name};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -42,6 +43,14 @@ fn provider_id(name: &str) -> Option<Uuid> {
     connection_id(name).and_then(|id| Uuid::parse_str(id).ok())
 }
 
+/// What a thread's own sign-in is defined with: the repository's `public` configuration, and
+/// the repository by name, because the connection has an id of its own.
+fn definition(public: &Configuration, repository: Uuid) -> Configuration {
+    let mut definition = public.clone();
+    definition.insert("repository".into(), repository.simple().to_string());
+    definition
+}
+
 /// Whether `name` is a thread's own sign-in in this organization.
 pub(crate) async fn is_thread_sign_in(
     pool: &sqlx::PgPool,
@@ -61,7 +70,8 @@ pub(crate) async fn is_thread_sign_in(
 }
 
 /// Whether Studio may make this gateway request for a thread's own sign-in: it stores one as
-/// the member who started the thread, and deletes one that is over as itself. `None` when
+/// the member who started the thread, and deletes one that is over as itself. An update of
+/// its definition carries `config`, which must be the one Studio made it with. `None` when
 /// `name` is no thread's sign-in.
 pub(crate) async fn may_write(
     pool: &sqlx::PgPool,
@@ -69,25 +79,33 @@ pub(crate) async fn may_write(
     actor: Uuid,
     name: &str,
     method: Option<&str>,
+    config: Option<&serde_json::Value>,
 ) -> AppResult<Option<bool>> {
     let Some(id) = provider_id(name) else {
         return Ok(None);
     };
-    let row: Option<(Uuid, String, bool)> = sqlx::query_as(
-        "SELECT t.actor_id,t.state,EXISTS(SELECT 1 FROM users u WHERE u.id=t.actor_id AND u.active)
+    type Row = (Uuid, String, Uuid, sqlx::types::Json<Configuration>, bool);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT t.actor_id,t.state,t.repository_id,t.public_config,
+                EXISTS(SELECT 1 FROM users u WHERE u.id=t.actor_id AND u.active)
          FROM thread_git_connections t WHERE t.id=$1 AND t.org_id=$2",
     )
     .bind(id)
     .bind(org)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(starter, state, active)| {
+    Ok(row.map(|(starter, state, repository, public, active)| {
         if state == "revoking" {
-            actor == SYSTEM_PLACEMENT_ACTOR
-                && matches!(method, Some("DeleteProvider" | "DeleteProviderProfile"))
-        } else {
-            active && actor == starter
+            return actor == SYSTEM_PLACEMENT_ACTOR
+                && config.is_none()
+                && matches!(method, Some("DeleteProvider" | "DeleteProviderProfile"));
         }
+        let updates = method == Some("UpdateProviderProfiles");
+        let defined = match config {
+            Some(config) => updates && *config == json!(definition(&public, repository)),
+            None => !updates,
+        };
+        active && actor == starter && defined
     }))
 }
 

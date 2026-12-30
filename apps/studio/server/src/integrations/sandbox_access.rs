@@ -333,10 +333,11 @@ async fn authorize_credential(
             input.actor_id,
             &input.sandbox_ref,
             input.method.as_deref(),
+            input.our_git_profile_config.as_ref(),
         )
         .await?
         {
-            return if allowed && input.our_git_profile_config.is_none() {
+            return if allowed {
                 Ok(json!({"authorized":true}))
             } else {
                 Err(AppError::Forbidden)

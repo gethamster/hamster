@@ -137,8 +137,14 @@ async fn postgres_a_threads_sign_in_is_stored_as_its_starter_and_deleted_by_stud
         let name = provider_name(id);
         let ask = |org, actor, name: String, method: &'static str| {
             let pool = pool.clone();
-            async move { may_write(&pool, org, actor, &name, Some(method)).await }
+            async move { may_write(&pool, org, actor, &name, Some(method), None).await }
         };
+        let public = json!({"remote":"https://source.example.test/git/team/app.git",
+            "repository":fixture.repositories[0].simple().to_string()});
+        let mut moved = public.clone();
+        moved["remote"] = json!("https://source.example.test/git/team/docs.git");
+        let mut unnamed = public.clone();
+        unnamed.as_object_mut().unwrap().remove("repository");
         for state in ["pending", "active"] {
             sqlx::query("UPDATE thread_git_connections SET state=$2 WHERE id=$1")
                 .bind(id)
@@ -152,6 +158,36 @@ async fn postgres_a_threads_sign_in_is_stored_as_its_starter_and_deleted_by_stud
             ] {
                 let answer = ask(org, actor, name.clone(), "CreateProvider").await?;
                 assert_eq!(answer, Some(expected), "{state} {actor}");
+                // Reading the definition as Studio starts the move of an old token, which is
+                // for a repository's own connection only.
+                let answer = ask(org, actor, name.clone(), "GetProviderProfile").await?;
+                assert_eq!(answer, Some(expected), "{state} {actor}");
+                // The definition is updated only to the one Studio made it with, although the
+                // sign-in's id is not the repository's.
+                for (config, exact) in [
+                    (Some(&public), true),
+                    (Some(&moved), false),
+                    (Some(&unnamed), false),
+                    (None, false),
+                ] {
+                    let method = Some("UpdateProviderProfiles");
+                    let answer = may_write(&pool, org, actor, &name, method, config).await?;
+                    assert_eq!(
+                        answer,
+                        Some(expected && exact),
+                        "{state} {actor} {config:?}"
+                    );
+                }
+                let answer = may_write(
+                    &pool,
+                    org,
+                    actor,
+                    &name,
+                    Some("CreateProvider"),
+                    Some(&public),
+                )
+                .await?;
+                assert_eq!(answer, Some(false), "only an update carries a definition");
             }
         }
         sqlx::query("UPDATE thread_git_connections SET state='revoking' WHERE id=$1")
