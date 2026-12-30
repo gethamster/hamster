@@ -233,9 +233,12 @@ async fn suggestion(
 }
 
 /// The investigation of the same trace in this project that still waits or runs, so a second
-/// click opens it instead of starting another. The lock is held until the caller's
+/// click opens it instead of starting another. A job past its age limit does not count: its
+/// hand-off may be gone, and then nothing ends it. The lock is held until the caller's
 /// transaction ends, so of two clicks at the same moment the later one sees the first one's
-/// job. A request sent again gets its own job back, as before.
+/// job. The caller's permission check already locks the organization's row, which puts them in
+/// order too; this lock does not depend on that. A request sent again gets its own job back,
+/// as before.
 async fn running_trace(
     conn: &mut PgConnection,
     org: Uuid,
@@ -255,7 +258,7 @@ async fn running_trace(
     Ok(sqlx::query_as(
         "SELECT * FROM signals_discovery_jobs job
          WHERE org_id=$1 AND project_id=$2 AND kind='trace' AND state='pending'
-           AND lower(reference->>'traceId')=$3
+           AND lower(reference->>'traceId')=$3 AND created_at>$6
            AND ($4::text IS DISTINCT FROM 'product' OR reference->>'scope'='product')
            AND NOT EXISTS (SELECT 1 FROM signals_discovery_jobs own
                WHERE own.project_id=$2 AND own.source_key=$5)
@@ -266,6 +269,7 @@ async fn running_trace(
     .bind(trace)
     .bind(reference["scope"].as_str())
     .bind(source_key)
+    .bind(chrono::Utc::now() - worker::MAX_JOB_AGE)
     .fetch_optional(conn)
     .await?)
 }

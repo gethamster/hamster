@@ -161,7 +161,19 @@ async fn postgres_a_trace_has_one_investigation_at_a_time() -> anyhow::Result<()
         assert_ne!(world.investigate(&"b".repeat(32)).await?, first);
         // Once it ended, a new one starts.
         world.end(first).await?;
-        assert_ne!(click().await?, first);
+        let old = click().await?;
+        assert_ne!(old, first);
+        sqlx::query(
+            "UPDATE signals_discovery_jobs SET created_at=now()-interval '3 hours' WHERE id=$1",
+        )
+        .bind(old)
+        .execute(&world.state.pool)
+        .await?;
+        assert_ne!(
+            click().await?,
+            old,
+            "a job past its age limit does not hold the trace"
+        );
         Ok(())
     })
     .await
