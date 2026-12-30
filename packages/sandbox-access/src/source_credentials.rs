@@ -5,7 +5,7 @@ use crate::{
         datamodel::v1::{ObjectMeta, Provider},
         v1::{
             GetProviderCredentialsRequest, GetProviderProfileRequest, GetProviderRequest,
-            UpdateProviderRequest,
+            ProviderProfile, UpdateProviderRequest,
         },
     },
     provision::{admin_client_for, scope},
@@ -15,11 +15,15 @@ use crate::{
 use axum::http::StatusCode;
 use prost::Message;
 use std::collections::HashMap;
-use system_provider_library::{
-    OUR_GIT_TOKEN_KEY, connection_id, our_git_token_alias, profile_name, wire,
-};
+use system_provider_library::{OUR_GIT_TOKEN_KEY, connection_id, profile_name, wire};
 
 const UNAVAILABLE: ApiError = ApiError(StatusCode::BAD_GATEWAY, "source_credential_upgrade_failed");
+
+/// The repository's own variable, which an Our Git connection's checked profile names first.
+fn repository_variable(profile: &ProviderProfile) -> Option<&String> {
+    let variable = profile.credentials.first()?.env_vars.first()?;
+    (variable != OUR_GIT_TOKEN_KEY).then_some(variable)
+}
 
 /// Only the verified Studio system actor reaches this after a live enrollment check.
 pub(crate) async fn rekey(
@@ -78,13 +82,13 @@ pub(crate) async fn rekey(
     if provider.r#type != profile_name || provider.profile_workspace != binding.workspace_id {
         return Err(UNAVAILABLE);
     }
-    let exists = |key| {
+    let exists = |key: &str| {
         provider.credentials.contains_key(key) || provider.credential_handles.contains_key(key)
     };
     if !exists(OUR_GIT_TOKEN_KEY) {
         return Ok(());
     }
-    let alias = our_git_token_alias(id);
+    let alias = repository_variable(&profile).ok_or(UNAVAILABLE)?.clone();
     let mut credentials = HashMap::from([(OUR_GIT_TOKEN_KEY.to_owned(), String::new())]);
     let mut expirations = HashMap::new();
     let resource_version = provider
@@ -138,4 +142,39 @@ pub(crate) async fn rekey(
             UNAVAILABLE
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use system_provider_library::{Configuration, ExecutionScope, our_git_token_alias};
+
+    #[test]
+    fn a_token_moves_to_the_variable_of_the_connections_repository() {
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        const REPOSITORY: &str = "fedcba9876543210fedcba9876543210";
+        let own = Configuration::from([(
+            "remote".into(),
+            "https://git.example.test/team/app.git".into(),
+        )]);
+        let mut named = own.clone();
+        named.insert("repository".into(), REPOSITORY.into());
+        for scope in [ExecutionScope::Process, ExecutionScope::Sandbox] {
+            for (public, repository) in [(&own, ID), (&named, REPOSITORY)] {
+                let resolved = system_provider_library::resolve_for_scope(
+                    "our-git", "token", ID, public, scope,
+                )
+                .unwrap();
+                let bytes = wire::encode("ProviderProfile", &resolved.profile).unwrap();
+                let mut profile = ProviderProfile::decode(bytes.as_slice()).unwrap();
+                assert_eq!(
+                    repository_variable(&profile),
+                    Some(&our_git_token_alias(repository))
+                );
+                // The earlier recipe names no variable of its own.
+                profile.credentials[0].env_vars = vec![OUR_GIT_TOKEN_KEY.into()];
+                assert_eq!(repository_variable(&profile), None);
+            }
+        }
+    }
 }
