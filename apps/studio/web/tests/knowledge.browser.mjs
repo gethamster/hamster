@@ -443,6 +443,18 @@ try{
   const opened=await page.evaluate(()=>location.hash);
   await page.keyboard.press('j');
   await page.waitForFunction(h=>location.hash!==h,opened);
+  // In the title and text of the open document they are letters. Taking them out again leaves the document as it was.
+  for(const label of ['Document title','Document content']) {
+    await page.getByRole('button',{name:label,exact:true}).click();
+    const box=page.getByRole('textbox',{name:label,exact:true});
+    const saved=await box.textContent();
+    await page.keyboard.type('jk');
+    assert.equal(await box.textContent(),`${saved}jk`,`j and k are typed in ${label}`);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Tab');
+    await box.waitFor({state:'detached'});
+  }
   await page.keyboard.press('k');
   await page.waitForFunction(h=>location.hash===h,opened);
   await page.keyboard.press('Escape');
