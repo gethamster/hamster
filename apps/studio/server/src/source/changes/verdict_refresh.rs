@@ -28,8 +28,29 @@ pub(super) enum Queued {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Ordinary Studio builds do not ship the delivery sandbox's optional executable.
+    /// An explicit fixture path is authoritative, even if it is broken.
+    pub(crate) fn test_binary() -> std::io::Result<Option<std::path::PathBuf>> {
+        if let Some(binary) = std::env::var_os("OSS_VERDICT_TEST_BINARY") {
+            return std::fs::canonicalize(binary).map(Some);
+        }
+        let bundled = std::path::PathBuf::from("/sandbox/.system-agent/bin/oss-verdict");
+        Ok(bundled.try_exists()?.then_some(bundled))
+    }
+
+    /// A single successful obligation, in the agent's judgment and stored report formats.
+    pub(crate) fn accepted_payload(head: &str, pin: &str) -> Value {
+        let verdict = json!({"id":1,"decision":"accept","artifact_digest":head,
+            "obligations":[{"obligation_id":"work","state":"supported","evidence_ids":[1]}]});
+        let report = json!({"verdict":verdict,
+            "contract":{"digest":pin,"version":1,"obligations":[{"id":"work",
+                "claim":"The work exists.","falsifier":"The file is missing.","mandatory":true}]},
+            "evidence":[{"id":1,"observation":{"result":"pass","exit_code":0,"output_tail":"PASS"}}]});
+        json!({"verdicts":[verdict],"reports":[report]})
+    }
 
     #[tokio::test]
     async fn verdict_coverage_refresh_without_receipt_retains_reason() -> anyhow::Result<()> {
@@ -303,10 +324,26 @@ mod tests {
         claim_exercise(&server.url).await
     }
 
-    #[test]
-    fn verdict_refresh_checks_only() -> anyhow::Result<()> {
-        // Exercise the actual delivery worker's checkout and replay code, and the
-        // real CLI on a separate synthetic contract, in the agent's own test target.
+    #[tokio::test]
+    async fn verdict_refresh_checks_only() -> anyhow::Result<()> {
+        let binary = test_binary()?;
+        let server = crate::verdict_test_postgres::Server::start()?;
+        let schema =
+            studio_db::test_util::TestSchema::create_at("checks_only", 1, &server.url).await?;
+        let result = crate::team_work::check_refresh_completion(schema.pool()).await;
+        schema.drop().await?;
+        drop(server);
+        result?;
+
+        // In a delivery sandbox also exercise the worker's checkout, replay and
+        // real contract freeze in the agent's own test target.
+        if let Some(binary) = binary {
+            check_delivery_worker(&binary)?;
+        }
+        Ok(())
+    }
+
+    fn check_delivery_worker(binary: &std::path::Path) -> anyhow::Result<()> {
         let manifest =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent/Cargo.toml");
         let run = |filter: &str, ignored: bool| -> anyhow::Result<()> {
@@ -318,11 +355,9 @@ mod tests {
             if ignored {
                 command.arg("--ignored");
             }
-            command.arg("--test-threads=1").env(
-                "OSS_VERDICT_TEST_BINARY",
-                std::env::var_os("OSS_VERDICT_TEST_BINARY")
-                    .unwrap_or_else(|| "/sandbox/.system-agent/bin/oss-verdict".into()),
-            );
+            command
+                .arg("--test-threads=1")
+                .env("OSS_VERDICT_TEST_BINARY", binary);
             let output = command.output()?;
             anyhow::ensure!(
                 output.status.success(),
