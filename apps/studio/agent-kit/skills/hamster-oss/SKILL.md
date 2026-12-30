@@ -359,7 +359,10 @@ what is wrong in body. It counts from the next promotion pass, and the thread's 
 once. A hold stops a release only where this instance's release controller reads holds, and
 most do not yet. If you cannot tell, treat it as a notice: it is recorded and the owner hears
 of it, but do not rely on it to stop a release.
-A `rollout` hold does not reach any installed Hamster yet, this one included.
+A `rollout` hold keeps an installed Hamster on what it runs only when that install shares its
+host with the release controller that reads the hold, and only for `standalone-linux-x86_64`
+with no install named. It can take about two minutes to act. No other install follows one yet,
+neither a customer's own nor a hosted one.
 It ends when that thread closes (or, with `cause=check:<buildId>:<target>`, when that
 check passes), when it is lifted, or at a backstop of a few hours; renew it with a reason if it
 is still needed. Never pause, stop or object to someone else's work another way: no file edits
