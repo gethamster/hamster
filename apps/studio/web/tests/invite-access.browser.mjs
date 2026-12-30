@@ -181,6 +181,12 @@ try {
     assert.equal(await save.evaluate(button => document.getElementById(button.getAttribute('aria-describedby'))?.textContent), reason);
     await archived.scrollIntoViewIfNeeded();
     await capture('people-edit-archived');
+    // The sentence's link opens the page that restores a project.
+    await archived.getByRole('link', { name: 'Projects', exact: true }).click();
+    await dialog.getByRole('heading', { name: 'Projects', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '#settings/projects');
+    await openPeople();
+    await dialog.getByRole('button', { name: 'Edit access for Noa' }).click();
     await old.click();
     await archived.getByText('None chosen: they join every project.', { exact: true }).waitFor();
     assert.equal(await archived.getByText(reason).count(), 0);
