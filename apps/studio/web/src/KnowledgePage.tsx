@@ -203,18 +203,18 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   }
   const close = () => { setCreating(false); navigate(knowledgeUrl({ project: route.project, filters })); };
   const shownIds = useMemo(() => listedDocuments(results, display.group === "Type").flatMap(group => group.items.map(item => item.id)), [results, display.group]);
-  // j and k step through the shown rows; Esc closes the open document. Typing in a field or an open menu keeps its keys.
+  // j and k step through the shown rows; Esc closes the open document, also from its title or text. Typing in a field or an open menu keeps its keys.
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu'], [role='listbox']")) return;
+      if (target?.closest("input, textarea, select, [role='dialog'], [role='menu'], [role='listbox']")) return;
       // The address is the truth: a key pressed right after a move may come before the page has caught up.
       const shown = knowledgeRoute(effectiveHash()).doc;
       if (event.key === "Escape" && shown && !creating) { event.preventDefault(); close(); return; }
       const step = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
-      if (!step || creating) return;
+      if (!step || creating || target?.closest("[contenteditable]")) return;
       const next = neighborDocument(shownIds, shown, step);
       if (next && next !== shown) { event.preventDefault(); open(next); }
     };
