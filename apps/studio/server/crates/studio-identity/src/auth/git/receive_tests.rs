@@ -161,7 +161,7 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
             auth_url:auth_url_checked(&format!("http://{address}/_auth/me")).unwrap(),
             services:HashSet::from(["source-sync".into(),"source-merge".into()]),
             merge_services:HashSet::from(["source-merge".into()]),
-            merge_authorization:Some(HeaderValue::from_static("Bearer merger")), read_authorization:None, member_authorization:None, organization:Some(org),
+            merge_authorization:Some(HeaderValue::from_static("Bearer merger")), read_authorization:None, member_authorization:None, delivery_authorizations:Vec::new(), organization:Some(org),
         };
         let headers = request_headers("/git/team/app.git/git-receive-pack", "member");
         let mut branch = update("refs/heads/feature"); branch.extend(b"0000PACK"); branch.extend(vec![42; 4*1024*1024]);
@@ -337,6 +337,7 @@ async fn invalid_server_merger_credential_does_not_reject_the_users_credential()
         merge_authorization: Some(HeaderValue::from_static("Bearer invalid-server-token")),
         read_authorization: None,
         member_authorization: None,
+        delivery_authorizations: Vec::new(),
         organization: None,
     };
     assert_eq!(
@@ -392,6 +393,7 @@ async fn early_answer(head: &'static str, reads: bool) -> (Config, tokio::task::
         merge_authorization: None,
         read_authorization: None,
         member_authorization: None,
+        delivery_authorizations: Vec::new(),
         organization: None,
     };
     (config, task)

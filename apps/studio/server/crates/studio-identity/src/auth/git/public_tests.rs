@@ -9,6 +9,7 @@ fn config(address: std::net::SocketAddr) -> Config {
         merge_authorization: None,
         read_authorization: None,
         member_authorization: None,
+        delivery_authorizations: Vec::new(),
         organization: None,
     }
 }

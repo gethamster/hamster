@@ -196,6 +196,7 @@ async fn verifier_with_repos(
             merge_authorization: None,
             read_authorization: None,
             member_authorization: None,
+            delivery_authorizations: Vec::new(),
             organization: None,
         },
         task,
