@@ -1,6 +1,7 @@
 //! The owner opens an environment's tunnels before it asks Studio to activate it. A port that
 //! is taken at that moment ends the attempt, so Studio receives no activation request.
 use super::*;
+use test_ports::in_own_process;
 
 const IN_USE: &str = "in use";
 
@@ -24,6 +25,11 @@ async fn never_booted() -> (Harness, String, Value) {
 /// Another program holds the port. The sandbox stays, and the next attempt activates it.
 #[tokio::test]
 async fn a_port_someone_else_holds_delays_the_activation_and_keeps_the_sandbox() {
+    if !in_own_process(
+        "sandbox_owner::recovery_tests::tunnel_port_tests::a_port_someone_else_holds_delays_the_activation_and_keeps_the_sandbox",
+    ) {
+        return;
+    }
     let (mut h, key, work) = never_booted().await;
     let port = free_port();
     let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
@@ -48,6 +54,11 @@ async fn a_port_someone_else_holds_delays_the_activation_and_keeps_the_sandbox()
 /// next attempt must reach Studio too: it must not find its own port taken.
 #[tokio::test]
 async fn an_attempt_after_a_refused_activation_reaches_studio_again() {
+    if !in_own_process(
+        "sandbox_owner::recovery_tests::tunnel_port_tests::an_attempt_after_a_refused_activation_reaches_studio_again",
+    ) {
+        return;
+    }
     let (mut h, _, work) = never_booted().await;
     for attempt in 1..=3 {
         let error = h.owner.converge(&work).await.unwrap_err();
@@ -62,6 +73,11 @@ async fn an_attempt_after_a_refused_activation_reaches_studio_again() {
 /// The same on the runtime the owner runs on, where other threads close the old tunnels.
 #[tokio::test(flavor = "multi_thread")]
 async fn open_tunnels_reopen_on_their_own_ports() {
+    if !in_own_process(
+        "sandbox_owner::recovery_tests::tunnel_port_tests::open_tunnels_reopen_on_their_own_ports",
+    ) {
+        return;
+    }
     const ROUNDS: usize = 200;
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     let mut taken = 0;

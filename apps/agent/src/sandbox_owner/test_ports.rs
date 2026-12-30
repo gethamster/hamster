@@ -51,6 +51,29 @@ pub(super) fn free_port() -> u16 {
     port
 }
 
+/// Runs the test `name` again in a process of its own and is true there. A program that is
+/// just being started holds copies of the sockets of the process that starts it until it runs,
+/// so among tests that start programs a port closed at that moment still reads as taken. The
+/// owner's own process starts none.
+pub(super) fn in_own_process(name: &str) -> bool {
+    const CHILD: &str = "SYSTEM_TEST_OWN_PROCESS";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && output.contains("1 passed"),
+        "{output}{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    false
+}
+
 #[test]
 fn leases_share_no_port() {
     let mut ports: Vec<u16> = (0..RUNS)
@@ -66,6 +89,11 @@ fn leases_share_no_port() {
 
 #[test]
 fn a_port_is_reserved_until_its_test_ends_and_can_be_listened_on() {
+    if !in_own_process(
+        "sandbox_owner::test_ports::a_port_is_reserved_until_its_test_ends_and_can_be_listened_on",
+    ) {
+        return;
+    }
     let test = tokio::runtime::Runtime::new().unwrap();
     let port = test.block_on(async { free_port() });
     // Another process asks the same way: the system refuses the second lease.
