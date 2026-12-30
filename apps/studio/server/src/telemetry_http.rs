@@ -606,6 +606,55 @@ mod native_tests {
         assert_eq!(body[1], fields[2]);
     }
 
+    /// The layers in the router's order. Studio gives a request without a trace header one of
+    /// its own, whose parent span nobody ever sends.
+    #[tokio::test]
+    async fn only_a_header_the_caller_sent_names_a_parent_span() {
+        use crate::system_mcp::telemetry::{Trace, observe as observe_mcp};
+        use axum::{Json, Router, middleware::from_fn, routing::get};
+        use tower::ServiceExt;
+        let context = || async {
+            let request = studio_core::onboarding::current().unwrap();
+            Json((Trace::current().unwrap().context(), request.trace_id))
+        };
+        let app = Router::new()
+            .route("/mcp", get(context))
+            .route_layer(from_fn(observe_mcp))
+            .route("/version", get(context))
+            .layer(from_fn(observe))
+            .layer(from_fn(studio_core::onboarding::middleware));
+        let ask = async |path: &str, header: Option<&str>| {
+            let mut request = axum::http::Request::get(path);
+            if let Some(header) = header {
+                request = request.header("traceparent", header);
+            }
+            let request = request.body(axum::body::Body::empty()).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let returned = response.headers()["traceparent"].to_str().unwrap();
+            let http_span = returned.split('-').nth(2).unwrap().to_owned();
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            type Context = ((String, String, Option<String>), String);
+            let ((trace, _, parent), logged) = serde_json::from_slice::<Context>(&bytes).unwrap();
+            (trace, logged, parent, http_span)
+        };
+
+        let (trace, logged, parent, _) = ask("/version", None).await;
+        assert_eq!(trace, logged, "the span keeps the trace ID the logs use");
+        assert_eq!(parent, None, "a header Studio made names no parent");
+        let (trace, logged, parent, http_span) = ask("/mcp", None).await;
+        assert_eq!(trace, logged);
+        assert_eq!(parent, Some(http_span), "MCP work belongs to its request");
+
+        let (sent, span) = ("0123456789abcdef".repeat(2), "0123456789abcdef");
+        let header = format!("00-{sent}-{span}-01");
+        for path in ["/version", "/mcp"] {
+            let (trace, _, parent, _) = ask(path, Some(&header)).await;
+            assert_eq!((trace.as_str(), parent.as_deref()), (&*sent, Some(span)));
+        }
+    }
+
     #[tokio::test]
     async fn malformed_http_trace_context_starts_a_fresh_trace() {
         use tower::ServiceExt;
