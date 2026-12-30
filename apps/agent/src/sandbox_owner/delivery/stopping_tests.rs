@@ -127,8 +127,12 @@ async fn a_slow_deletion_holds_up_no_other_thread() {
         assert!(h.owner.store.records.contains_key(THREAD), "{phase}");
 
         gate.notify_one();
+        // The owner writes this once it has forgotten the thread, after Studio's answer to the
+        // report. Studio counts the report before it answers.
+        let journal = h._root.path().join("owner-journal.jsonl");
         run_until(&mut h.owner, "the deletion ends", || {
-            retired.load(Ordering::SeqCst) > 0
+            let events = std::fs::read_to_string(&journal).unwrap_or_default();
+            events.contains(r#""event":"retired""#)
         })
         .await;
         assert_eq!(retired.load(Ordering::SeqCst), 1, "{phase}");
