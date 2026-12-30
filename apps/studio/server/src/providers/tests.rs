@@ -16,6 +16,16 @@ fn exhausted_provider_admission_reports_installation_recovery() {
 }
 
 #[test]
+fn a_provider_name_is_measured_in_characters() {
+    assert!(mutations::valid_name(&"名".repeat(41)).is_ok());
+    assert!(mutations::valid_name(&"名".repeat(120)).is_ok());
+    let Err(AppError::Invalid(message)) = mutations::valid_name(&"名".repeat(121)) else {
+        panic!("a name of 121 characters is refused");
+    };
+    assert_eq!(message, "Enter a provider name.");
+}
+
+#[test]
 fn a_compatible_connection_saved_before_its_api_and_models_fields_takes_a_new_key() {
     let endpoint = "https://models.example/v1";
     let form = std::collections::BTreeMap::from([

@@ -184,7 +184,7 @@ pub(super) async fn create(
 }
 fn valid_label(label: &str) -> AppResult<String> {
     let label = label.trim();
-    if label.is_empty() || label.len() > 120 || label.chars().any(char::is_control) {
+    if label.is_empty() || label.chars().count() > 120 || label.chars().any(char::is_control) {
         return Err(AppError::Invalid(
             "Connection name must be 1 to 120 characters.".into(),
         ));
@@ -644,6 +644,16 @@ pub async fn renew_internal(pool: &sqlx::PgPool, ids: &[Uuid], client_id: &str) 
 mod tests {
     use super::*;
     use axum::extract::{Path, State};
+
+    #[test]
+    fn a_connection_name_is_measured_in_characters() {
+        assert!(valid_label(&"名".repeat(41)).is_ok());
+        assert!(valid_label(&"名".repeat(120)).is_ok());
+        let Err(AppError::Invalid(message)) = valid_label(&"名".repeat(121)) else {
+            panic!("a name of 121 characters is refused");
+        };
+        assert_eq!(message, "Connection name must be 1 to 120 characters.");
+    }
 
     /// Revoke deletes the profile row whose target is that connection.
     #[tokio::test]
