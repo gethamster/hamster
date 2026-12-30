@@ -33,7 +33,7 @@ pub async fn ensure(
     })
 }
 
-/// Makes a project due now for a reason that is not the schedule: its code moved, or
+/// Makes a project due now for a reason that is not the schedule: a person's correction waits, or
 /// its vocabulary is being bootstrapped. Scheduled runs wait; these do not.
 pub async fn due_now(state: &AppState, org: Uuid, project: Uuid, reason: &str) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;

@@ -1,5 +1,6 @@
 //! What Home shows, read from live records before any Slack shape is chosen.
 use super::charts::{Kind, STAGES};
+use crate::chat::status::Status;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -91,7 +92,7 @@ pub(super) struct Row {
     pub(super) document: Option<(Uuid, Uuid)>,
     /// Index into [`STAGES`] for work in flight.
     pub(super) stage: Option<usize>,
-    pub(super) stalled: bool,
+    pub(super) status: Option<Status>,
     /// For a thread the member may close: whether it is closed now (its menu offers Reopen).
     pub(super) closable: Option<bool>,
     /// Images and pages attached to the row's thread or change, shown as its preview.
@@ -124,7 +125,7 @@ impl Row {
             change: None,
             document: None,
             stage: None,
-            stalled: false,
+            status: None,
             closable: None,
             evidence: 0,
             on: None,
@@ -215,6 +216,29 @@ pub(super) fn thread_step(thread: &serde_json::Value) -> (usize, bool) {
     );
     let checks = thread["teamWork"]["attention"]["waitingFor"]["kind"] == "change_checks";
     (if checks { 2 } else { stage }, stalled)
+}
+
+/// A stage alone cannot distinguish waiting for review from a merge in progress.
+pub(super) fn thread_status(
+    thread: &serde_json::Value,
+    stage: usize,
+    stalled: bool,
+) -> Option<Status> {
+    if stage == 3 {
+        Some(Status::Done)
+    } else if thread["teamWork"]["attention"]["status"]["key"] == "closed"
+        || thread["state"] == "Done"
+    {
+        None
+    } else if stalled {
+        Some(Status::Attention)
+    } else if thread["state"] == "Needs you" {
+        Some(Status::Waiting)
+    } else if thread["state"] == "Working" || stage != 0 {
+        Some(Status::InProgress)
+    } else {
+        None
+    }
 }
 
 /// "4 min", "3 h", "2 d": how long ago `at` was.

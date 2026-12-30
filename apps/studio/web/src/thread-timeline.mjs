@@ -517,7 +517,7 @@ function conversation(thread) {
       if (entry.kind === 'participant_added' || entry.kind === 'participant_removed') {
         return [{ ...base, kind: 'person', system: true }];
       }
-      return [{ ...base, system: true }];
+      return [{ ...base, quote: entry.kind === 'nudge' ? entry.body ?? null : null, system: true }];
     }
     switch (entry.kind) {
       // Comments are bubbles (`exchangeMessages`); media, changes, proposals, and accepted

@@ -466,12 +466,12 @@ async fn postgres_here_is_the_incident_of_the_message_above() -> anyhow::Result<
         // The agent is told the same words after another incident joins the message.
         let chat = json!({"slackThread":
             {"install": world.install, "conversation": "C1", "thread": "1.1"}});
-        let before = host_entry(&world.state, Some(&chat)).await?.expect("an entry");
+        let before = host_entry(&world.state, &mut *world.state.pool.acquire().await?, Some(&chat)).await?.expect("an entry");
         assert!(before.contains(&ids[0].to_string()), "{before}");
         world.joined(ids[0], ids[3]).await?;
         assert!(world.here(&post).await?.starts_with("This message is about 2 incidents:"));
-        assert_eq!(host_entry(&world.state, Some(&chat)).await?, Some(before));
-        assert_eq!(host_entry(&world.state, Some(&json!({"place": "direct"}))).await?, None);
+        assert_eq!(host_entry(&world.state, &mut *world.state.pool.acquire().await?, Some(&chat)).await?, Some(before));
+        assert_eq!(host_entry(&world.state, &mut *world.state.pool.acquire().await?, Some(&json!({"place": "direct"}))).await?, None);
         Ok(())
     })
     .await

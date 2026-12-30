@@ -34,6 +34,7 @@ pub(super) struct Pending {
 }
 
 pub(super) struct RetainedStops {
+    sandbox_id: String,
     check_key: String,
     owner_key: String,
     /// The predecessor's retention is over: the task deletes it when nothing is lost
@@ -335,6 +336,7 @@ impl Owner {
             self.replaced_stops.insert(
                 key.to_owned(),
                 RetainedStops {
+                    sandbox_id: target.id.clone(),
                     check_key,
                     owner_key: key.to_owned(),
                     over: false,
@@ -362,7 +364,9 @@ impl Owner {
             .replaced_stops
             .remove(key)
             .context("retained stop missing")?;
-        result.context("retained stop task failed")??;
+        let found = result.context("retained stop task failed")??;
+        self.capacity
+            .observed(&pending.sandbox_id, found == Found::Present);
         self.retained_checks.insert(
             pending.check_key.clone(),
             std::time::Instant::now() + RETAINED_RECHECK,
@@ -501,6 +505,12 @@ impl Owner {
             .await
             .context("retained cleanup task failed")
             .and_then(|result| result);
+        if let Ok(found) = &result {
+            self.capacity.observed(
+                &pending.sandbox_id,
+                *found == Found::Present && !(pending.over && pending.spare),
+            );
+        }
         if matches!(result, Ok(Found::Missing)) {
             self.note_gone(&pending.owner_key, &pending.check_key);
         }
@@ -624,6 +634,7 @@ impl Owner {
             let check_key = target.check_key.clone();
             let placement = self.placement.clone();
             self.retained_cleanup = Some(RetainedStops {
+                sandbox_id: target.id.clone(),
                 check_key,
                 owner_key: key.clone(),
                 over: target.over,

@@ -370,7 +370,7 @@ pub(crate) async fn section_excluding(
 ) -> AppResult<Option<Section>> {
     let mut shown = Vec::new();
     for &thread in threads.iter().take(MAX_THREADS) {
-        if let Some(found) = thread_media(state, grant, thread, exclude).await? {
+        if let Some(found) = thread_media(state, grant, thread, reach, exclude).await? {
             shown.push(found);
         }
     }
@@ -435,11 +435,14 @@ fn inline_link(item: &Item, link: &media::MemberLinks) -> Option<String> {
 }
 
 /// The newest ready items on `thread` (excluding `exclude`), when the member behind `grant`
-/// can read it in the grant's project.
+/// can read it in the grant's project. An item sent only in a discussion or on a document shows
+/// to the member alone when they may read that place, and in any other conversation only when
+/// everyone who reads the thread may.
 async fn thread_media(
     state: &AppState,
     grant: &Grant,
     thread: Uuid,
+    reach: Reach,
     exclude: &[Uuid],
 ) -> AppResult<Option<Shown>> {
     let target = media::TargetRef::Thread(thread);
@@ -455,6 +458,26 @@ async fn thread_media(
     {
         return Ok(None);
     }
+    let sent: Vec<Uuid> = sqlx::query_scalar("SELECT media_id FROM media_attachments WHERE target_kind='thread' AND target_id=$1 AND source='composer' AND removed_at IS NULL")
+        .bind(thread.to_string())
+        .fetch_all(&state.pool)
+        .await?;
+    let member = [grant.actor_id];
+    let readers = match reach {
+        Reach::Member => media::Readers::Members(&member),
+        Reach::Shared | Reach::Readers => media::Readers::Thread,
+    };
+    let withheld = media::withheld(state, grant.org_id, &sent, readers).await?;
+    let exclude: Vec<Uuid> = exclude
+        .iter()
+        .copied()
+        .chain(
+            withheld
+                .into_iter()
+                .filter(|(_, on)| *on == thread)
+                .map(|(media, _)| media),
+        )
+        .collect();
     let rows = sqlx::query("SELECT m.id,m.caption,m.kind,m.media_type,count(*) OVER () AS total FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' AND m.project_id=$2 AND NOT (m.id = ANY($4)) ORDER BY a.attached_at DESC,a.id DESC LIMIT $3")
         .bind(thread.to_string())
         .bind(grant.project_id)

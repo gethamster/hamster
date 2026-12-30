@@ -23,6 +23,8 @@ async fn postgres_listing_matches_policy() -> anyhow::Result<()> {
     let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
     let authz = Authorization::new(pool.clone()).await?;
     let mut tx = pool.begin().await?;
+    // As on the connections of Studio's own pools.
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     let f = Fixture::seed(&authz, &mut tx).await?;
     let resources: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM resources WHERE org_id=$1")
         .bind(f.org)
@@ -175,7 +177,7 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    fn actors(&self) -> [(&'static str, Uuid); 10] {
+    pub(super) fn actors(&self) -> [(&'static str, Uuid); 10] {
         [
             ("owner", self.owner),
             ("member", self.member),

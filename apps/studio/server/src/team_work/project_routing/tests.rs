@@ -1,5 +1,23 @@
 use super::*;
 
+/// [`super::choose`] for an ask that can use every project of the member.
+fn choose(
+    home: Uuid,
+    brief: &str,
+    candidates: &[ProjectCandidate],
+    repositories: &[String],
+    answers: &Answers,
+) -> Result<Uuid, Value> {
+    super::choose(
+        home,
+        brief,
+        candidates,
+        repositories,
+        &BTreeSet::new(),
+        answers,
+    )
+}
+
 const EYAL_REQUEST: &str = "@Hamster Foundry whats the status of openai compatible endpoints - I tried connecting mine to the pianolabs instance (for a test) and I could not use it or select it in the models selection. Is there any pending or ongoing work or thread that's working on end to end support for local ai endpoints within an instance? Last I checked there was a hard coded list of supported providers";
 
 fn candidate(name: &str, repositories: &[&str]) -> ProjectCandidate {
@@ -457,4 +475,117 @@ fn an_unsure_project_is_a_best_guess_never_a_question() {
         Some((s, vec![]))
     );
     assert_eq!(best_guess(s, "x", &[], &[], &none), None);
+}
+
+/// The model's scores for whether source is needed, whether the list holds all of it, and each
+/// repository in order.
+fn scores(source: f64, complete: f64, repositories: &[f64]) -> Answers {
+    let mut answers = Answers::new();
+    answers.insert("source".into(), Answer::YesNo(source));
+    answers.insert("complete".into(), Answer::YesNo(complete));
+    for (index, score) in repositories.iter().enumerate() {
+        answers.insert(format!("r{index}"), Answer::YesNo(*score));
+    }
+    answers
+}
+
+#[test]
+fn the_only_repository_needs_no_guess() {
+    // Chief answers in a project without code; the member's one repository is in another.
+    let notes = candidate("Notes", &[]);
+    let site = candidate("Site", &["acme/site"]);
+    let (home, holder) = (notes.id, site.id);
+    let candidates = [notes, site];
+    let repositories = repositories(&candidates);
+    let brief = "Fix the typo in the README";
+    let route = |answers: &Answers| choose(home, brief, &candidates, &repositories, answers);
+    for score in [0.0, 0.38, 0.64, 0.75, 1.0] {
+        assert_eq!(route(&scores(0.9, 0.6, &[score])), Ok(holder), "{score}");
+    }
+    assert_eq!(route(&scores(0.9, 0.21, &[0.38])), Ok(holder));
+    // Without a decision model the brief need not name it either.
+    assert_eq!(route(&named_repositories(brief, &repositories)), Ok(holder));
+
+    // A clear sign that the source is somewhere else still holds the request.
+    for complete in [0.1, 0.2] {
+        let held = route(&scores(0.9, complete, &[0.75])).unwrap_err();
+        assert_eq!(held["routingReason"], "repositories_incomplete");
+    }
+    // Work that clearly needs no code stays where it was asked.
+    assert_eq!(route(&scores(0.2, 0.6, &[0.38])), Ok(home));
+}
+
+#[test]
+fn only_a_project_nothing_else_settled_is_assumed() {
+    assert!(assumes(&scores(0.9, 0.9, &[0.79])));
+    assert!(!assumes(&scores(0.9, 0.6, &[0.8])));
+    assert!(!assumes(&scores(0.9, 0.6, &[0.1, 0.9])));
+    // Work that clearly needs no code stays at home whatever the repositories are.
+    assert!(!assumes(&scores(0.2, 0.6, &[0.38])));
+}
+
+#[test]
+fn a_second_repository_keeps_the_choice_with_the_model() {
+    let site = candidate("Site", &["acme/site"]);
+    let app = candidate("App", &["acme/app"]);
+    let (home, brief) = (site.id, "Fix the typo in the README");
+    let both = [site.clone(), app];
+    let answers = scores(0.9, 0.6, &[0.75, 0.75]);
+    let held = choose(home, brief, &both, &repositories(&both), &answers).unwrap_err();
+    assert_eq!(held["routingReason"], "repositories_unidentified");
+
+    // The same when the second one is in a project this ask cannot use.
+    let in_reach = [site];
+    let repositories = repositories(&in_reach);
+    let route = |others: &[&str]| {
+        let others = others.iter().map(|name| (*name).to_owned()).collect();
+        let answers = scores(0.9, 0.6, &[0.75]);
+        super::choose(home, brief, &in_reach, &repositories, &others, &answers)
+    };
+    assert_eq!(
+        route(&["acme/app"]).unwrap_err()["routingReason"],
+        "repositories_unidentified"
+    );
+    assert_eq!(route(&["acme/site"]), Ok(home));
+}
+
+#[test]
+fn the_check_reads_the_members_own_words_beside_the_brief() {
+    let site = [candidate("Site", &["acme/site"])];
+    let brief = "Rename the heading";
+    let said = |request: &str, reply| Said {
+        request: Some(request.to_owned()),
+        reply,
+        ..Said::default()
+    };
+    let alone = prompt(brief, &Said::default(), &site);
+    assert!(!alone.contains("member request"), "{alone}");
+
+    let both = prompt(
+        brief,
+        &said("In the repository site: rename it", None),
+        &site,
+    );
+    let (before, words) = both.split_once("source=\"member request\"").unwrap();
+    assert!(before.contains(brief));
+    assert!(words.contains("In the repository site: rename it"));
+
+    // An answer on a question card follows them.
+    let answered = said(
+        "Rename the heading",
+        Some(delivery_gate::Reply {
+            question: "Which heading?".into(),
+            answer: "The one on the start page.".into(),
+        }),
+    );
+    let both = prompt(brief, &answered, &site);
+    let (_, reply) = both.split_once("source=\"hamster question\"").unwrap();
+    assert!(reply.contains("Which heading?"), "{reply}");
+    assert!(reply.contains("The one on the start page."), "{reply}");
+
+    // A long message keeps its start and its end.
+    let long = format!("Start. {} The end.", "word ".repeat(20_000));
+    let bounded = prompt(brief, &said(&long, None), &site);
+    assert!(bounded.chars().count() < alone.chars().count() + 7_000);
+    assert!(bounded.contains("Start.") && bounded.contains("The end."));
 }

@@ -103,6 +103,14 @@ class CheckScopeTest(unittest.TestCase):
         export, _ = jobs(['apps/agent/extensions/otlp-export/src/lib.rs'])
         self.assertEqual(export, {'agent_runtime', 'model_broker', 'studio_runtime', 'studio_database', 'system_runtime'})
 
+    def test_agent_files_a_system_test_reads_also_run_it(self):
+        for path in check_scope.SYSTEM_PINNED_AGENT_PATHS:
+            selected, _ = jobs([path])
+            self.assertEqual(selected, {'agent_runtime', 'system_runtime'}, path)
+            self.assertTrue((ROOT / path).is_file(), path)
+        other, _ = jobs(['apps/agent/src/minion.rs'])
+        self.assertEqual(other, {'agent_runtime'})
+
     def test_profiles_sandbox_access_compiles_in_also_run_it(self):
         for path in check_scope.SANDBOX_ACCESS_PROFILES:
             selected, _ = jobs([path])

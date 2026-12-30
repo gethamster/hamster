@@ -602,6 +602,52 @@ async function errorMute(width, manager = true) {
   } finally { await page.close(); }
 }
 
+async function longUnit(width) {
+  const units = { long: "{organization_member_notification_preference}", plain: "1", short: "ms" };
+  const page = await fixture(width, { list: (route, path, params) => path === "metrics/series"
+    ? body(route, { step_seconds: 60, attributes: [], series: [{ label: "", points: [20, 35, 28].map((value, i) => ({ timestamp: new Date(now - (30 - i) * minute).toISOString(), value })) }] })
+    : body(route, { items: Object.entries(units).map(([name, unit]) => ({ name, type: "gauge", unit })) }) });
+  try {
+    const plot = {}, scale = {};
+    for (const [name, unit] of Object.entries(units)) {
+      await page.goto(`${origin}#${new URLSearchParams({ signals: "", view: "metrics", signal: JSON.stringify([name, "gauge", unit]) })}`);
+      const detail = page.getByRole("region", { name: "Metric details" });
+      await detail.getByRole("heading", { name, exact: true }).waitFor();
+      await detail.locator(".signal-chart-plot svg").first().waitFor();
+      const chart = await detail.locator(".signal-chart").boundingBox();
+      plot[name] = (await detail.locator(".signal-chart-plot").boundingBox()).width / chart.width;
+      scale[name] = (await detail.locator(".signal-chart-scale").innerText()).replace(/\s+/g, " ").trim();
+      await capture(page, `unit-${name}`);
+    }
+    assert.ok(plot.long > 0.5, `A long unit leaves the chart most of its width, got ${plot.long}`);
+    assert.ok(plot.short > plot.long, "A short unit takes no more room than it needs");
+    assert.deepEqual([scale.plain, scale.short], ["35 20", "35 ms 20 ms"], "The unit 1 is not printed");
+  } finally { await page.close(); }
+}
+
+async function errorRows(width) {
+  const items = [
+    { ...entries.errors, event_id: "error-1", error_code: "lock_renewal_failed", message: "" },
+    { ...entries.errors, event_id: "error-2", error_code: "write_failed", message: "duplicate key value violates a unique constraint ".repeat(20) },
+  ];
+  const page = await fixture(width, { list: (route, path) => body(route, { items: path === "errors" ? items : [] }) });
+  try {
+    await page.goto(`${origin}#signals&view=errors`);
+    const row = page.getByRole("button", { name: "Open lock_renewal_failed", exact: true });
+    await row.waitFor();
+    const long = page.getByRole("row").filter({ hasText: "duplicate key" });
+    const time = long.locator("time").filter({ visible: true });
+    assert.equal(await time.evaluate(element => element.getClientRects().length), 1, "Last seen stays on one line beside a long message");
+    const cdp = await page.context().newCDPSession(page);
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const button = nodes.find(node => node.role?.value === "button" && node.name?.value.startsWith("Open duplicate key"));
+    assert.equal(button.description?.value ?? "", width === 390 ? await time.innerText() : "", "A phone row's button says when, once");
+    await capture(page, "error-rows");
+    await row.click();
+    await page.getByRole("region", { name: "Error details" }).getByRole("heading", { name: "lock_renewal_failed", exact: true }).waitFor();
+  } finally { await page.close(); }
+}
+
 const failures = [];
 let matched = 0;
 try {
@@ -615,6 +661,8 @@ try {
       ]),
       ["empty page errors: links", () => emptyErrorsLinks(width)],
       ["empty words", () => emptyWords(width)],
+      ["long, plain and short units", () => longUnit(width)],
+      ["error rows", () => errorRows(width)],
       ["empty page: stops on a match", () => emptyPage(width, "traces", 3, "match")],
       ["empty page: retries a failed page", () => emptyPage(width, "traces", 2, "failure")],
       ["error detail retry", () => errorRetry(width)],

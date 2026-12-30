@@ -9,11 +9,13 @@
 use super::{
     Caller, Channel, admit,
     document::{self, Attestation, Fact, Meta, Origin},
+    run_snapshot,
     store::{self, Change, Scope},
 };
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    evidence_support::readable,
     knowledge_files::Storage,
 };
 use chrono::{NaiveDate, Utc};
@@ -26,12 +28,16 @@ use uuid::Uuid;
 pub const LEASE_SECONDS: i32 = 600;
 /// Concurrent dreaming runs across the installation.
 pub const MAX_ACTIVE: i64 = 2;
-/// Evidence items one run considers.
+/// Most evidence items one run considers: fewer when their text is long ([`readable`]).
 pub const BATCH: i64 = 20;
 /// Failed or rejected runs before evidence is marked failed rather than retried.
 pub const MAX_ATTEMPTS: i64 = 3;
 /// Background cadence for an owner with pending evidence.
 pub const CADENCE_HOURS: i32 = 6;
+/// Joins evidence `e` to the project it was said in, where a run can work for its owner: not
+/// archived, which leaves a project readable but takes no message, and still readable by them.
+/// Whether a run starts and where it goes both ask this, so none starts without a place to go.
+const RUN_PROJECT: &str = "JOIN agent_conversations c ON c.id=e.conversation_id JOIN projects p ON p.id=c.project_id AND p.archived_at IS NULL AND authz_permission_valid(c.org_id,e.owner_id,c.project_id,'read',false,ARRAY[]::uuid[])";
 pub const MAX_CHANGES: usize = 20;
 pub const MAX_LESSONS: usize = 3;
 
@@ -98,7 +104,10 @@ const TICK: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The background loop every Studio entrypoint runs: one `tick` every `TICK`. A failed step is
 /// logged and retried; claims are leased, so concurrent replicas never run one owner twice.
-pub async fn run(state: AppState) {
+/// `state` works on the background pool. Runs are sent as `sender`, on the pool every other
+/// agent message uses: a send holds one connection while it reaches the agent and uses others
+/// meanwhile, which a background pool of one connection cannot give it.
+pub async fn run(state: AppState, sender: AppState) {
     // Once per installation: a start that finds no order for it reads one empty table.
     for separated in [
         separate_unanswered(&state).await,
@@ -113,11 +122,11 @@ pub async fn run(state: AppState) {
         }
     }
     loop {
-        if let Err(error) = tick(&state).await {
+        if let Err(error) = tick(&state, &sender).await {
             tracing::warn!(%error, "Private memory dreaming step pending");
         }
         // Project vocabulary runs share this loop with their own limits (ADR 0012).
-        if let Err(error) = crate::vocabulary::dreaming::tick(&state).await {
+        if let Err(error) = crate::vocabulary::dreaming::tick(&state, &sender).await {
             tracing::warn!(%error, "Vocabulary dreaming step pending");
         }
         tokio::time::sleep(TICK).await;
@@ -125,12 +134,13 @@ pub async fn run(state: AppState) {
 }
 
 /// One background step: reconcile leases and retention, then claim and dispatch at most one run.
-pub async fn tick(state: &AppState) -> AppResult<()> {
+pub async fn tick(state: &AppState, sender: &AppState) -> AppResult<()> {
     expire_leases(state).await?;
     super::evidence::expire(state).await?;
-    retry_pending(state).await?;
+    retry_pending(sender).await?;
+    probe_set_aside(state).await?;
     if let Some(run) = claim(state).await? {
-        dispatch(state, &run).await?;
+        dispatch(sender, &run).await?;
     }
     Ok(())
 }
@@ -168,7 +178,7 @@ async fn release(tx: &mut Transaction<'_, Postgres>, run: Uuid, ended: Ended) ->
 
 /// Evidence a run may lease: waiting, and not set aside. Evidence is tried at most
 /// `MAX_ATTEMPTS` times in all. What only judged proposals used up is deleted; what other runs
-/// used up is set aside with its text until its retention ends.
+/// used up is set aside with its text, until a run is answered ([`take_up`]) or its retention ends.
 pub(super) fn ready() -> String {
     format!("state='pending' AND attempts+unanswered<{MAX_ATTEMPTS}")
 }
@@ -176,6 +186,34 @@ pub(super) fn ready() -> String {
 /// Evidence set aside after runs that gave no answer.
 pub(super) fn aside() -> String {
     format!("state='pending' AND attempts+unanswered>={MAX_ATTEMPTS}")
+}
+
+/// A run was answered, so runs reach the model again: the owner's evidence gets back the tries
+/// that runs without an answer used up. What was set aside comes back oldest first, and only as
+/// much as leaves a batch of room for new text under `PENDING_LIMIT`, so nothing is dropped for
+/// it; a later answer brings the rest.
+async fn take_up(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> AppResult<()> {
+    let (ready, aside) = (ready(), aside());
+    // Text being captured or dropped at this moment is left for the next answer.
+    let taken_up = sqlx::query(&format!("WITH run AS (SELECT org_id,owner_id FROM memory_dream_runs WHERE id=$1) UPDATE memory_evidence SET unanswered=0 WHERE id IN (SELECT id FROM memory_evidence WHERE (org_id,owner_id)=(SELECT org_id,owner_id FROM run) AND state='pending' AND unanswered>0 ORDER BY ({aside}),captured_at,id LIMIT GREATEST(0,$2-(SELECT count(*) FROM memory_evidence WHERE (org_id,owner_id)=(SELECT org_id,owner_id FROM run) AND {ready} AND unanswered=0)) FOR UPDATE SKIP LOCKED)"))
+        .bind(run).bind(super::evidence::PENDING_LIMIT - BATCH).execute(&mut **tx).await?.rows_affected();
+    if taken_up > 0 {
+        tracing::info!(%run, taken_up, "Evidence from runs that gave no answer waits for a run again");
+    }
+    Ok(())
+}
+
+/// An owner with nothing but set-aside evidence starts no run that could show the fault is gone.
+/// A day after the last run, the oldest item may be tried once more: an answer takes up the rest
+/// ([`take_up`]), and no answer sets the item aside for another day.
+async fn probe_set_aside(state: &AppState) -> AppResult<()> {
+    let ready = ready();
+    let probed = sqlx::query(&format!("WITH probe AS (SELECT DISTINCT ON (a.org_id,a.owner_id) a.id,a.org_id,a.owner_id FROM memory_evidence a WHERE a.state='pending' AND a.attempts+a.unanswered>=$1 AND NOT EXISTS(SELECT 1 FROM memory_evidence WHERE org_id=a.org_id AND owner_id=a.owner_id AND {ready}) AND NOT EXISTS(SELECT 1 FROM memory_dream_runs r WHERE r.org_id=a.org_id AND r.owner_id=a.owner_id AND r.created_at>now()-interval '1 day') ORDER BY a.org_id,a.owner_id,a.captured_at,a.id), due AS (UPDATE memory_dream_owners d SET next_due_at=LEAST(d.next_due_at,now()) FROM probe WHERE d.org_id=probe.org_id AND d.owner_id=probe.owner_id) UPDATE memory_evidence e SET unanswered=$1-1-e.attempts FROM probe WHERE e.id=probe.id"))
+        .bind(MAX_ATTEMPTS).execute(&state.pool).await?.rows_affected();
+    if probed > 0 {
+        tracing::info!(owners = probed, "Trying one set-aside memory item again");
+    }
+    Ok(())
 }
 
 /// Evidence still waiting from before runs without an answer were counted apart carries them as
@@ -248,8 +286,11 @@ pub(crate) async fn claim(state: &AppState) -> AppResult<Option<Run>> {
     sqlx::query("UPDATE memory_evidence e SET state='revoked',excerpt=NULL WHERE e.org_id=$1 AND e.owner_id=$2 AND e.state='pending' AND NOT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=e.conversation_id AND c.creator_id=e.owner_id AND c.org_id=e.org_id)")
         .bind(scope.org).bind(scope.owner).execute(&mut *tx).await?;
     let head = store::lock(&mut tx, scope).await?;
-    let evidence: Vec<Uuid> = sqlx::query_scalar(&format!("SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
+    // An owner with no text in a project a run can work in ([`RUN_PROJECT`]) has no place for
+    // one: the text waits, and no try is used up.
+    let waiting: Vec<(Uuid, String)> = sqlx::query_as(&format!("SELECT id,COALESCE(excerpt,'') FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} AND EXISTS(SELECT 1 FROM memory_evidence e {RUN_PROJECT} WHERE e.org_id=$1 AND e.owner_id=$2 AND e.state='pending') ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
         .bind(scope.org).bind(scope.owner).bind(BATCH).fetch_all(&mut *tx).await?;
+    let evidence = readable(waiting);
     if evidence.is_empty() {
         tx.commit().await?;
         return Ok(None);
@@ -265,6 +306,7 @@ pub(crate) async fn claim(state: &AppState) -> AppResult<Option<Run>> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    tracing::info!(run = %id, evidence = evidence.len(), "Private memory run claimed");
     Ok(Some(Run { id, scope }))
 }
 
@@ -292,14 +334,15 @@ If the proposal is rejected or stale, stop; System schedules a later run."
 }
 
 /// The project whose Chief sandbox runs this dream: where the owner most recently said
-/// something this run consolidates. Every conversation belongs to a project or a thread,
-/// so a run reasons in a project's workspace like any Chief session, never on the host.
+/// something this run consolidates, else something that waits for a later run, in a project a run
+/// can work in ([`RUN_PROJECT`]). Every conversation belongs to a project or a thread, so a run
+/// reasons in a project's workspace like any Chief session, never on the host.
 async fn run_project(state: &AppState, run: &Run) -> AppResult<Uuid> {
-    let project: Option<Uuid> = sqlx::query_scalar("SELECT c.project_id FROM memory_dream_runs d JOIN memory_evidence e ON e.id=ANY(d.evidence_ids) JOIN agent_conversations c ON c.id=e.conversation_id WHERE d.id=$1 AND c.project_id IS NOT NULL AND authz_permission_valid(c.org_id,d.owner_id,c.project_id,'read',false,ARRAY[]::uuid[]) ORDER BY e.captured_at DESC LIMIT 1")
+    let project: Option<Uuid> = sqlx::query_scalar(&format!("SELECT c.project_id FROM memory_dream_runs d JOIN memory_evidence e ON e.org_id=d.org_id AND e.owner_id=d.owner_id AND (e.id=ANY(d.evidence_ids) OR e.state='pending') {RUN_PROJECT} WHERE d.id=$1 ORDER BY e.id=ANY(d.evidence_ids) DESC,e.captured_at DESC,e.id DESC LIMIT 1"))
         .bind(run.id).fetch_optional(&state.pool).await?.flatten();
     project.ok_or_else(|| {
         AppError::Unavailable(
-            "None of this run's evidence is in a project the owner can still read.".into(),
+            "None of the owner's waiting evidence is in a live project they can still read.".into(),
         )
     })
 }
@@ -351,6 +394,7 @@ async fn send(
                 .bind(run)
                 .execute(&state.pool)
                 .await?;
+            tracing::info!(%run, %conversation, "Private memory run sent");
             Ok(())
         }
         Err(
@@ -488,6 +532,8 @@ struct Claimed {
     revision: Option<Uuid>,
     suppression_sequence: i64,
     evidence: Vec<Uuid>,
+    /// The run got its snapshot, and with it its texts.
+    given: bool,
     proposal: Option<String>,
     outcome: Option<Value>,
 }
@@ -498,7 +544,7 @@ async fn load_run(
     run: Uuid,
 ) -> AppResult<Claimed> {
     let scope = caller.scope();
-    let row = sqlx::query("SELECT state,lease_until>now() AS live,conversation_id,snapshot_revision,suppression_sequence,evidence_ids,proposal_sha256,outcome FROM memory_dream_runs WHERE id=$1 AND org_id=$2 AND owner_id=$3 FOR UPDATE")
+    let row = sqlx::query("SELECT state,lease_until>now() AS live,conversation_id,snapshot_revision,suppression_sequence,evidence_ids,snapshot_given_at IS NOT NULL AS given,proposal_sha256,outcome FROM memory_dream_runs WHERE id=$1 AND org_id=$2 AND owner_id=$3 FOR UPDATE")
         .bind(run).bind(scope.org).bind(scope.owner).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
     let claimed = Claimed {
         scope,
@@ -508,6 +554,7 @@ async fn load_run(
         revision: row.get("snapshot_revision"),
         suppression_sequence: row.get("suppression_sequence"),
         evidence: row.get("evidence_ids"),
+        given: row.get("given"),
         proposal: row.get("proposal_sha256"),
         outcome: row.get("outcome"),
     };
@@ -527,12 +574,15 @@ pub(crate) const DIRECT: &str = "memory.dream_direct";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunRef {
     run_id: Uuid,
+    /// Titles of facts the snapshot named without their details.
+    #[serde(default)]
+    facts: Vec<String>,
 }
 
-struct Excerpt {
-    id: Uuid,
-    text: String,
-    captured: chrono::DateTime<Utc>,
+pub(super) struct Excerpt {
+    pub(super) id: Uuid,
+    pub(super) text: String,
+    pub(super) captured: chrono::DateTime<Utc>,
 }
 
 async fn excerpts(
@@ -540,9 +590,11 @@ async fn excerpts(
     scope: Scope,
     run: Uuid,
 ) -> AppResult<Vec<Excerpt>> {
-    // Evidence whose conversation the owner can no longer read is not offered.
-    let rows = sqlx::query("SELECT e.id,e.excerpt,e.captured_at FROM memory_evidence e JOIN agent_conversations c ON c.id=e.conversation_id AND c.org_id=e.org_id AND c.creator_id=e.owner_id WHERE e.org_id=$1 AND e.owner_id=$2 AND e.run_id=$3 AND e.state='claimed' AND e.excerpt IS NOT NULL ORDER BY e.captured_at,e.id")
-        .bind(scope.org).bind(scope.owner).bind(run).fetch_all(&mut **tx).await?;
+    // Evidence whose conversation the owner can no longer read is not offered, nor what Try again
+    // sent once more, which older versions kept: the message itself is evidence where it was typed.
+    let rows = sqlx::query("SELECT e.id,e.excerpt,e.captured_at FROM memory_evidence e JOIN agent_conversations c ON c.id=e.conversation_id AND c.org_id=e.org_id AND c.creator_id=e.owner_id WHERE e.org_id=$1 AND e.owner_id=$2 AND e.run_id=$3 AND e.state='claimed' AND e.excerpt IS NOT NULL AND NOT starts_with(e.source_operation_id,$4) ORDER BY e.captured_at,e.id")
+        .bind(scope.org).bind(scope.owner).bind(run).bind(crate::provider_models::fallback::RETRY)
+        .fetch_all(&mut **tx).await?;
     Ok(rows
         .iter()
         .map(|r| Excerpt {
@@ -575,25 +627,22 @@ pub(crate) async fn snapshot(
     let facts = store::all(&mut tx, run.scope).await?;
     let evidence = excerpts(&mut tx, run.scope, input.run_id).await?;
     tx.commit().await?;
+    tracing::info!(run = %input.run_id, "Private memory run taken by the agent");
     let objects: Vec<Value> = facts.iter().map(|f| f.object.clone()).collect();
     let facts = store::read_many(storage, &objects).await?;
-    Ok(json!({
-        "runId": input.run_id,
-        "revision": run.revision,
-        "today": Utc::now().date_naive(),
-        "facts": facts.iter().map(|f| json!({"factId":f.meta.fact,"version":f.meta.version,"origin":f.meta.origin.as_str(),
-            "protected":f.meta.protected,"title":f.title,"body":f.body,"validUntil":f.meta.valid_until})).collect::<Vec<_>>(),
-        "evidence": evidence.iter().map(|e| json!({"evidenceId":e.id,"kind":"human_message","capturedAt":e.captured,"text":e.text})).collect::<Vec<_>>(),
-        "limits": {"maxChanges":MAX_CHANGES,"maxLessons":MAX_LESSONS},
-        "proposalShape": {
-            "changes":[
-                {"action":"create","title":"short label","body":"one durable fact","evidence":["evidenceId"],"validUntil":"YYYY-MM-DD (optional)","supersedes":["factId retired in this proposal (optional)"]},
-                {"action":"update","factId":"…","expectedVersion":1,"title":"…","body":"…","evidence":["evidenceId"]},
-                {"action":"retire","factId":"…","expectedVersion":1,"reason":"…","evidence":["evidenceId"]}],
-            "lessons":[{"title":"…","body":"reusable practice","appliesTo":["the work it changes (required)"],"evidence":["evidenceId"]}],
-            "noChange":{"reason":"why nothing durable was found"}
-        },
-    }))
+    if !input.facts.is_empty() {
+        return Ok(run_snapshot::details(input.run_id, &input.facts, &facts));
+    }
+    let answer = run_snapshot::render(input.run_id, run.revision, &evidence, &facts).ok_or_else(|| {
+        AppError::Conflict("The run's texts are too large for one snapshot. Stop here; they are kept, and System schedules a later run.".into())
+    })?;
+    sqlx::query(
+        "UPDATE memory_dream_runs SET snapshot_given_at=now() WHERE id=$1 AND state='proposing'",
+    )
+    .bind(input.run_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(answer)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -715,8 +764,17 @@ pub(crate) async fn propose(
             "message":"Memory changed after the snapshot; System will re-snapshot in a later run."});
         sqlx::query("UPDATE memory_dream_runs SET state='stale',proposal_sha256=$2,outcome=$3,updated_at=now() WHERE id=$1")
             .bind(proposal.run_id).bind(&fingerprint).bind(&outcome).execute(&mut *tx).await?;
+        take_up(&mut tx, proposal.run_id).await?;
         tx.commit().await?;
+        tracing::info!(run = %proposal.run_id, outcome = "stale", "Private memory run finished");
         return Ok(outcome);
+    }
+    if !run.given {
+        // An answer settles the run's texts and deletes them, so it counts only once they were given.
+        return Err(AppError::Invalid(
+            "Nothing was recorded: this run did not get its texts yet. Call memory_dream_snapshot with this runId and without `facts`, read it, then answer."
+                .into(),
+        ));
     }
     let evidence = excerpts(&mut tx, run.scope, proposal.run_id).await?;
     let verified = verify(&mut tx, storage, &run, &proposal, &evidence).await?;
@@ -747,7 +805,11 @@ pub(crate) async fn propose(
             )
             .await
         }
-        Ok(Verified::Apply(changes, lessons)) => {
+        Ok(Verified::Apply(changes, lessons, left_out)) => {
+            if !left_out.at.is_empty() {
+                // Which sentences and why, never their text.
+                tracing::info!(run = %proposal.run_id, left_out = left_out.at.len(), stored = changes.len() + lessons.len(), items = ?left_out.at, reason = UNSUPPORTED, "Memory learning stored the rest of a round and left these out");
+            }
             let summary: Vec<Value> = changes
                 .iter()
                 .map(|c| match c {
@@ -774,9 +836,15 @@ pub(crate) async fn propose(
             };
             let offers =
                 super::lessons::offer(&mut tx, run.scope, proposal.run_id, &lessons).await?;
+            let skipped: Vec<Value> = left_out
+                .at
+                .iter()
+                .map(|at| json!({"at":at,"reason":UNSUPPORTED}))
+                .collect();
             let outcome = json!({"runId":proposal.run_id,"outcome":"applied","revision":revision,
-                "changes":summary,"lessonOffers":offers,
-                "summary":{"outcome":"applied","changes":summary.len(),"lessonOffers":offers.len()}});
+                "changes":summary,"lessonOffers":offers,"leftOut":skipped,
+                "summary":{"outcome":"applied","changes":summary.len(),"lessonOffers":offers.len(),"leftOut":skipped.len()}});
+            wait_again(&mut tx, proposal.run_id, &left_out.waiting).await?;
             settle(tx, proposal.run_id, &fingerprint, "applied", outcome, true).await
         }
     }
@@ -791,24 +859,68 @@ async fn settle(
     outcome: Value,
     consumed: bool,
 ) -> AppResult<Value> {
-    sqlx::query("UPDATE memory_dream_runs SET state=$2,proposal_sha256=$3,outcome=$4,updated_at=now() WHERE id=$1")
-        .bind(run).bind(state).bind(fingerprint).bind(&outcome).execute(&mut *tx).await?;
+    let seconds: i64 = sqlx::query_scalar("UPDATE memory_dream_runs SET state=$2,proposal_sha256=$3,outcome=$4,updated_at=now() WHERE id=$1 RETURNING extract(epoch FROM now()-created_at)::bigint")
+        .bind(run).bind(state).bind(fingerprint).bind(&outcome).fetch_one(&mut *tx).await?;
     if consumed {
         sqlx::query("UPDATE memory_evidence SET state='settled',outcome=$2,excerpt=NULL WHERE run_id=$1 AND state='claimed'")
             .bind(run).bind(state).execute(&mut *tx).await?;
     } else {
         release(&mut tx, run, Ended::Judged).await?;
     }
+    take_up(&mut tx, run).await?;
     tx.commit().await?;
+    tracing::info!(%run, outcome = state, seconds, "Private memory run finished");
     Ok(outcome)
+}
+
+/// Why a sentence is left out: it is worded too freely for the text it cites.
+const UNSUPPORTED: &str = "the cited evidence does not support this";
+
+/// Items worded too freely for the text they cite. Each costs only itself.
+#[derive(Default)]
+struct LeftOut {
+    /// Where they stood in the proposal.
+    at: Vec<String>,
+    /// The texts they cite. Once checked: those no stored item cites, which wait for a later run.
+    waiting: BTreeSet<Uuid>,
+    /// Facts they were to replace, which stay.
+    replaced: BTreeSet<Uuid>,
+}
+
+impl LeftOut {
+    fn add(&mut self, at: String, evidence: &[Uuid], replaced: &[Uuid]) {
+        self.at.push(at);
+        self.waiting.extend(evidence);
+        self.replaced.extend(replaced);
+    }
+
+    fn reasons(&self) -> impl Iterator<Item = String> + '_ {
+        self.at.iter().map(|at| format!("{at}: {UNSUPPORTED}."))
+    }
+}
+
+/// The texts of left-out items wait for a later run, and this one counts as an attempt.
+async fn wait_again(
+    tx: &mut Transaction<'_, Postgres>,
+    run: Uuid,
+    texts: &BTreeSet<Uuid>,
+) -> AppResult<()> {
+    if texts.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = texts.iter().copied().collect();
+    sqlx::query("UPDATE memory_evidence SET attempts=attempts+1,run_id=NULL,state=CASE WHEN attempts+1>=$3 THEN 'failed' ELSE 'pending' END,excerpt=CASE WHEN attempts+1>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed' AND id=ANY($2)")
+        .bind(run).bind(&ids).bind(MAX_ATTEMPTS).execute(&mut **tx).await?;
+    Ok(())
 }
 
 enum Verified {
     NoChange(String),
-    Apply(Vec<Change>, Vec<Lesson>),
+    Apply(Vec<Change>, Vec<Lesson>, LeftOut),
 }
 
-/// Deterministic verification of the whole batch. Any invalid item rejects all of it.
+/// Deterministic verification of the whole batch. An item worded too freely for the text it cites
+/// is left out alone; any other invalid item rejects all of it.
 async fn verify(
     tx: &mut Transaction<'_, Postgres>,
     storage: &Storage,
@@ -862,6 +974,10 @@ async fn verify(
         |ids: &[Uuid]| -> Vec<String> { ids.iter().map(|id| format!("evidence:{id}")).collect() };
     let mut targets = BTreeSet::new();
     let mut changes = Vec::new();
+    let mut lessons = Vec::new();
+    let mut left_out = LeftOut::default();
+    // The texts that stored items cite.
+    let mut used: BTreeSet<Uuid> = BTreeSet::new();
     let mut digests: BTreeSet<String> = store::all(tx, run.scope)
         .await?
         .into_iter()
@@ -912,7 +1028,7 @@ async fn verify(
                 let Some(text) = cited(evidence, &mut reasons, &at) else {
                     continue;
                 };
-                if !check_wording(
+                match check_wording(
                     tx,
                     run.scope,
                     &title,
@@ -925,7 +1041,12 @@ async fn verify(
                 )
                 .await?
                 {
-                    continue;
+                    Wording::Sound => used.extend(evidence),
+                    Wording::Refused => continue,
+                    Wording::Unsupported => {
+                        left_out.add(at, evidence, supersedes);
+                        continue;
+                    }
                 }
                 for old in supersedes {
                     if !proposal
@@ -994,7 +1115,7 @@ async fn verify(
                     continue;
                 };
                 digests.remove(&current.digest);
-                if !check_wording(
+                match check_wording(
                     tx,
                     run.scope,
                     &title,
@@ -1007,7 +1128,13 @@ async fn verify(
                 )
                 .await?
                 {
-                    continue;
+                    Wording::Sound => used.extend(evidence),
+                    Wording::Refused => continue,
+                    Wording::Unsupported => {
+                        digests.insert(current.digest.clone());
+                        left_out.add(at, evidence, &[]);
+                        continue;
+                    }
                 }
                 let mut fact = store::read(storage, &current.object).await?;
                 fact.meta.version += 1;
@@ -1043,16 +1170,28 @@ async fn verify(
         if document::instruction_like(&lesson.body) || document::instruction_like(&lesson.title) {
             reasons.push(format!("{at}: instruction-like content is refused."));
         } else if document::support(&lesson.body, &text) < document::SUPPORTED {
-            reasons.push(format!(
-                "{at}: the cited evidence does not support this lesson."
-            ));
+            left_out.add(at, &lesson.evidence, &[]);
+        } else {
+            used.extend(&lesson.evidence);
+            lessons.push(lesson.clone());
         }
     }
-    if reasons.is_empty() {
-        Ok(Ok(Verified::Apply(changes, proposal.lessons.clone())))
-    } else {
-        Ok(Err(reasons))
+    // A fact stays when what was to replace it is left out.
+    changes.retain_mut(|change| match change {
+        Change::Remove(id) => !left_out.replaced.contains(&*id),
+        Change::Put(fact) => {
+            fact.meta
+                .supersedes
+                .retain(|id| !left_out.replaced.contains(id));
+            true
+        }
+    });
+    if !reasons.is_empty() || (changes.is_empty() && lessons.is_empty()) {
+        reasons.extend(left_out.reasons());
+        return Ok(Err(reasons));
     }
+    left_out.waiting.retain(|id| !used.contains(id));
+    Ok(Ok(Verified::Apply(changes, lessons, left_out)))
 }
 
 fn wording(
@@ -1084,6 +1223,14 @@ fn wording(
     }
 }
 
+enum Wording {
+    Sound,
+    /// Its reason rejects the whole batch.
+    Refused,
+    /// Worded too freely for the text it cites: only this item is left out.
+    Unsupported,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn check_wording(
     tx: &mut Transaction<'_, Postgres>,
@@ -1095,14 +1242,10 @@ async fn check_wording(
     digests: &mut BTreeSet<String>,
     at: &str,
     reasons: &mut Vec<String>,
-) -> AppResult<bool> {
+) -> AppResult<Wording> {
     let before = reasons.len();
     if document::instruction_like(body) || document::instruction_like(title) {
         reasons.push(format!("{at}: instruction-like content is refused."));
-    } else if document::support(body, evidence_text) < document::SUPPORTED {
-        reasons.push(format!(
-            "{at}: the cited evidence does not support this fact."
-        ));
     }
     if store::suppressed(tx, scope, body, evidence_refs)
         .await?
@@ -1112,8 +1255,15 @@ async fn check_wording(
             "{at}: the person forgot this; it cannot be re-learned automatically."
         ));
     }
+    if reasons.len() == before && document::support(body, evidence_text) < document::SUPPORTED {
+        return Ok(Wording::Unsupported);
+    }
     if !digests.insert(document::digest(body)) {
         reasons.push(format!("{at}: this fact is already remembered."));
     }
-    Ok(reasons.len() == before)
+    Ok(if reasons.len() == before {
+        Wording::Sound
+    } else {
+        Wording::Refused
+    })
 }

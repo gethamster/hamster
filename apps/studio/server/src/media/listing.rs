@@ -1,6 +1,6 @@
 //! A target's media: what the change review screen, a Releases build and (later) a thread's
 //! timeline and MCP reads list.
-use super::{Access, Attachment, Item, TargetRef, access};
+use super::{Access, Attachment, Item, Readers, Source, TargetRef, access};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -18,7 +18,8 @@ pub(crate) struct Shown {
 
 /// The ready items attached to `target` of `project`, oldest attachment first, for `actor`,
 /// who must be able to read the target ([`Access::Read`]). A target they cannot read is
-/// `NotFound`, so its media is never told apart from no media.
+/// `NotFound`, so its media is never told apart from no media. A thread's items sent only
+/// where they may not read are left out ([`super::withheld`]).
 pub(crate) async fn on_target(
     state: &AppState,
     actor: Uuid,
@@ -41,7 +42,16 @@ pub(crate) async fn on_target(
     .bind(project)
     .fetch_all(&state.pool)
     .await?;
-    let attachments: Vec<Attachment> = rows.iter().map(access::attachment).collect();
+    let mut attachments: Vec<Attachment> = rows.iter().map(access::attachment).collect();
+    if let TargetRef::Thread(thread) = target {
+        let sent: Vec<Uuid> = attachments
+            .iter()
+            .filter(|attachment| attachment.source == Source::Composer.as_str())
+            .map(|attachment| attachment.media_id)
+            .collect();
+        let withheld = super::withheld(state, org, &sent, Readers::Members(&[actor])).await?;
+        attachments.retain(|attachment| !withheld.contains(&(attachment.media_id, *thread)));
+    }
     if attachments.is_empty() {
         return Ok(Vec::new());
     }

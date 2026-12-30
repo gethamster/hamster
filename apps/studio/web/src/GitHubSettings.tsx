@@ -11,7 +11,7 @@ import { DividedList } from './components/DividedList';
 import { sendOnboardingEvent } from './onboarding-beacon';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
-import { SettingsNote, SettingsActions, SettingsRow, SettingsStatus } from './components/SettingsSection';
+import { SettingsNote, SettingsActions, SettingsLoadError, SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { cachedSettings, rememberSettings, settingsCache, settingsKey } from './settings-cache';
 import { RepositoryPicker, type PickedRepository } from './components/RepositoryPicker';
@@ -29,6 +29,7 @@ import { toast } from './components/ui/sonner';
 import { runAction, type RunActionOptions } from './run-action';
 import { PRODUCT_NAME } from './product-name.mjs';
 import { SetupGuideLink } from './components/SetupGuideLink';
+import { dateAndTime } from './reader-dates.mjs';
 
 function useAction(initialNotice = '', initialError = '') {
   const [busy, setBusy] = useState(false);
@@ -129,17 +130,17 @@ export function GitHubAccount({ embedded = false }: { embedded?: boolean } = {})
   return <section aria-label="GitHub account" className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
     {!embedded && <PanelContentHeader title="GitHub account" />}
-    {loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError.message}</p>{!data&&!loadError.refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>void refresh()}>Try again</Button>}</div>}
+    {loadError && <SettingsLoadError message={loadError.message} onRetry={!data && !loadError.refused ? () => void refresh() : undefined} />}
     {!data && !loadError && <SettingsSkeleton label="Loading GitHub account" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? <GitHubSetupNote />} />}
     {data?.configured && <>
       <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {!data.account && <p role="alert" className="text-sm text-destructive">Connect your GitHub account. Deliveries you start cannot open pull requests on GitHub until your GitHub account is connected.</p>}
       {data.account?.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.</p>}
-      {data.account?.relinkToList && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
+      {data.account?.relinkToList && !data.account.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
       <DividedList card>
         <DetailRow icon={<GitBranch size={16} />} title={data.account?.login ?? 'Not connected'}
-          meta={data.account ? `Connected ${new Date(data.account.linkedAt).toLocaleString()}` : undefined}
+          meta={data.account ? `Connected ${dateAndTime(data.account.linkedAt)}` : undefined}
           actions={!disconnecting && <>
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), result => {
@@ -207,7 +208,7 @@ export function GitHubAppSettings() {
     };
   });
   return <section aria-label="GitHub app settings" className="grid gap-5">
-    {loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError.message}</p>{!data && !loadError.refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => void refresh()}>Try again</Button>}</div>}
+    {loadError && <SettingsLoadError message={loadError.message} onRetry={!data && !loadError.refused ? () => void refresh() : undefined} />}
     {!data && !loadError && <SettingsSkeleton label="Loading GitHub app" />}
     {(!data || (!data.app && !data.available)) && returnError && <p role="alert" className="text-sm text-destructive">{returnError}</p>}
     {data && !data.app && !data.available && <SettingsStatus label="No GitHub app configured" description={<GitHubSetupNote />} />}
@@ -516,7 +517,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     {!projectId && <PanelContentHeader title="Source" actions={data?.configured && canConnect && !waiting && <PanelAddAction label="Add source" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); }} />} />}
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
-    {loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError.message}</p>{!data&&!loadError.refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>void refresh()}>Try again</Button>}</div>}
+    {loadError && <SettingsLoadError message={loadError.message} onRetry={!data && !loadError.refused ? () => void refresh() : undefined} />}
     {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !loadError && (projectId && initialRepositories && initialRepositories.length > 0

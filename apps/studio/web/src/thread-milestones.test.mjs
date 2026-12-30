@@ -7,6 +7,7 @@ import {
   isKeyMediaCard,
   isKeyTimelineEvent,
   messageMilestone,
+  milestoneActionLabel,
   resolveMilestoneMessageIndex,
   summaryMilestones,
   threadMilestones,
@@ -453,6 +454,26 @@ test('standalone media bursts group consistently when byId is undefined (real Fo
   assert.match(asBuiltRows[0].title, /\(\+2\)$/);
   assert.equal(asBuiltRows[1].meta.startsWith('Jordan Lee'), true);
   assert.equal(asBuiltRows[2].title, 'As-built follow-up');
+});
+
+test('a hold is marked as one in its row, and a question is not', () => {
+  const rows = threadMilestones({
+    id: 't', projectId: 'p', title: 'T', members: [], records: { artifacts: [] }, conversation: [],
+    teamWork: { questions: [{ id: 'q1', question: 'Ship on Friday?', state: 'pending' }], sourceChanges: [] },
+    holds: [{ hold_id: 'h1', holds: 'release', state: 'in_force', expires_at: '2026-12-29T10:00:00Z' }],
+  }).filter(item => item.kind === 'question');
+  assert.deepEqual(rows.map(row => [row.title, row.isHold]), [['Hold on release', true], ['Ship on Friday?', undefined]]);
+});
+
+test('a row’s button says what it does for that row', () => {
+  const label = (kind, status, more) => milestoneActionLabel({ kind, status, ...more });
+  assert.equal(label('change', 'done'), 'Open');
+  assert.equal(label('change', 'wait', { waitsForChecks: true }), 'Open');
+  assert.equal(label('change', 'wait'), 'Review');
+  assert.equal(label('question', 'open'), 'Answer');
+  assert.equal(label('question', 'done'), 'View');
+  assert.equal(label('question', 'wait', { isHold: true }), 'View');
+  assert.equal(label('decision', 'wait'), 'View');
 });
 
 test('a change that a check stops names that in its row, and asks nobody to review it', () => {

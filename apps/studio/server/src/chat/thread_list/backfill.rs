@@ -74,7 +74,7 @@ pub(crate) fn intro(public_origin: &str, more_than_limit: bool) -> String {
 /// channel stays fast. The intro posts once per channel; the cards skip threads already there.
 pub(crate) fn spawn(state: &AppState, install: Install, channel: String, reader: Uuid) {
     let state = state.clone();
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("thread list backfill", async move {
         let threads = match candidates(&state.pool, install.id, &channel, reader).await {
             Ok(threads) => open(&state.pool, threads).await,
             Err(error) => {

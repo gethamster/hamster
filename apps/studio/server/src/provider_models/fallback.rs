@@ -2,6 +2,8 @@
 //! gets a link to Instance Inference, Models, and anyone else is told which admins to ask.
 //! For a person's own provider or model, that person gets a link to their own Inference.
 
+mod failed;
+
 use super::*;
 use crate::auth::CurrentUser;
 use axum::{
@@ -11,6 +13,8 @@ use axum::{
 };
 
 pub(crate) const TRY_AGAIN: &str = "Try again";
+/// How the operation of a resent message begins.
+pub(crate) const RETRY: &str = "fallback-retry:";
 pub(crate) const CHOOSE_ANOTHER: &str = "Choose another provider";
 
 const LONG_LASTING: &[&str] = &[
@@ -93,43 +97,104 @@ pub(crate) async fn offer(
     Ok(notice.map(|(text, admin)| Offer { text, admin }))
 }
 
-/// `try_again` says the conversation takes a resend here.
-fn offer_json(offer: Option<Offer>, try_again: bool) -> Value {
-    match offer {
-        Some(offer) => json!({
-            "text": offer.text,
-            "admin": offer.admin,
-            "tryAgain": try_again.then_some(TRY_AGAIN),
-        }),
-        None => json!(null),
+/// Said when Try again cannot repeat a message: nothing failed last, or Studio cannot tell
+/// which message did.
+const NOTHING_FAILED: &str =
+    "There is no failed message to try again here. Send your message again.";
+/// Said to anyone but the person whose message failed.
+const NOT_THE_WRITER: &str = "Only the person who wrote the message can try it again.";
+/// Previews sent again with a message share its first send's budget.
+const PREVIEW_BUDGET: usize = 1_500_000;
+
+/// `failed` is what Try again repeats for the conversation's latest failure, if anything.
+fn offer_json(
+    offer: Option<Offer>,
+    failed: Option<(&str, &failed::FailedMessage)>,
+    viewer: Uuid,
+) -> Value {
+    let Some(offer) = offer else {
+        return Value::Null;
+    };
+    let mine = failed.filter(|(_, message)| message.writer == viewer);
+    let text = if failed.is_some() && mine.is_none() {
+        format!("{} {NOT_THE_WRITER}", offer.text)
+    } else {
+        offer.text
+    };
+    json!({
+        "text": text,
+        "admin": offer.admin,
+        "tryAgain": mine.map(|_| TRY_AGAIN),
+        "failure": mine.map(|(failure, _)| failure),
+    })
+}
+
+/// The failure Try again belongs to, when `conversation` ended on one whose message Studio can
+/// name. A button carries it, so a late press repeats that message or nothing.
+pub(crate) async fn failure_to_retry(
+    state: &AppState,
+    conversation: Uuid,
+    viewer: Uuid,
+) -> AppResult<Option<String>> {
+    let place =
+        crate::integrations::conversations::authorized(state, viewer, conversation, "read").await?;
+    Ok(failed::latest(state, &place)
+        .await?
+        .map(|(failure, _)| failure))
+}
+
+/// Copies the agent's latest events. The caller answers from the stored ones when it cannot.
+async fn copy_latest(state: &AppState, conversation: Uuid, viewer: Uuid) {
+    use crate::integrations::conversations::{load_without_activity, transcripts};
+    let copied = async {
+        let conversation = load_without_activity(state, viewer, conversation, "comment").await?;
+        transcripts::sync(state, &conversation, viewer).await
+    };
+    if let Err(error) = copied.await {
+        tracing::info!(%error, %conversation, "latest events not copied; answering from the stored ones");
     }
 }
 
-/// Resend the last prompt. Only the person who sent it can. A Slack thread the conversation
-/// began in posts the answer, or the new failure, as it does for a message typed in Hamster.
-/// Returns the resend's operation, and its receipt carrying the resent `text`, which the page
-/// shows while it waits.
+/// Sends the message the conversation's latest turn failed on once more: its words, its files
+/// and its writer, who alone can. `failure` is the one the pressed button belongs to; a button
+/// from before buttons carried it means the latest. A Slack thread the conversation began in
+/// posts the answer, or the new failure, as it does for a message typed in Hamster. Returns the
+/// resend's operation, and its receipt carrying the resent `text` as the page shows it while it
+/// waits.
 pub(crate) async fn retry(
     state: &AppState,
     conversation: Uuid,
     actor: Uuid,
+    failure: Option<&str>,
 ) -> AppResult<(String, Value)> {
-    let (asker, chat) = last_ask(&state.pool, conversation).await?.unzip();
-    if asker.is_some_and(|asker| asker != actor) {
-        return Err(AppError::Forbidden);
+    let place =
+        crate::integrations::conversations::authorized(state, actor, conversation, "comment")
+            .await?;
+    copy_latest(state, conversation, actor).await;
+    let (_, message) = failed::latest(state, &place)
+        .await?
+        .filter(|(latest, _)| failure.is_none_or(|pressed| pressed == latest))
+        .ok_or_else(|| AppError::Conflict(NOTHING_FAILED.into()))?;
+    if message.writer != actor {
+        return Err(AppError::ForbiddenBecause(NOT_THE_WRITER.into()));
     }
-    let prompt = last_prompt(&state.pool, conversation).await?;
-    let operation = format!("fallback-retry:{}", Uuid::new_v4());
-    let chat = chat
-        .flatten()
-        .filter(Value::is_object)
+    let shown = crate::integrations::conversations::own_words::load(&state.pool, conversation)
+        .await?
+        .message(&message.text);
+    let mut budget = PREVIEW_BUDGET;
+    let files = crate::media::agent_parts(state, actor, &message.files, &mut budget).await?;
+    let operation = format!("{RETRY}{}", Uuid::new_v4());
+    let chat = message
+        .chat
         .map(|chat| crate::chat::telemetry_guess::resent(chat, &format!("hamster:{operation}")));
     let mut receipt = crate::integrations::conversations::resend(
         state,
         actor,
         conversation,
         &operation,
-        &prompt,
+        &message.text,
+        &files,
+        &message.files,
         chat.as_ref(),
     )
     .await?;
@@ -140,64 +205,9 @@ pub(crate) async fn retry(
         tracing::warn!(%error, %conversation, %operation, "the answer to a retry will not post in its Slack thread");
     }
     if let Some(receipt) = receipt.as_object_mut() {
-        receipt.insert("text".into(), json!(prompt));
+        receipt.insert("text".into(), json!(shown));
     }
     Ok((operation, receipt))
-}
-
-/// Who sent the last message, and what Studio recorded about it when a chat app did.
-async fn last_ask(
-    pool: &sqlx::PgPool,
-    conversation: Uuid,
-) -> AppResult<Option<(Uuid, Option<Value>)>> {
-    sqlx::query_as(
-        "SELECT actor_id,request->'chat' FROM backend_operations \
-         WHERE resource_id=$1 AND action='agent_message' \
-           AND request->>'sourceKind' IN ('human','external_agent') \
-         ORDER BY updated_at DESC, operation_id DESC LIMIT 1",
-    )
-    .bind(conversation)
-    .fetch_optional(pool)
-    .await
-    .map_err(Into::into)
-}
-
-async fn last_prompt(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<String> {
-    let text: Option<String> = sqlx::query_scalar(
-        "SELECT event->'data'->>'message' FROM conversation_events \
-         WHERE conversation_id=$1 AND event->>'type'='message.received' \
-         ORDER BY generation DESC, harness_index DESC LIMIT 1",
-    )
-    .bind(conversation)
-    .fetch_optional(pool)
-    .await?;
-    Ok(text
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "Continue.".into()))
-}
-
-/// The code of the failure the conversation's latest turn ended on, as stored; `None` once
-/// another turn started or completed after it.
-async fn latest_failure(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<Option<String>> {
-    let mut events: Vec<Value> = sqlx::query_scalar(
-        "SELECT event FROM conversation_events \
-         WHERE conversation_id=$1 AND event->>'type' IN \
-           ('turn.started','turn.completed','turn.failed','session.failed') \
-         ORDER BY generation DESC, harness_index DESC LIMIT 4",
-    )
-    .bind(conversation)
-    .fetch_all(pool)
-    .await?;
-    if let Some(end) = events.iter().position(|event| {
-        matches!(
-            event["type"].as_str(),
-            Some("turn.started" | "turn.completed")
-        )
-    }) {
-        events.truncate(end);
-    }
-    events.reverse();
-    Ok(studio_core::turn_failure::TurnFailure::latest(&events).map(|failure| failure.code))
 }
 
 /// After a failed Discovery ask, attach this viewer's recovery copy. Only reads: the admin
@@ -218,12 +228,19 @@ pub(crate) async fn attach_to_failed_ask(
     let Some(offer) = offer(state, conversation, viewer, &reason, false, true).await? else {
         return Ok(());
     };
-    result["modelFallback"] = offer_json(Some(offer.clone()), true);
-    if let Some(text) = result["error"]["message"].as_str() {
-        result["error"]["message"] = json!(format!("{text} {}", offer.text));
-    } else {
-        result["error"]["message"] = json!(offer.text);
-    }
+    let place =
+        crate::integrations::conversations::authorized(state, viewer, conversation, "read").await?;
+    let failed = failed::latest(state, &place).await?;
+    let failed = failed
+        .as_ref()
+        .map(|(failure, message)| (failure.as_str(), message));
+    let shown = offer_json(Some(offer), failed, viewer);
+    let text = shown["text"].as_str().unwrap_or_default();
+    result["error"]["message"] = match result["error"]["message"].as_str() {
+        Some(message) => json!(format!("{message} {text}")),
+        None => json!(text),
+    };
+    result["modelFallback"] = shown;
     Ok(())
 }
 
@@ -232,38 +249,47 @@ async fn conversation_offer(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    use crate::integrations::conversations::{authorized, load_without_activity, transcripts};
-    authorized(&state, user.user_id, id, "comment").await?;
+    let place =
+        crate::integrations::conversations::authorized(&state, user.user_id, id, "comment").await?;
     // The page hears of a failure seconds before the timer stores it, so store it now. That
     // also queues the admins' DM, so this answer can already name them. The copy needs the
     // conversation's own route: another agent's 404 would end a healthy session.
-    let copied = async {
-        let conversation = load_without_activity(&state, user.user_id, id, "comment").await?;
-        transcripts::sync(&state, &conversation, user.user_id).await
-    };
-    if let Err(error) = copied.await {
-        tracing::info!(%error, conversation = %id, "latest events not copied; answering from the stored ones");
-    }
-    let Some(reason) = latest_failure(&state.pool, id).await? else {
+    copy_latest(&state, id, user.user_id).await;
+    let Some(failure) = failed::latest_failure(&state.pool, id).await? else {
         return Ok(Json(Value::Null));
     };
-    let offer = offer(&state, id, user.user_id, &reason, false, true).await?;
+    let offer = offer(&state, id, user.user_id, &failure.code, false, true).await?;
     // Team work continues through its own thread, so it takes no resend here.
     let team_work: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
             .bind(id)
             .fetch_one(&state.pool)
             .await?;
-    Ok(Json(offer_json(offer, !team_work)))
+    let message = if team_work {
+        None
+    } else {
+        failed::message(&state, &place, &failure).await?
+    };
+    let failed = message
+        .as_ref()
+        .map(|message| (failure.id.as_str(), message));
+    Ok(Json(offer_json(offer, failed, user.user_id)))
+}
+
+#[derive(serde::Deserialize)]
+struct Retry {
+    failure: Option<String>,
 }
 
 async fn conversation_retry(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
+    // A page opened before the update names no failure: it means the latest.
+    input: Option<Json<Retry>>,
 ) -> AppResult<Json<Value>> {
-    crate::integrations::conversations::authorized(&state, user.user_id, id, "comment").await?;
-    let (_, receipt) = retry(&state, id, user.user_id).await?;
+    let failure = input.and_then(|Json(input)| input.failure);
+    let (_, receipt) = retry(&state, id, user.user_id, failure.as_deref()).await?;
     Ok(Json(receipt))
 }
 
@@ -315,7 +341,7 @@ mod tests {
             ] {
                 sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) VALUES($1,1,$2,$3)")
                     .bind(id).bind(index).bind(event).execute(&mut *conn).await?;
-                assert_eq!(latest_failure(&pool, id).await?.as_deref(), expected, "after event {index}");
+                assert_eq!(failed::latest_failure(&pool, id).await?.map(|failure| failure.code).as_deref(), expected, "after event {index}");
             }
             sqlx::query("RESET session_replication_role").execute(&mut *conn).await?;
             anyhow::Ok(())

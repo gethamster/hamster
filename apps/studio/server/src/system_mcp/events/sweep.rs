@@ -18,7 +18,7 @@ use super::{
     observe::{
         DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
         decision_change, decision_payload, describe, finish_summary, invocation_payload,
-        is_source_step, source_step_reaches, thread_payload, with_card,
+        is_source_step, show_sandbox_wait, source_step_reaches, thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -425,13 +425,16 @@ async fn deliver_event(
         super::batch::hold(state.pool.clone(), sender.clone(), event);
         return true;
     }
-    tokio::spawn(send(
-        state.pool.clone(),
-        sender.clone(),
-        vec![event.subscription],
-        event.id,
-        event.body,
-    ));
+    studio_core::db_pool::spawn(
+        "event delivery",
+        send(
+            state.pool.clone(),
+            sender.clone(),
+            vec![event.subscription],
+            event.id,
+            event.body,
+        ),
+    );
     true
 }
 
@@ -1014,8 +1017,16 @@ pub(super) async fn observe<K: Observed>(
             now,
         ),
         THREAD_UPDATED => {
-            let mut changed =
-                store::changed_threads(&pool, &scopes.home, &projects, only, since).await?;
+            let mut changed = store::changed_threads(
+                &pool,
+                &scopes.home,
+                &projects,
+                only,
+                since,
+                subscription.origin == super::chat::ORIGIN
+                    || subscription.origin == super::thread_list_feed::ORIGIN,
+            )
+            .await?;
             // A rename or local-session join is not team work. Only the list mirror hears it;
             // other subscribers keep the delivery events they already had.
             if subscription.origin == super::thread_list_feed::ORIGIN {
@@ -1201,6 +1212,13 @@ pub(super) async fn observe<K: Observed>(
         // A thread's payload carries the preview links its read tool gives.
         if offer.name == THREAD_UPDATED {
             links::annotate(offer.operation, &mut status, &origin, grant.project_id);
+            // Only chat mirrors turn the wait into a progress edit. Keep the
+            // delivery agent's own progress and other subscribers unchanged.
+            if subscription.origin == super::chat::ORIGIN
+                || subscription.origin == super::thread_list_feed::ORIGIN
+            {
+                show_sandbox_wait(&mut status);
+            }
         }
         let mut observed = K::of(&status);
         // A thread whose change couldn't be read this time, or whose live branch still waits

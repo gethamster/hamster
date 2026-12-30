@@ -14,9 +14,10 @@ import { cn } from "cn";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { LoadingPulse } from "./components/LoadingPulse";
-import { Empty, EmptyDescription } from "./components/ui/empty";
+import { EmptyList } from "./components/EmptyList";
 import { toast } from "./components/ui/sonner";
 import type { DocumentView, HistoryEntry } from "./knowledge-types";
+import { dateAndTime, shortDate } from "./reader-dates.mjs";
 
 
 /** "v3" when the history holds every version, so a number never changes meaning; otherwise none. */
@@ -64,7 +65,7 @@ export function KnowledgeVersions({ view, projectId, initial, uses }: {
     catch { toast.error("The link could not be copied.", { id: "knowledge:version-link" }); }
   }
 
-  if (!revision) return <Empty className="min-h-full"><EmptyDescription className="text-base">No versions yet.</EmptyDescription></Empty>;
+  if (!revision) return <div className="flex min-h-full"><EmptyList message="No versions yet." /></div>;
   return <div className="knowledge-versions min-w-0">
         <ol role="list" className="m-0 mb-4 max-h-60 min-w-0 list-none divide-y overflow-y-auto border-b p-0" aria-label="Versions">
           {history.map((item, index) => {
@@ -74,13 +75,13 @@ export function KnowledgeVersions({ view, projectId, initial, uses }: {
                 className={cn("knowledge-version-row flex w-full min-w-0 flex-col gap-1 rounded-md px-2 py-2 text-left transition-colors hover:bg-hover-solid focus-visible:outline-2 focus-visible:outline-ring",
                   index === selectedIndex && "bg-surface-selected")}>
                 <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
-                  {versionLabel(view, index) ?? new Date(item.at).toLocaleDateString()}
+                  {versionLabel(view, index) ?? shortDate(item.at)}
                   {index === 0 && <Badge variant="outline">Current</Badge>}
                   {status.label !== "Reference" && <span className="ml-auto text-xs font-normal text-muted-foreground">{status.label}</span>}
                 </span>
                 <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <span className="wrap-anywhere">{item.maintenance ? "Knowledge dreaming" : item.actor}</span>
-                  <time dateTime={item.at}>{new Date(item.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
+                  <time dateTime={item.at}>{dateAndTime(item.at)}</time>
                 </span>
                 {item.reason && <span className="text-xs wrap-anywhere">{item.reason}</span>}
                 {status.reason && <span className="text-xs text-muted-foreground wrap-anywhere">{status.reason}</span>}

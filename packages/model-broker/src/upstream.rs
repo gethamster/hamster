@@ -167,6 +167,34 @@ pub(crate) fn provider_error_class(provider: &str, status: u16, body: &ErrorBody
     }
 }
 
+/// Whether a server refused a request because it is longer than the model's context. OpenAI and
+/// OpenRouter have a code for it; the others only words: Anthropic, Google, llama.cpp ("exceeds
+/// the available context size"), vLLM ("longer than the maximum model length") and Ollama.
+/// Adam's rule `model-context-overflow` reads the same words on a direct connection.
+pub(crate) fn over_context(status: u16, body: &ErrorBody) -> bool {
+    if !matches!(status, 400 | 413) {
+        return false;
+    }
+    if body.code.as_deref() == Some(crate::contract::CODE_OVER_CONTEXT) {
+        return true;
+    }
+    let message = body.message.as_deref().unwrap_or("").to_ascii_lowercase();
+    [
+        "prompt is too long",
+        "input is too long",
+        "exceed context limit",
+        "maximum context length",
+        "exceeds the context window",
+        "exceeds the context length",
+        "exceeds the available context size",
+        "larger than the max context size",
+        "longer than the maximum model length",
+    ]
+    .iter()
+    .any(|words| message.contains(words))
+        || message.contains("input token count") && message.contains("exceeds the maximum")
+}
+
 fn model_not_found(code: Option<&str>) -> bool {
     matches!(
         code,
@@ -417,6 +445,67 @@ mod tests {
                 provider_error_class(provider, status, &parse_error_body(body.as_bytes())),
                 class,
                 "{provider} {status} {body}"
+            );
+        }
+    }
+
+    /// Every server words it in its own way. A refusal that only quotes such words, and a
+    /// server that is out of order, are not this.
+    #[test]
+    fn a_request_over_the_models_context_is_told_apart_from_a_refusal() {
+        for (status, body) in [
+            (
+                400,
+                r#"{"error":{"message":"Your input exceeds the context window of this model.","code":"context_length_exceeded"}}"#,
+            ),
+            (
+                400,
+                r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208310 tokens > 200000 maximum"}}"#,
+            ),
+            (
+                400,
+                r#"{"error":{"code":400,"message":"This endpoint's maximum context length is 128000 tokens. However, you requested about 130000 tokens."}}"#,
+            ),
+            (
+                400,
+                r#"{"error":{"code":400,"message":"request (33012 tokens) exceeds the available context size (32768 tokens), try increasing it","type":"exceed_context_size_error"}}"#,
+            ),
+            (
+                400,
+                r#"{"error":{"code":400,"message":"input (33012 tokens) is larger than the max context size (32768 tokens). skipping","type":"exceed_context_size_error"}}"#,
+            ),
+            (
+                400,
+                r#"{"error":{"message":"The decoder prompt (length 33012) is longer than the maximum model length of 32768.","type":"BadRequestError","code":400}}"#,
+            ),
+            (
+                413,
+                r#"{"error":{"message":"the input length exceeds the context length"}}"#,
+            ),
+            (
+                400,
+                r#"{"error":{"message":"The input token count 1100000 exceeds the maximum number of tokens allowed 1048576."}}"#,
+            ),
+        ] {
+            assert!(
+                over_context(status, &parse_error_body(body.as_bytes())),
+                "{status} {body}"
+            );
+        }
+        for (status, body) in [
+            (
+                400,
+                r#"{"error":{"message":"Cannot determine type of 'item'"}}"#,
+            ),
+            (400, r#"{"error":{"message":"max_tokens is too large"}}"#),
+            (413, r#"{"error":{"message":"File too large"}}"#),
+            (401, r#"{"error":{"message":"maximum context length"}}"#),
+            (500, r#"{"error":{"message":"maximum context length"}}"#),
+            (400, ""),
+        ] {
+            assert!(
+                !over_context(status, &parse_error_body(body.as_bytes())),
+                "{status} {body}"
             );
         }
     }

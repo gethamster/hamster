@@ -59,26 +59,60 @@ pub(crate) async fn models(
         let items = value["data"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("missing models"))?;
-        let models: Vec<_> = items
-            .iter()
-            .take(500)
-            .filter_map(|item| item["id"].as_str())
-            .filter(|id| {
-                !id.is_empty()
-                    && id.len() <= 256
-                    && id
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"-._/:".contains(&c))
-            })
-            .map(|id| serde_json::json!({"id":id,"name":id}))
-            .collect();
+        let models: Vec<_> = items.iter().take(500).filter_map(listed).collect();
         Ok::<_, anyhow::Error>(serde_json::json!({"models":models}))
     };
+    let failed = "an endpoint's models could not be read";
     tokio::time::timeout(Duration::from_secs(8), result)
         .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        .map_err(|_| {
+            tracing::warn!(reason = "timeout", "{failed}");
+            StatusCode::GATEWAY_TIMEOUT
+        })?
         .map(axum::Json)
-        .map_err(|_| StatusCode::BAD_GATEWAY)
+        .map_err(|error| {
+            let (reason, status) = unread(&error);
+            tracing::warn!(reason, status, "{failed}");
+            StatusCode::BAD_GATEWAY
+        })
+}
+/// Why an endpoint's models could not be read, for the log: a word and the endpoint's status.
+/// The error's own text can hold the address, so it is never logged.
+fn unread(error: &anyhow::Error) -> (&'static str, Option<u16>) {
+    let Some(error) = error.downcast_ref::<reqwest::Error>() else {
+        return ("not_a_model_list_or_not_allowed", None);
+    };
+    match error.status() {
+        Some(status) => ("status", Some(status.as_u16())),
+        None if error.is_timeout() => ("timeout", None),
+        None => ("no_connection", None),
+    }
+}
+/// A listed model: its id, and the context one request may fill when the server says it.
+fn listed(item: &serde_json::Value) -> Option<serde_json::Value> {
+    let id = item["id"].as_str().filter(|id| {
+        !id.is_empty()
+            && id.len() <= 256
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-._/:".contains(&c))
+    })?;
+    let mut model = serde_json::json!({"id":id,"name":id});
+    if let Some(tokens) = context_window(item) {
+        model["contextWindowTokens"] = tokens.into();
+    }
+    Some(model)
+}
+/// The tokens one request may fill, prompt and answer together. Only two fields say that:
+/// llama.cpp's `meta.n_ctx` is the context of one slot (its server divides the whole context
+/// among the slots and caps it at the size the model was trained with), and vLLM's
+/// `max_model_len` is per request. Studio reads a local server by the same rule
+/// (`provider_models/endpoints.rs`).
+fn context_window(item: &serde_json::Value) -> Option<u64> {
+    item["meta"]["n_ctx"]
+        .as_u64()
+        .or_else(|| item["max_model_len"].as_u64())
+        .filter(|tokens| (4_096..=2_000_000).contains(tokens))
 }
 impl Transport {
     pub(crate) fn route(self) -> crate::contract::Route {

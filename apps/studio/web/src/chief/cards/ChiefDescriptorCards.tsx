@@ -10,9 +10,12 @@ import {
   Scale,
 } from "lucide-react";
 import { DecisionBuildActions } from "../../components/DecisionBuildActions";
+import { SettingsText } from "../../components/SettingsText";
+import { StatusPill } from "../../components/StatusPill";
 import type { BuildRequest, BuildChoices, DocumentView } from "../../knowledge-types";
 import { ApiError, operationId, post, request } from "../../api";
 import { userMessage } from "../../api-errors.mjs";
+import { cardStatusTone } from "../../chief-card-status.mjs";
 import { Button } from "../../components/ui/button";
 import {
   isSafeCardUrl,
@@ -61,43 +64,8 @@ function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-function toneClasses(tone?: string): string {
-  switch ((tone ?? "").toLowerCase()) {
-    case "attention":
-    case "proposed":
-    case "pending":
-    case "waiting":
-      return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
-    case "success":
-    case "accepted":
-    case "approved":
-    case "done":
-    case "completed":
-    case "published":
-    case "sent":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-    case "danger":
-    case "rejected":
-    case "failed":
-      return "border-destructive/30 bg-destructive/10 text-destructive";
-    case "info":
-    case "active":
-    case "running":
-    case "in_progress":
-      return "border-primary/30 bg-primary/10 text-primary";
-    default:
-      return "border-border bg-muted text-muted-foreground";
-  }
-}
-
-function StatusBadge({ label, tone }: { label: string; tone?: string }) {
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-medium leading-4 ${toneClasses(tone ?? label)}`}
-    >
-      {label}
-    </span>
-  );
+function StatusBadge({ label, tone, state }: { label: string; tone?: string; state?: string }) {
+  return <StatusPill tone={cardStatusTone(label, tone, state)}>{label}</StatusPill>;
 }
 
 function ActionLink({ link, secondary = false }: { link: InlineCardLink; secondary?: boolean }) {
@@ -124,6 +92,7 @@ function CardShell({
   icon,
   title,
   status,
+  state,
   headerActions,
   link,
   extraLink,
@@ -133,6 +102,7 @@ function CardShell({
   icon: ReactNode;
   title: string;
   status?: InlineCardStatus;
+  state?: string;
   headerActions?: ReactNode;
   link?: InlineCardLink;
   extraLink?: InlineCardLink;
@@ -144,15 +114,15 @@ function CardShell({
       className="mt-2 overflow-hidden rounded-xl border border-border bg-card text-sm text-card-foreground"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
           <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
             {icon}
           </span>
           <span className="truncate font-medium text-foreground">{title}</span>
-          {status?.label && <StatusBadge label={status.label} tone={status.tone} />}
+          {status?.label && <StatusBadge label={status.label} tone={status.tone} state={state} />}
         </div>
         {(headerActions || extraLink || link) && (
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {headerActions}
             {extraLink && <ActionLink link={extraLink} secondary />}
             {link && <ActionLink link={link} />}
@@ -498,7 +468,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
         )}
         {path && (
           <div className="pt-0.5 text-xs text-muted-foreground">
-            <span className="truncate font-mono">{path}</span>
+            <span className="block truncate font-mono">{path}</span>
           </div>
         )}
       </div>
@@ -601,6 +571,7 @@ export function ThreadCard({ card }: { card: Descriptor }) {
       icon={<GitBranch className="size-3.5" aria-hidden />}
       title={card.title?.trim() || textOf(card.data?.title) || "Thread"}
       status={status}
+      state={state}
       link={link}
       extraLink={extraLink}
     >
@@ -608,7 +579,7 @@ export function ThreadCard({ card }: { card: Descriptor }) {
         {projectName && (
           <div className="text-xs font-medium text-muted-foreground">[{projectName}]</div>
         )}
-        {progress && <p className="text-xs leading-relaxed text-muted-foreground">{progress}</p>}
+        {progress && <p className="text-xs leading-relaxed text-muted-foreground"><SettingsText text={progress} /></p>}
         {phase && phase !== state && (
           <div className="text-xs text-muted-foreground">Stage: {phase}</div>
         )}

@@ -37,6 +37,10 @@ pub struct MemorySearch {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DreamRun {
     pub run_id: String,
+    /// Only when the snapshot has `moreFacts`: titles of those facts, to read them in full. Leave
+    /// it out on the first call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

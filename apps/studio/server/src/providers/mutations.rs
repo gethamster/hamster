@@ -35,6 +35,12 @@ pub(super) async fn authorize_scope(
         _ => Err(AppError::Forbidden),
     }
 }
+pub(super) fn valid_name(name: &str) -> AppResult<()> {
+    if name.trim().is_empty() || name.chars().count() > 120 {
+        return Err(invalid("Enter a provider name."));
+    }
+    Ok(())
+}
 pub(super) async fn create(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -97,25 +103,30 @@ async fn create_with_source(
     let _guard = guard().await?;
     authorize_scope(state, user, &args.scope).await?;
     import_legacy(&state.pool, user.user_id).await?;
-    if args.name.trim().is_empty() || args.name.len() > 120 {
-        return Err(invalid("Enter a provider name."));
-    }
+    valid_name(&args.name)?;
     if args.library_id == "openai-compatible" {
         crate::provider_models::endpoints::require().await?;
     }
     let prepared = source.prepare(&args.library_id, &args.method, &args.values)?;
     // Check the recipe (such as an endpoint this installation cannot reach) before the
     // connection is stored, so a refused one leaves no provider behind.
-    resolve(
+    let resolved = resolve(
         &args.library_id,
         &args.method,
         &args.operation_id.simple().to_string(),
         &prepared.public,
     )?;
+    let entry = system_provider_library::entry(&args.library_id).ok_or(AppError::NotFound)?;
+    let candidate = shared_hosts::Candidate {
+        library: &args.library_id,
+        slot: entry.slot,
+        scope: &args.scope,
+        profile: &resolved.profile,
+    };
+    shared_hosts::refuse(state, user, candidate).await?;
     if matches!(source, CredentialSource::Form) {
         key_check::verify(&args.library_id, &prepared.credentials).await?;
     }
-    let entry = system_provider_library::entry(&args.library_id).ok_or(AppError::NotFound)?;
     let id = args.operation_id;
     let name = system_provider_library::connection_name(&id.simple().to_string());
     let profile = system_provider_library::profile_name(&id.simple().to_string());
@@ -305,8 +316,30 @@ pub(super) fn connection_error(error: crate::sandbox_access::Error) -> AppError 
     };
     AppError::Unavailable(message)
 }
-pub(super) async fn select(state: &AppState, id: Uuid) -> AppResult<()> {
-    activate(state, id, false).await
+pub(super) async fn select(state: &AppState, user: &CurrentUser, row: &PgRow) -> AppResult<()> {
+    // A legacy row can lack a recipe of this library; it then has no rule to compare.
+    if let Ok(resolved) = stored_recipe(row) {
+        let candidate = shared_hosts::Candidate {
+            library: row.get("library_id"),
+            slot: row.get("slot"),
+            scope: row.get("scope"),
+            profile: &resolved.profile,
+        };
+        shared_hosts::refuse(state, user, candidate).await?;
+    }
+    activate(state, row.get("id"), false).await
+}
+
+/// The recipe of a stored connection, from what the row says about it.
+pub(super) fn stored_recipe(row: &PgRow) -> AppResult<system_provider_library::Resolved> {
+    let public =
+        serde_json::from_value(row.get("public_config")).map_err(|_| AppError::Forbidden)?;
+    resolve(
+        row.get("library_id"),
+        row.get("method"),
+        &row.get::<Uuid, _>("id").simple().to_string(),
+        &public,
+    )
 }
 pub(super) async fn activate_migrated(state: &AppState, id: Uuid) -> AppResult<()> {
     activate(state, id, true).await

@@ -3,7 +3,8 @@
 //! merged. Every list keeps the member's own
 //! read rights; nothing here is shared between people.
 use super::charts::Kind;
-use super::model::{Person, Primary, Row, Snapshot, Teammate, thread_step};
+use super::model::{Person, Primary, Row, Snapshot, Teammate, thread_status, thread_step};
+use crate::chat::status::Status;
 use crate::{
     AppState,
     agent_access::Grant,
@@ -13,6 +14,7 @@ use crate::{
     },
     error::{AppError, AppResult},
     system_mcp::links,
+    thread_conversation::readers,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -227,7 +229,7 @@ async fn evidence(
 /// Comments that name the member and loop-ins that say why, on this project's threads they can
 /// read, in the last [`DAYS`]. One leaves when their agent picks it up, when they write on the
 /// thread by hand after it, or when they reply to it, also from its direct-message card.
-async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult<Vec<Row>> {
+async fn mentions(state: &AppState, origin: &str, grant: &Grant) -> AppResult<Vec<Row>> {
     #[derive(sqlx::FromRow)]
     struct Entry {
         id: Uuid,
@@ -239,10 +241,14 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
         body: Option<String>,
         reason: Option<String>,
         created_at: DateTime<Utc>,
+        /// The documents it names, in the shape `thread_conversation::readers` reads.
+        names: Value,
     }
     let entries: Vec<Entry> = sqlx::query_as(
         "WITH named AS MATERIALIZED (
-            SELECT e.id,e.thread_id,e.actor_id,e.kind,e.body,e.data->>'reason' AS reason,e.created_at
+            SELECT e.id,e.thread_id,e.actor_id,e.kind,e.body,e.data->>'reason' AS reason,e.created_at,
+              jsonb_build_object('about',jsonb_build_object('kind',e.subject_kind,'id',e.subject_id),'data',
+                jsonb_build_object('documentId',e.data->'documentId','previousDocumentId',e.data->'previousDocumentId')) AS names
             FROM thread_activity e JOIN resources r ON r.id=e.thread_id AND r.org_id=$1 AND r.project_id=$3
             WHERE e.org_id=$1 AND e.kind IN ('comment','participant_added')
               AND e.created_at>now()-make_interval(days=>$4)
@@ -255,7 +261,7 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
                 AND (a.data->>'via' IN ('studio','slack') OR a.data->'replyTo'->>'entryId'=e.id::text))
               AND NOT EXISTS(SELECT 1 FROM chat_links l JOIN chat_prompts c ON c.install_id=l.install_id AND c.external_user_id=l.external_user_id
                 WHERE l.actor_id=$2 AND c.kind='comment_mention' AND c.request_id=e.id::text AND c.state='answered')
-        ) SELECT n.id,n.thread_id,t.title,u.id AS author,u.name,n.kind,n.body,n.reason,n.created_at
+        ) SELECT n.id,n.thread_id,t.title,u.id AS author,u.name,n.kind,n.body,n.reason,n.created_at,n.names
           FROM named n JOIN workspace_threads t ON t.id=n.thread_id JOIN users u ON u.id=n.actor_id
           WHERE n.thread_id IN (
             SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT thread_id FROM named),'read') allowed(id))
@@ -265,10 +271,28 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
     .bind(grant.actor_id)
     .bind(grant.project_id)
     .bind(DAYS as i32)
-    .fetch_all(pool)
+    .fetch_all(&state.pool)
     .await?;
+    // A comment on a document they may no longer read is not theirs to see.
+    let names: Vec<Value> = entries.iter().map(|entry| entry.names.clone()).collect();
+    let documents = readers::documents(&names);
+    let allowed = if documents.is_empty() {
+        HashSet::new()
+    } else {
+        let mut conn = state.pool.acquire().await?;
+        readers::readable(
+            &state.authz,
+            &mut conn,
+            grant.actor_id,
+            grant.org_id,
+            Some(grant.project_id),
+            &documents,
+        )
+        .await
+    };
     Ok(entries
         .into_iter()
+        .filter(|entry| !readers::keep(vec![entry.names.clone()], &allowed).is_empty())
         .map(|entry| {
             let mention = entry.kind == "comment";
             let said = if mention { &entry.body } else { &entry.reason };
@@ -512,7 +536,7 @@ fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
     let (stage, stalled) = thread_step(thread);
     // A thread that ended is Live once merged; no other badge is true of it.
     row.stage = Some(stage).filter(|stage| *stage == 3 || !ended(thread));
-    row.stalled = stalled && !ended(thread);
+    row.status = thread_status(thread, stage, stalled);
     row.thread = Some(id);
     row.person = owner(thread);
     row.at = moved(thread);
@@ -523,13 +547,19 @@ fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
     Some(row)
 }
 
-/// "checks ✓ 3/3", "checks ✗ 1 failing", and "evidence 📎 2".
+/// "checks ✓ 3/3", "checks ⚠️ 1 failing", and "evidence 📎 2".
 fn change_facts(passed_all: Option<&(usize, usize)>, media: Option<&usize>) -> Vec<String> {
     let mut facts = Vec::new();
     match passed_all {
-        Some((passed, all)) if passed == all => facts.push(format!("checks ✅ {passed}/{all}")),
-        Some((passed, all)) => facts.push(format!("checks ❌ {} failing", all - passed)),
-        None => facts.push("checks ⏳ none yet".to_owned()),
+        Some((passed, all)) if passed == all => {
+            facts.push(format!("checks {} {passed}/{all}", Status::Done.icon()))
+        }
+        Some((passed, all)) => facts.push(format!(
+            "checks {} {} failing",
+            Status::Attention.icon(),
+            all - passed
+        )),
+        None => facts.push("checks none yet".to_owned()),
     }
     match media {
         Some(n) if *n > 0 => facts.push(format!("evidence 📎 {n}")),
@@ -574,7 +604,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             Ok(changes)
         },
         merges(state, grant),
-        mentions(&state.pool, origin, grant),
+        mentions(state, origin, grant),
         messages(&state.pool, origin, grant),
     )?;
     let (mut threads, mut personal) = (hydrated.project, hydrated.personal);
@@ -984,25 +1014,25 @@ mod tests {
                 "Merged",
                 "Done",
                 "done",
-                ":large_green_circle: *Live*   Thread  ·  updated 5 d ago",
+                "✓ *Live*   Thread  ·  updated 5 d ago",
             ),
             (
                 "Merged",
                 "Done",
                 "closed",
-                ":large_green_circle: *Live*   Thread  ·  updated 5 d ago",
+                "✓ *Live*   Thread  ·  updated 5 d ago",
             ),
             (
                 "Shape the idea",
                 "Needs you",
                 "needs_you",
-                ":white_circle: *Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
+                "💬 *Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
             ),
             (
                 "Shape the idea",
                 "Open",
                 "open",
-                ":white_circle: *Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
+                "*Shape*   Thread  ·  updated 5 d ago  ·  Shape the idea",
             ),
         ] {
             assert_eq!(said(stage, state, status), want);

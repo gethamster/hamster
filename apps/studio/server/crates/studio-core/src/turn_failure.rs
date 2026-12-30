@@ -18,6 +18,16 @@ use crate::error::ModelRefusal;
 struct Sentences {
     reason: String,
     next: String,
+    /// The part of `next` that a person takes in Settings.
+    settings: Option<SettingsStep>,
+}
+
+/// A step in Settings: the words that link to the page, and what a person who cannot change
+/// it there reads in their place.
+#[derive(serde::Deserialize)]
+struct SettingsStep {
+    link: String,
+    ask: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -27,9 +37,26 @@ struct Unknown {
     sentences: Sentences,
 }
 
+/// The sentences for a key the model server refused, by who can replace it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefusedKeySentences {
+    named: String,
+    unnamed: String,
+    replace: String,
+    ask: String,
+    own: String,
+    member: String,
+    member_next: String,
+}
+
 #[derive(serde::Deserialize)]
 struct ReaderSentences {
     failures: std::collections::HashMap<String, Sentences>,
+    #[serde(rename = "refusedKey")]
+    refused_key: RefusedKeySentences,
+    /// The words that fit a conversation with Chief, each with those for a failed thread.
+    thread: Vec<(String, String)>,
     unknown: Unknown,
 }
 
@@ -62,6 +89,53 @@ pub struct TurnFailure {
     /// router (`bedrock/us.anthropic.claude-sonnet-4-6`), so a reader that knows the
     /// model's display name can put it in place of the id ([`TurnFailure::name_model`]).
     pub model: Option<String>,
+    /// Set when the model server refused the key of the call. The sentence stays the one for
+    /// the code until a reader that can look up the connection names it
+    /// ([`TurnFailure::name_refused_key`]).
+    pub refused_key: Option<RefusedKey>,
+}
+
+/// A key a model server refused, as far as the agent's events tell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedKey {
+    /// The router of the model the turn asked (`openai`), which is the place of its key in the
+    /// sandbox.
+    pub provider: String,
+    /// When the turn failed, as the event says it.
+    pub at: Option<String>,
+}
+
+/// The connection whose key was refused, by its name and by who can replace the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyConnection {
+    /// The team's, and the reader can replace its key.
+    Managed(String),
+    /// The team's, and only an admin can replace its key.
+    Shared(String),
+    /// The reader's own.
+    Own(String),
+    /// Another member's own. Its name is theirs, so it is not shown.
+    Member,
+}
+
+impl KeyConnection {
+    /// What happened to the key, and where the reader or an admin can replace it.
+    pub fn sentences(&self) -> (String, String) {
+        let words = &READER.refused_key;
+        let (name, next) = match self {
+            Self::Managed(name) => (name, &words.replace),
+            Self::Shared(name) => (name, &words.ask),
+            Self::Own(name) => (name, &words.own),
+            Self::Member => return (words.member.clone(), words.member_next.clone()),
+        };
+        let name = name.trim();
+        let reason = if shows_plainly(name, 120, "<>`*[]|") {
+            words.named.replacen("{name}", name, 1)
+        } else {
+            words.unnamed.clone()
+        };
+        (reason, next.clone())
+    }
 }
 
 impl TurnFailure {
@@ -90,6 +164,20 @@ impl TurnFailure {
                 .replacen(SELECTED_MODEL, model_id(&reference), 1);
             failure.model = Some(reference);
         }
+        let data = &events[at]["data"];
+        if matches!(
+            failure.code.as_str(),
+            "model_configuration_invalid" | "model_call_rejected"
+        ) && crate::failed_event::key_refused(data)
+        {
+            failure.refused_key = turn_model(&events[..at], &data["turnId"])
+                .as_deref()
+                .and_then(|reference| reference.split_once('/'))
+                .map(|(provider, _)| RefusedKey {
+                    provider: provider.to_owned(),
+                    at: events[at]["meta"]["at"].as_str().map(str::to_owned),
+                });
+        }
         Some(failure)
     }
 
@@ -108,15 +196,17 @@ impl TurnFailure {
             return;
         };
         let name = name.split_once(": ").map_or(name, |(_, name)| name).trim();
-        if name.is_empty()
-            || name.chars().count() > 80
-            || name
-                .chars()
-                .any(|c| c.is_control() || "<>`*_[]".contains(c))
-        {
+        if !shows_plainly(name, 80, "<>`*_[]") {
             return;
         }
         self.reason = self.reason.replacen(model_id(reference), name, 1);
+    }
+
+    /// Says that the key of `connection` was refused and where to replace it, in place of the
+    /// sentence for the code. Sending the message again helps only after that.
+    pub fn name_refused_key(&mut self, connection: &KeyConnection) {
+        (self.reason, self.next) = connection.sentences();
+        self.retryable = false;
     }
 
     /// The failure one `turn.failed` or `session.failed` event records; `None` for any other
@@ -128,12 +218,25 @@ impl TurnFailure {
         ) {
             return None;
         }
-        let data = &event["data"];
-        let mut failure = refusal(data)
-            .or_else(|| envelope(&data["failure"]))
-            .unwrap_or_else(|| uncoded(data));
+        let mut failure = Self::from_data(&event["data"]);
         failure.error_id = error_id(event);
         Some(failure)
+    }
+
+    /// The failure the `data` of a failed event records, without its error id.
+    pub(crate) fn from_data(data: &Value) -> Self {
+        refusal(data)
+            .or_else(|| envelope(&data["failure"]))
+            .unwrap_or_else(|| uncoded(data))
+    }
+
+    /// Names the step that works on a failed thread. Such a thread takes no message, so a next
+    /// step that sends one, or starts a conversation, becomes what a person asks Chief for.
+    pub fn on_thread(&mut self) {
+        for (conversation, thread) in &READER.thread {
+            self.reason = self.reason.replacen(conversation, thread, 1);
+            self.next = self.next.replacen(conversation, thread, 1);
+        }
     }
 
     /// What happened and what to do, as one or two short sentences.
@@ -151,6 +254,28 @@ impl TurnFailure {
             Some(id) => format!("{} (Error {id})", self.sentence()),
             None => self.sentence(),
         }
+    }
+
+    /// The words of `next` that link to the model choice in Settings, when it names that step.
+    pub fn settings_words(&self) -> Option<&'static str> {
+        self.settings_step().map(|step| step.link.as_str())
+    }
+
+    /// Names an administrator in place of the Settings step, for a reader whose own choice does
+    /// not reach the model that failed.
+    pub fn ask_administrator(&mut self) {
+        if let Some(step) = self.settings_step() {
+            self.next = self.next.replacen(&step.link, &step.ask, 1);
+        }
+    }
+
+    fn settings_step(&self) -> Option<&'static SettingsStep> {
+        READER
+            .failures
+            .get(&self.code)?
+            .settings
+            .as_ref()
+            .filter(|step| self.next.contains(&step.link))
     }
 
     /// The machine fields every client reads.
@@ -175,6 +300,13 @@ impl TurnFailure {
 
 /// How a rate-limit sentence names the model when its reader has only the failed event.
 const SELECTED_MODEL: &str = "the selected model";
+
+/// Whether `name` is one short plain line that reads the same in every surface.
+fn shows_plainly(name: &str, longest: usize, markup: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= longest
+        && !name.chars().any(|c| c.is_control() || markup.contains(c))
+}
 
 /// The model the failed turn last asked, as its `step.started` recorded it with its outer
 /// router (`openrouter/particle-ai/particle-1`). `None` when the turn recorded none or the
@@ -211,6 +343,7 @@ fn failure(code: &str, reason: &str, next: &str, retryable: bool) -> TurnFailure
         effect: None,
         error_id: None,
         model: None,
+        refused_key: None,
     }
 }
 
@@ -262,6 +395,7 @@ fn envelope(envelope: &Value) -> Option<TurnFailure> {
             .map(str::to_owned),
         error_id: None,
         model: None,
+        refused_key: None,
     })
 }
 
@@ -690,6 +824,24 @@ mod tests {
         }
     }
 
+    /// A thread with no model it can use fails with that sentence as the `message`: it says which
+    /// pages to check, and that sending again changes nothing.
+    #[test]
+    fn a_thread_without_a_model_reads_where_to_choose_one() {
+        let refused = ModelRefusal::ThreadHasNoModel;
+        let failure = TurnFailure::from_event(&turn_failed(json!({
+            "code": "MODEL_SELECTION_FAILED",
+            "message": refused.sentence(),
+            "failure": {"success": false, "code": "model_choice_failed",
+                "reason": "The model for this conversation could not be chosen.",
+                "effect": "none", "retryable": true, "next": "Send a message to continue."}
+        })))
+        .unwrap();
+        assert_eq!(failure.code, refused.code());
+        assert_eq!(failure.sentence(), refused.sentence());
+        assert!(!failure.retryable);
+    }
+
     /// The agent could not settle its model, or could not write its own files, before a model
     /// call. The turn may already have done work, so the reader continues and does not resend.
     #[test]
@@ -719,6 +871,244 @@ mod tests {
                 format!("{reason} The work before it stands. Send a message to continue.")
             );
             assert!(failure.retryable);
+        }
+    }
+
+    /// A request that did not fit was not refused by the model. The reader learns whether a new
+    /// conversation helps, or only another model does.
+    #[test]
+    fn a_conversation_that_does_not_fit_says_what_helps() {
+        for (code, sentence, asks) in [
+            (
+                "conversation_too_long",
+                "This conversation does not fit in the model's context. Start a new conversation \
+                 with a short message, or choose a model with a larger context in Settings.",
+                Some(
+                    "This conversation does not fit in the model's context. Start a new \
+                     conversation with a short message, or ask an administrator to choose a model \
+                     with a larger context.",
+                ),
+            ),
+            (
+                "model_context_too_small",
+                "This model's context is too small for Hamster. Choose a model with a larger \
+                 context in Settings.",
+                Some(
+                    "This model's context is too small for Hamster. Ask an administrator to choose \
+                     a model with a larger context.",
+                ),
+            ),
+            (
+                "model_request_refused",
+                "The model refused this request. Start a new conversation, or select another \
+                 model.",
+                None,
+            ),
+        ] {
+            let mut failure = TurnFailure::from_event(&turn_failed(json!({
+                "code": "COMPACTION_FAILED",
+                "message": "private detail",
+                "failure": {"success": false, "code": code, "reason": "The agent's sentence.",
+                    "effect": "none", "retryable": false, "next": "The agent's next step."}
+            })))
+            .unwrap();
+            assert_eq!(failure.code, code);
+            assert_eq!(failure.sentence(), sentence);
+            assert!(!failure.retryable);
+            // The words that link to Settings give way to an administrator, and only there.
+            assert_eq!(failure.settings_words().is_some(), asks.is_some());
+            failure.ask_administrator();
+            assert_eq!(failure.sentence(), asks.unwrap_or(sentence));
+            assert_eq!(failure.settings_words(), None);
+        }
+    }
+
+    /// A turn on `model` whose call failed with `code` and `details`.
+    fn refused_call(model: &str, code: &str, details: Value, failure: Value) -> TurnFailure {
+        let mut envelope = json!({"success":false,"code":code,"effect":"none","retryable":false});
+        for (field, value) in failure.as_object().unwrap() {
+            envelope[field] = value.clone();
+        }
+        TurnFailure::latest(&[
+            json!({"type":"step.started","data":{"turnId":"t","stepIndex":0,"modelId":model}}),
+            json!({"type":"turn.failed","meta":{"id":"e1","at":"2026-12-30T10:00:00.000Z"},
+                "data":{"turnId":"t","code":"MODEL_CALL_FAILED","message":"private detail",
+                    "details":details,"failure":envelope}}),
+        ])
+        .unwrap()
+    }
+
+    /// The agent records a wrong key in two ways, by the shape of the server's answer. A 403
+    /// counts only when the answer names the key.
+    #[test]
+    fn a_refused_key_is_told_from_other_refusals() {
+        let (settings, rejected) = ("model_configuration_invalid", "model_call_rejected");
+        let model = "openai/stand-in-1";
+        for (code, details, failure) in [
+            (
+                settings,
+                json!({"statusCode":401,"upstreamType":"authentication_error"}),
+                json!({}),
+            ),
+            (rejected, json!({}), json!({"upstreamStatus":401})),
+            (
+                settings,
+                json!({"statusCode":403,"upstreamType":"authentication_error"}),
+                json!({}),
+            ),
+            (
+                rejected,
+                json!({"statusCode":403,"upstreamType":"invalid_request_error",
+                    "responseBodySnippet":"{\"error\":{\"code\":\"invalid_api_key\"}}"}),
+                json!({"upstreamStatus":403}),
+            ),
+            (
+                rejected,
+                json!({"statusCode":403,"upstreamMessage":"Incorrect API key provided: sk-made-up"}),
+                json!({"upstreamStatus":403}),
+            ),
+        ] {
+            let failure = refused_call(model, code, details.clone(), failure);
+            assert_eq!(
+                failure.refused_key,
+                Some(RefusedKey {
+                    provider: "openai".into(),
+                    at: Some("2026-12-30T10:00:00.000Z".into()),
+                }),
+                "{code} {details}"
+            );
+            // Until the connection is known, the sentence is the one for the code.
+            let (reason, next) = TurnFailure::known(code).unwrap();
+            assert_eq!(failure.sentence(), format!("{reason} {next}"));
+        }
+        for (model, code, details) in [
+            // A permission, a region, or something else on the route.
+            (
+                model,
+                rejected,
+                json!({"statusCode":403,"upstreamType":"permission_error",
+                    "upstreamMessage":"This key has no access to the model."}),
+            ),
+            (model, rejected, json!({"statusCode":403})),
+            (model, settings, json!({"statusCode":400})),
+            (model, settings, json!({})),
+            // Another failure keeps its own way out.
+            (model, "model_access_refused", json!({"statusCode":401})),
+            // The turn does not say which provider it asked.
+            ("dynamic", settings, json!({"statusCode":401})),
+        ] {
+            let failure = refused_call(model, code, details.clone(), json!({}));
+            assert_eq!(failure.refused_key, None, "{code} {details}");
+        }
+    }
+
+    /// A failed thread takes no message, so no step on it sends one or starts a conversation, a
+    /// step the harness wrote for a code Studio does not know included.
+    #[test]
+    fn no_step_on_a_failed_thread_sends_a_message() {
+        let words = &READER.refused_key;
+        let own = READER.failures.values().map(|s| (&*s.reason, &*s.next));
+        let key = [&words.replace, &words.ask, &words.own, &words.member_next];
+        let harness = [
+            "The work done before the call stands. Send a message to continue.",
+            "Send a message to try again. If it fails again, ask an administrator.",
+            "Check the model access and its budget, then send a message to continue.",
+            "Change the request, then send it again.",
+            "Start a new conversation, or select another model.",
+            "Start a new conversation with a short message, or select a model with a larger context.",
+        ];
+        let step = |next: &str| {
+            let next = next.to_lowercase();
+            next.contains("send") || next.contains("new conversation")
+        };
+        for (reason, next) in own
+            .chain([(
+                &*READER.unknown.sentences.reason,
+                &*READER.unknown.sentences.next,
+            )])
+            .chain(key.map(|next| ("It failed.", next.as_str())))
+            .chain(harness.map(|next| ("It failed.", next)))
+        {
+            let mut failed = failure("any", reason, next, true);
+            failed.on_thread();
+            assert!(!step(&failed.next), "{next} -> {}", failed.next);
+            assert_eq!(step(next), failed.next != next, "{next}");
+            let asks = failed.next.to_lowercase().contains("ask chief to");
+            assert_eq!(step(next), asks, "{next} -> {}", failed.next);
+        }
+        let on_thread = |code: &str, reason: &str, next: &str| {
+            let mut failed = failure(code, reason, next, false);
+            failed.on_thread();
+            failed.sentence()
+        };
+        let known = |code: &str| {
+            let (reason, next) = TurnFailure::known(code).unwrap();
+            on_thread(code, reason, next)
+        };
+        assert_eq!(
+            on_thread("any", "It failed.", &words.ask),
+            "It failed. An admin can replace the key in Settings → Instance → Inference → Connections. Then ask Chief to retry this thread."
+        );
+        assert_eq!(
+            known("model_request_refused"),
+            "The model refused this request. Ask Chief to start a new thread with a changed request."
+        );
+        assert_eq!(
+            known("conversation_too_long"),
+            "This thread does not fit in the model's context. Ask Chief to start a new thread with a smaller request, or choose a model with a larger context in Settings."
+        );
+    }
+
+    #[test]
+    fn a_refused_key_names_its_connection_and_the_page() {
+        let refused = || {
+            refused_call(
+                "openai/stand-in-1",
+                "model_call_rejected",
+                json!({"statusCode":401,"errorId":"e1",
+                    "upstreamMessage":"Incorrect API key provided: sk-made-up"}),
+                json!({"retryable":true}),
+            )
+        };
+        for (connection, sentence) in [
+            (
+                KeyConnection::Managed("Lab server".into()),
+                "The model server refused the key of the connection \"Lab server\". Replace the key in Settings → Instance → Inference → Connections, then send your message again.",
+            ),
+            (
+                KeyConnection::Shared("Lab server".into()),
+                "The model server refused the key of the connection \"Lab server\". An admin can replace the key in Settings → Instance → Inference → Connections. Then send your message again.",
+            ),
+            (
+                KeyConnection::Own("Lab server".into()),
+                "The model server refused the key of the connection \"Lab server\". Replace the key in Settings → Personal → Inference → Connections, then send your message again.",
+            ),
+            (
+                KeyConnection::Member,
+                "The model server refused the key of a member's own connection. Only the person who connected it can replace the key, in Settings → Personal → Inference → Connections.",
+            ),
+            // A name that would not read the same everywhere is left out.
+            (
+                KeyConnection::Managed("<b>Lab</b>".into()),
+                "The model server refused the key of this connection. Replace the key in Settings → Instance → Inference → Connections, then send your message again.",
+            ),
+        ] {
+            let mut failure = refused();
+            failure.name_refused_key(&connection);
+            assert_eq!(failure.sentence_with_id(), format!("{sentence} (Error e1)"));
+            assert!(!failure.retryable, "only a new key helps");
+            assert_eq!(failure.code, "model_call_rejected");
+            assert!(!failure.to_json().to_string().contains("sk-made-up"));
+            for part in sentence.split(". ") {
+                assert!(part.split_whitespace().count() <= 20, "{part}");
+            }
+        }
+        for odd in ["", " ", "a\nb", "[x](y)", "a|b", &"x".repeat(121)] {
+            let (reason, _) = KeyConnection::Shared(odd.into()).sentences();
+            assert_eq!(
+                reason, "The model server refused the key of this connection.",
+                "{odd}"
+            );
         }
     }
 

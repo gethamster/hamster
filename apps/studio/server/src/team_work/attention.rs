@@ -32,7 +32,7 @@ struct Signals {
     moving: bool,
     wake_requested: bool,
     /// The environment wants to run but waits for the tenant's sandbox budget (`capacity`).
-    held_for_capacity: bool,
+    capacity_wait: Option<String>,
     /// What of this thread waits for a free machine now, as its owner reports (`machine_wait`).
     machine_wait: Option<Waits>,
     question: Option<(Uuid, String, Uuid)>,
@@ -70,7 +70,7 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id AND NOT {DECIDED} ORDER BY p.file_id) AS proposals,\
- e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,{MACHINE_WAIT} AS machine_wait,\
+ e.phase,e.sandbox_id IS NULL AS needs_disk,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,{MACHINE_WAIT} AS machine_wait,\
  w.conversation_id,c.harness_session_id,e.generation,\
  (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
  EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id AND b.generation=e.generation AND b.sandbox_id=e.sandbox_id AND b.state='active') AS serving,\
@@ -123,7 +123,7 @@ async fn signals(
         }) {
         super::capacity::queued(&mut *conn).await?
     } else {
-        std::collections::HashSet::new()
+        super::capacity::Queue::default()
     };
     // Settings → Personal → Inference connections count; an imported legacy sign-in still counts. One
     // statement answers every starter with no imported legacy sign-in in `provider_connections`.
@@ -181,7 +181,7 @@ async fn signals(
                 lost_reason: r.get("lost_reason"),
                 moving: r.get("moving"),
                 wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
-                held_for_capacity: held.contains(&r.get::<Uuid, _>("thread_id")),
+                capacity_wait: held.message(r.get("thread_id"), r.get("needs_disk")),
                 machine_wait: r
                     .get::<Option<String>, _>("machine_wait")
                     .map(|word| Waits::parse(&word)),
@@ -221,15 +221,40 @@ pub(crate) async fn completed_with_open_change(
     .await?)
 }
 
-/// Attention and activity share a stored snapshot, but neither is derived from the other.
+/// The attention and the activity of each thread.
+type Projections = (
+    std::collections::HashMap<Uuid, Value>,
+    std::collections::HashMap<Uuid, Value>,
+);
+
+/// Attention and activity of `threads` as Studio itself needs them, with every open proposal.
+/// A person or their agent gets `projections_for_reader_in_tx`.
 pub(crate) async fn projections_in_tx(
     conn: &mut sqlx::PgConnection,
     threads: &[Uuid],
     viewer: Uuid,
-) -> AppResult<(
-    std::collections::HashMap<Uuid, Value>,
-    std::collections::HashMap<Uuid, Value>,
-)> {
+) -> AppResult<Projections> {
+    project(conn, None, threads, viewer).await
+}
+
+/// Attention and activity of `threads` as `reader` gets them: a proposal they may not read
+/// neither counts nor holds the thread.
+pub(crate) async fn projections_for_reader_in_tx(
+    conn: &mut sqlx::PgConnection,
+    authz: &crate::authz::Authorization,
+    threads: &[Uuid],
+    reader: Uuid,
+) -> AppResult<Projections> {
+    project(conn, Some(authz), threads, reader).await
+}
+
+/// Attention and activity share a stored snapshot, but neither is derived from the other.
+async fn project(
+    conn: &mut sqlx::PgConnection,
+    authz: Option<&crate::authz::Authorization>,
+    threads: &[Uuid],
+    viewer: Uuid,
+) -> AppResult<Projections> {
     let mut facts = signals(conn, threads).await?;
     let now = chrono::Utc::now();
     let outside_threads: Vec<Uuid> = threads
@@ -238,6 +263,23 @@ pub(crate) async fn projections_in_tx(
         .filter(|thread| facts.get(thread).is_none_or(|s| s.reopened_stop))
         .collect();
     let mut outside = outside_attention::outside(conn, &outside_threads).await?;
+    if let Some(authz) = authz {
+        let open: Vec<(Uuid, Uuid)> = facts
+            .iter()
+            .map(|(thread, s)| (*thread, &s.proposals))
+            .chain(outside.iter().map(|(thread, o)| (*thread, &o.proposals)))
+            .flat_map(|(thread, files)| files.iter().map(move |file| (thread, *file)))
+            .collect();
+        let readable = readable_proposals::among(conn, authz, viewer, &open).await?;
+        for (thread, s) in facts.iter_mut() {
+            s.proposals
+                .retain(|file| readable.contains(&(*thread, *file)));
+        }
+        for (thread, o) in outside.iter_mut() {
+            o.proposals
+                .retain(|file| readable.contains(&(*thread, *file)));
+        }
+    }
     let pending_changes: std::collections::HashMap<Uuid, Vec<(String, Uuid)>> = facts
         .iter()
         .filter(|(_, s)| s.state == "completed")
@@ -360,12 +402,12 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
         && !queued
     {
         ("asleep", phase.unwrap())
-    } else if s.machine_wait.is_some() && !s.held_for_capacity {
+    } else if s.machine_wait.is_some() && s.capacity_wait.is_none() {
         ("starting", "machine")
     } else if s.wake_requested {
         ("starting", "wake")
     } else if matches!(phase, Some("starting" | "lost"))
-        || (phase == Some("requested") && !s.held_for_capacity)
+        || (phase == Some("requested") && s.capacity_wait.is_none())
     {
         ("starting", phase.unwrap())
     } else if s.continuation {
@@ -382,7 +424,7 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
         && matches!(phase, Some("active" | "suspend_requested"))
     {
         ("active", "running")
-    } else if s.held_for_capacity {
+    } else if s.capacity_wait.is_some() {
         ("queued", "capacity")
     } else if s.delivery.as_ref().is_some_and(|d| {
         d.state == "queued" && d.next_attempt_at > observed_at && d.failure_code.is_some()
@@ -504,7 +546,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             &s.asked.thread,
             "Execution failed",
             "Execution failed",
-            json!({"kind":"failed","message":format!("{} An authorized teammate can retry it.", non_empty(&s.progress, "The delivery session failed.")),"deliveryId":s.last_delivery}),
+            json!({"kind":"failed","message":retry_hint(non_empty(&s.progress, "The delivery session failed.")),"deliveryId":s.last_delivery}),
         );
     }
     if let Some(d) = s.delivery.as_ref().filter(|d| d.state == "exhausted") {
@@ -541,7 +583,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
         );
     }
     if let Some(waiting) = environment(s) {
-        return progress(IN_PROGRESS, waiting);
+        return progress(s.capacity_wait.as_deref().unwrap_or(IN_PROGRESS), waiting);
     }
     if let Some(d) = s
         .delivery
@@ -589,8 +631,12 @@ fn parked(s: &Signals) -> Option<String> {
 fn environment(s: &Signals) -> Option<Value> {
     let phase = s.environment.as_deref()?;
     let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
-    if !s.held_for_capacity
-        && (phase != "suspended" || s.wake_requested || queued)
+    if let Some(message) = &s.capacity_wait {
+        return Some(
+            json!({"kind":"environment","message":message,"phase":phase,"sandboxQueue":true}),
+        );
+    }
+    if (phase != "suspended" || s.wake_requested || queued)
         && let Some(waits) = s.machine_wait
     {
         return Some(
@@ -598,7 +644,6 @@ fn environment(s: &Signals) -> Option<Value> {
         );
     }
     let message = match phase {
-        _ if s.held_for_capacity => "Queued: the team is running or keeping as many delivery environments as it may; this one starts when one frees.".to_owned(),
         "requested" => "Waiting for the delivery environment to be provisioned. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
@@ -643,6 +688,16 @@ fn waits_for_machine(s: &Signals, waits: Waits) -> String {
     }
 }
 
+/// The failure line, with who can retry the thread when the line does not already say what to
+/// ask Chief for.
+fn retry_hint(line: &str) -> String {
+    if line.contains("sk Chief to ") {
+        line.to_owned()
+    } else {
+        format!("{line} An authorized teammate can retry it.")
+    }
+}
+
 fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
     if text.trim().is_empty() {
         fallback
@@ -655,9 +710,11 @@ fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
 mod asked;
 #[path = "outside_attention.rs"]
 mod outside_attention;
+#[path = "readable_proposals.rs"]
+pub(super) mod readable_proposals;
 pub(crate) use asked::owner_and_participants;
 /// The timeline entries that show work on a thread.
-pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS, open_work};
+pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS, open_question, open_work};
 pub(crate) use outside_attention::{asks_for_review, checks_wait, raisers};
 
 #[cfg(test)]

@@ -1,6 +1,5 @@
 // @ts-check
 import { PRODUCT_NAME } from "./product-name.mjs";
-import { shortDate } from "./reader-dates.mjs";
 /** Studio-wide search (Cmd+K): ranked partial-token + fuzzy matching and result grouping. */
 
 const WORD_SEPARATOR = /[\s_./:-]/;
@@ -272,19 +271,6 @@ export function scoreSearchMatch(query, primary, secondary = []) {
  * @param {string} text @param {string} query */
 export function matches(text, query) {
   return scoreSearchMatch(query, text) > 0;
-}
-
-/** A short time since `at`: "just now", "12 min ago", "3 h ago", then the date.
- * @param {string} at @param {number} [now] */
-export function relativeTime(at, now = Date.now()) {
-  const time = new Date(at).getTime();
-  if (Number.isNaN(time)) return "";
-  const minutes = Math.round((now - time) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  return shortDate(at, undefined, new Date(now));
 }
 
 /** Who started a conversation, in plain words.

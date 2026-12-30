@@ -23,6 +23,7 @@ pub(crate) mod local_handoff;
 pub(crate) mod operations;
 pub(crate) mod pickups;
 pub(crate) mod quiet;
+pub(crate) mod readers;
 pub(crate) mod remaining;
 pub(crate) mod runs;
 
@@ -683,8 +684,13 @@ pub async fn exchange(
         );
     }
     let mut conn = state.pool.acquire().await?;
-    if let Some((entry, Some(thread), _)) = entry(&mut conn, org, reference).await?
+    if let Some((entry, Some(thread), project)) = entry(&mut conn, org, reference).await?
         && state.authz.check(actor, org, thread, "read").await.is_ok()
+        && let ids = readers::documents(std::slice::from_ref(&entry))
+        && readers::readable(&state.authz, &mut conn, actor, org, project, &ids)
+            .await
+            .len()
+            == ids.len()
     {
         return Ok(
             json!({"kind": "entry", "id": reference, "by": entry["by"]["name"], "at": entry["at"], "threadId": thread}),
@@ -837,7 +843,8 @@ const ABOUT_THREAD: &str = "(e.thread_id=$1 OR (e.thread_id IS NULL AND e.subjec
 
 const COLUMNS: &str = "e.id,e.thread_id,e.actor_id,u.name AS actor,e.kind,e.subject_kind,e.subject_id,e.addressed,e.body,e.data,e.created_at";
 
-/// The newest `limit` entries about `thread`, before `before` when given, oldest first.
+/// The newest `limit` entries about `thread`, before `before` when given, oldest first, as they
+/// are stored. What a reader gets of them goes through [`readers`].
 pub async fn thread_entries(
     conn: &mut PgConnection,
     thread: Uuid,

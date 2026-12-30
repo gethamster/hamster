@@ -23,7 +23,7 @@ import { Card } from "./components/ui/card";
 import { Field, FieldLabel } from "./components/ui/field";
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "./components/ui/item";
 import { Textarea } from "./components/ui/textarea";
-import { Empty, EmptyDescription } from "./components/ui/empty";
+import { EmptyList } from "./components/EmptyList";
 import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import { DecisionBuildActions } from "./components/DecisionBuildActions";
 import type { BuildRequest, DocumentView } from "./knowledge-types";
@@ -71,6 +71,8 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
   }, [view, currentUserId]);
   const settled = settledLine(view, currentUserId);
   const settledHere = decidedElsewhere(opened.current, view, currentUserId);
+  const messageId = useId();
+  const missingField = draft.missing && (draft.title.trim() ? "content" : "title");
   const unsaved = draft.title !== (view.document.title || "") || draft.content !== splitFrontmatter(view.document.content).body;
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
   // The excerpts can include links or images. Keep them inert in both views.
@@ -107,7 +109,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       uses={revision => <ContractUses view={view} projectId={projectId} revision={revision} />} />}
     {section === "document" && <>
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
-        label="Document title" placeholder="Untitled" readOnly={draft.locked} />} /></div>
+        label="Document title" placeholder="Untitled" readOnly={draft.locked} errorId={missingField === "title" ? messageId : undefined} />} /></div>
       <DocumentByline type={guidance ? "Proposal accepted as guidance" : view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} threads={documentThreadList(view).filter(thread => thread.threadId !== currentThreadId)} />
       {view.document.standing === "accepted" && reviewNotes.map(note =>
         !view.history.some(version => Date.parse(version.at) > Date.parse(note.at)) &&
@@ -124,15 +126,15 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       {view.document.term && <TermFacts term={view.document.term} />}
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       {!successor?.content && <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
-        readOnly={draft.locked} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} /></div>}
+        readOnly={draft.locked} errorId={missingField === "content" ? messageId : undefined} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} /></div>}
       {pending && <PendingChanges pending={pending} current={view.document} showDiff={showPending} onToggleDiff={() => setShowPending(value => !value)} />}
       {view.measure && <LessonMeasureCard measure={view.measure} />}
       <ContractUses view={view} projectId={projectId} />
     </>}
-    {draft.error && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p className="basis-full">{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
-    {section === "people" && (contributors.length ? <PeopleList people={contributors} /> : <Empty className="min-h-full"><EmptyDescription className="text-base">No contributors yet.</EmptyDescription></Empty>)}
+    {(draft.error || draft.missing) && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p id={messageId} className="basis-full">{draft.error || draft.missing}</p>{draft.error && <Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button>}<Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
+    {section === "people" && (contributors.length ? <PeopleList people={contributors} /> : <div className="flex min-h-full"><EmptyList message="No contributors yet." /></div>)}
     {section === "activity" && <>
-      {!activity.length && <Empty className="min-h-full"><EmptyDescription className="text-base">No activity yet.</EmptyDescription></Empty>}
+      {!activity.length && <div className="flex min-h-full"><EmptyList message="No activity yet." /></div>}
       <TimelineRun dates role="list" aria-label="Document activity" className="document-activity px-2">
         {activity.map(event => <TimelineRow key={event.id} role="listitem" icon={event.icon}
           date={<time dateTime={event.at}>{formatHistoryDate(event.at)}</time>}>
@@ -142,7 +144,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
         </TimelineRow>)}
       </TimelineRun>
     </>}
-    {section === "links" && <>{!view.links.outgoing.length && !view.links.backlinks.length && !view.links.unresolved.length && <Empty className="min-h-full"><EmptyDescription className="text-base">No linked documents.</EmptyDescription></Empty>}
+    {section === "links" && <>{!view.links.outgoing.length && !view.links.backlinks.length && !view.links.unresolved.length && <div className="flex min-h-full"><EmptyList message="No linked documents." /></div>}
       <ItemGroup className="knowledge-links gap-0">
         {[...view.links.outgoing.map(link => ({ key: `out-${link.rel}-${link.document.id}`, link, label: link.rel })),
           ...view.links.backlinks.map(link => ({ key: `in-${link.rel}-${link.document.id}`, link, label: "Links here" }))].map(({ key, link, label }) =>

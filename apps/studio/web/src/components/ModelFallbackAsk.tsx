@@ -25,8 +25,10 @@ const PERSONAL = new Set([
 type Offer = {
   text: string;
   admin: boolean;
-  /** Null where the conversation takes no resend. */
+  /** Null where the conversation takes no resend, or someone else wrote the message. */
   tryAgain: string | null;
+  /** The failure Try again belongs to. */
+  failure?: string | null;
 };
 
 /** What a retry sent: the turn's session and the text sent again. */
@@ -97,7 +99,7 @@ export function ModelFallbackAsk({ conversationId, reason, reasonSentence, onRet
     setBusy(true);
     setError("");
     try {
-      const receipt = await post<RetryReceipt>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/model-fallback/retry`, {});
+      const receipt = await post<RetryReceipt>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/model-fallback/retry`, { failure: offer.failure });
       setOffer(null);
       onRetry?.(receipt);
     } catch (cause) {

@@ -518,6 +518,20 @@ agent: Studio did not admit its connection, or gave the Agent no answer about it
 fails before any model call or tool, the conversation stays open, and the next message asks
 Studio again. The Agent sends both as their sentence in the failed turn's `message`.
 
+`thread_has_no_model` is Studio's answer to `model.selection`, not to a model call, on an
+installation without the hosted transport and without an installation model. There a thread's
+sandbox holds one key per provider, and the starter's own key takes the place of the team's. The
+team's chosen model stays when both keys are for the same provider; the person's key pays. When no
+chosen model fits a key the sandbox holds, the thread runs on the Agent's packaged model. Studio
+refuses it only when that model certainly has no key. An installation can give its sandboxes a key
+of its own (the owner's `--model-provider`), which Studio does not know, so the Agent says in
+`packagedKeyMissing` whether it has none. A connection from Settings in the same place replaces
+that key, and then the connection decides. Without the field, from an older Agent, nothing is
+refused. The Agent sends this refusal as its sentence too. The sentence names two pages by their
+Settings path: the person's own connections, and the team's models, which only an administrator
+can change. The thread, Chief, the cards and Slack draw both as links, and a connected agent gets
+them in `attention.waitingFor.settings`.
+
 When a hosted call is still rate limited after the Agent's wait (`apps/agent/src/model_rate_limit.rs`:
 up to 120 seconds, following the provider's `Retry-After` or `X-RateLimit-Reset`, which the
 model broker passes on as `retryAfterMs`), the failed turn carries
@@ -548,8 +562,9 @@ A reader that has the turn's events names the model in the rate-limit sentence: 
 model, without the provider's part ("Claude Sonnet 4.6" for
 `bedrock/us.anthropic.claude-sonnet-4-6`), and the model id without its outer router only when
 no catalog names it; one that has only the failed event says "the selected model". The web app
-asks `GET /api/v1/models/rate-limit-hint?model=<reference>` for the name and the link. Every
-surface links "choose another model in Settings" to the model choice the person can change:
+asks `GET /api/v1/models/rate-limit-hint?model=<reference>&conversation=<id>` for the name and
+the link. Every surface links "choose another model in Settings" to the model choice the person
+can change:
 the instance's Inference page for an installation administrator, their own for anyone else.
 The web app draws it as a link, a Discovery ask's error carries it absolute as
 `failure.settings` (`{"label","url"}`) for an agent to pass on, and a Slack ask's reply draws
@@ -557,6 +572,28 @@ it as a Slack link. This failure comes only from the hosted model broker, where 
 model choice serves their Chief conversations, their asks (Slack asks included) and their
 thread deliveries, so the personal link always reaches the model that failed. A full team
 share names no Settings step, because another model shares the same limit.
+
+A conversation that does not fit in the model's context (`conversation_too_long`,
+`model_context_too_small`) links "choose a model with a larger context in Settings" in the same
+three places. It can come from any connection. Where a member's own choice does not serve the
+conversation (an installation without the hosted broker, or isolated work), only an
+administrator can change the model: the sentence then says "ask an administrator" and has no
+link (`askAdministrator` in the hint). `apps/studio/web/src/turn-failures.json` holds both
+wordings. The agent's own sentence names no page, because it does not know Studio's address.
+
+A model server that refuses the key of a call fails the turn as `model_configuration_invalid` or
+`model_call_rejected`, by the shape of its answer. Studio reads a 401 as a refused key, and a 403
+only when the answer names the key; any other 403 keeps the text of its code. The agent's events
+do not name the connection. Without the hosted broker a sandbox holds one key for each provider,
+so Studio finds the connection when it shows the failure, never when a message is sent. The text
+then names the connection and the Settings page: "Replace the key in …" for a person who can, "An
+admin can replace the key in …" for anyone else and in a thread's status line, which every member
+reads. A member's own connection is named only to that member. A key of the installation itself is
+on no Settings page and keeps the text of its code. The web app sends `&refused=<provider>&at=<time>`
+to the hint and gets `refusedKey` (`{"reason","next"}`); a Discovery ask, its Slack reply and the
+status line ask on the server (`provider_models/refused_key.rs`). `refusedKey` in
+`turn-failures.json` holds the wordings. With the broker, its own reasons
+(`team_model_key_invalid`, `personal_model_key_invalid`) apply.
 
 | Code | State that produces it | Who can act |
 |---|---|---|

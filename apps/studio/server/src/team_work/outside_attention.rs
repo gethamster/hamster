@@ -22,7 +22,7 @@ pub(super) struct Outside {
     /// A local session joined, someone acted on the thread or a document (a result, lesson or
     /// decision) was put on it, within `ACTIVE_WITHIN`.
     pub(super) active: bool,
-    /// A session marked the thread finished (`workspace::join::finish_in_tx`) and nobody joined, reopened it, or left a proposal or question open since.
+    /// A session marked the thread finished (`workspace::join::finish_in_tx`) and nobody joined, reopened it, or left a question open since. An open proposal reopens it too: `derive_outside` asks for it first.
     pub(super) finished: bool,
     /// An open question on the thread (`workspace_questions`): its text and who it waits for.
     /// It reopens a finished thread.
@@ -41,13 +41,21 @@ const ACTIVE_WITHIN: &str = "7 days";
 pub(crate) const WORK_KINDS: &str = "'joined','message','comment','revision','review_requested','shared','proposal','decision','change','outcome','media'";
 
 /// An open proposal or an open question on `thread` (a `thread_id` SQL expression). Either one
-/// reopens a thread a session marked finished, the same way a later join does. A stopped
-/// delivery's question is withdrawn and does not count, as in the pending-questions view.
+/// reopens a thread a session marked finished, the same way a later join does.
 pub(crate) fn open_work(thread: &str) -> String {
     let decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED;
     format!(
         "(EXISTS(SELECT 1 FROM knowledge_file_proposals p WHERE p.thread_id={thread} AND NOT {decided}) \
-         OR (EXISTS(SELECT 1 FROM team_questions q WHERE q.thread_id={thread} AND q.answer IS NULL AND q.wait_for_answer) \
+         OR {})",
+        open_question(thread)
+    )
+}
+
+/// An open question on `thread`. A stopped delivery's question is withdrawn and does not
+/// count, as in the pending-questions view.
+pub(crate) fn open_question(thread: &str) -> String {
+    format!(
+        "((EXISTS(SELECT 1 FROM team_questions q WHERE q.thread_id={thread} AND q.answer IS NULL AND q.wait_for_answer) \
               AND NOT EXISTS(SELECT 1 FROM team_work sw WHERE sw.thread_id={thread} AND sw.state='stopped')) \
          OR EXISTS(SELECT 1 FROM workspace_questions q WHERE q.thread_id={thread} AND q.status='open'))"
     )
@@ -130,12 +138,13 @@ pub(super) async fn outside(
             Some((row.get("text"), row.get("assignee_id")));
     }
     // Finished: the newest close-out says finished (not "more coming") and nothing since has
-    // reopened it. A join, a Reopen, an open proposal or an open question does.
+    // reopened it. A join, a Reopen or an open question does; so does an open proposal, for who
+    // may read it (`derive_outside`).
     let finished: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT f.thread_id FROM thread_activity f WHERE f.thread_id=ANY($1) AND f.kind='outcome' AND f.data->>'state'='finished' \
          AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=f.thread_id AND ((j.kind='joined' AND {LIVE_JOIN}) OR (j.kind='outcome' AND j.data->>'state' IN ('more_coming','reopened'))) AND j.created_at>f.created_at) \
-         AND NOT {open_work}",
-        open_work = open_work("f.thread_id"),
+         AND NOT {open_question}",
+        open_question = open_question("f.thread_id"),
     ))
     .bind(threads)
     .fetch_all(&mut *conn)

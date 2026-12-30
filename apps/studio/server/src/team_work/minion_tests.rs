@@ -8,6 +8,8 @@ use sqlx::PgPool;
 mod archived;
 #[path = "minion_tests/blocked_recovery.rs"]
 mod blocked_recovery;
+#[path = "minion_tests/coding_ended.rs"]
+mod coding_ended;
 #[path = "minion_tests/coding_turns.rs"]
 mod coding_turns;
 #[path = "minion_tests/diagnostic.rs"]

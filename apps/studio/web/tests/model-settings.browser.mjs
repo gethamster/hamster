@@ -174,6 +174,7 @@ try {
   await open();
   await provider.filter({ hasText: 'OpenRouter' }).waitFor();
   await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'Particle' }).waitFor();
+  assert.equal(await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).getAttribute('title'), 'Particle', 'A cut model name shows whole on hover');
   assert.equal(await defaultModel.getByText('Source', { exact: true }).count(), 0);
   const discovery = dialog.getByRole('region', { name: 'Discovery model', exact: true });
   await discovery.getByText('particle-ai/particle-1', { exact: true }).waitFor();

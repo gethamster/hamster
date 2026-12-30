@@ -24,6 +24,7 @@ import { MemberRole, roleDetails, roleSummary } from './MemberRole';
 import type { PageProps } from './admin-types';
 import { PRODUCT_NAME } from '@/product-name.mjs';
 import { InvitationAccessEditor, InviteAccessFields, MAX_INVITE_EMAILS, accessSummary, parseEmails, type InviteTerms } from './InviteAccess';
+import { dateAndTime } from '../reader-dates.mjs';
 
 /** How regular members get in, beside the hosted recovery-account form. Where the instance's identity service can
  * send mail it emails new invitations, so there is nothing to add. */
@@ -71,7 +72,7 @@ export function PeopleSettings({
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [editingInvitation, setEditingInvitation] = useState<string | null>(null);
   const [terms, setTerms] = useState<InviteTerms>({ projects: [], role: 'Contributor', note: '' });
-  const inviteProjects = organization.projects.map(project => ({ id: project.id, name: project.name }));
+  const inviteProjects = organization.projects.map(project => ({ id: project.id, name: project.name, archived: project.archived }));
   const [changingRole, setChangingRole] = useState<string | null>(null);
   const [confirmGit, setConfirmGit] = useState<string | null>(null);
   const tiers = organization.tiers ?? [];
@@ -282,7 +283,7 @@ export function PeopleSettings({
           <p id={emailErrorId} role="alert" hidden={!emailError} className="text-sm text-destructive">{emailError}</p>
           <p className="m-0 px-(--card-inset) text-sm text-muted-foreground">Paste one address or many. A name applies when you invite one person.</p>
           <Field label="Name (optional)"><Input name="name" autoComplete="off" maxLength={200} /></Field>
-          <InviteAccessFields value={terms} onChange={setTerms} projects={inviteProjects} disabled={busy} />
+          <InviteAccessFields value={terms} onChange={setTerms} projects={organization.projects.filter(project => !project.archived)} disabled={busy} />
           {invitationError && <p id={invitationErrorId} role="alert" className="text-sm text-destructive">{invitationError}</p>}
           <SettingsActions busy={busy} submitLabel="Create" />
         </fieldset>
@@ -291,7 +292,7 @@ export function PeopleSettings({
       <SettingsSection label="Pending invitations">
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}
-          meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
+          meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${dateAndTime(invitation.expiresAt)}`}</>}
           children={<p className="text-sm text-muted-foreground">{accessSummary(invitation.access)}{invitation.note && ' · With a note'}</p>}
           actions={<>
             <Button variant="secondary" size="sm" disabled={busy} aria-label={`Edit access for ${person}`} aria-expanded={editingInvitation === invitation.id} onClick={() => { setEditingInvitation(editingInvitation === invitation.id ? null : invitation.id); setConfirmRevoke(null); }}>Edit access</Button>

@@ -27,10 +27,9 @@ use std::{
 pub const TENANT: &str = "local";
 const GATEWAY_NAME: &str = "system-local";
 
-// The sandbox images qualified with the pinned OpenShell (see `dev/gateway.rs`).
+// The default sandbox image. The images of the sandbox runtime and its supervisor come with
+// the OpenShell package (see `runtime_images`).
 const DEFAULT_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378";
-const RUNTIME_IMAGE: &str = "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-sandbox@sha256:86159446aadd2f49b189f75d51b366487829da39ffdae38595b9be1330e2f59f";
-const SUPERVISOR_IMAGE: &str = "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-supervisor@sha256:1f272456384169f04546a785814d8e0331dcc42fa21531eb537bb6f4a0e124cf";
 
 const THREAD_POLICY: &str =
     include_str!("../../../apps/studio/server/examples/thread-minion/policy.yaml");

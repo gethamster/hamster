@@ -1,6 +1,7 @@
 //! Fresh, transaction-bound policy snapshots. No long-lived authorization cache.
 mod admin;
 mod admin_policy;
+mod audience;
 mod identity_roles;
 mod invited_access;
 mod people_access;
@@ -303,6 +304,26 @@ impl Authorization {
             Err(AppError::Forbidden)
         }
     }
+    /// [`check`](Self::check) read over `conn`, for a caller that already holds a connection of
+    /// this policy's pool: taking a second one while it holds the first can wait for itself.
+    /// It takes no lock and answers as `check` does.
+    pub async fn check_on(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        action: &str,
+    ) -> AppResult<()> {
+        if self
+            .allowed_on(Some(conn), actor, org, resource, &[action])
+            .await?[0]
+        {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
     /// Each of `actions` on one resource, allowed or not, read from one policy snapshot. A
     /// permission set costs one evaluation of the actor's grants, not one per action.
     pub async fn permissions<'a>(
@@ -317,6 +338,17 @@ impl Authorization {
     }
     async fn allowed(
         &self,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        actions: &[&str],
+    ) -> AppResult<Vec<bool>> {
+        self.allowed_on(None, actor, org, resource, actions).await
+    }
+    /// `allowed` over `held`, or over a connection of the pool.
+    async fn allowed_on(
+        &self,
+        held: Option<&mut PgConnection>,
         actor: Uuid,
         org: Uuid,
         resource: Uuid,
@@ -364,17 +396,31 @@ impl Authorization {
                 return Ok(results);
             }
             // Any miss evaluates the whole requested set, so one call still reads one snapshot.
-            let mut conn = self.pool.acquire().await?;
+            let mut pooled;
+            let conn = match held {
+                Some(conn) => conn,
+                None => {
+                    pooled = self.pool.acquire().await?;
+                    &mut *pooled
+                }
+            };
             let evaluated = self
-                .evaluate_all(&mut conn, actor, org, resource, actions, false)
+                .evaluate_all(conn, actor, org, resource, actions, false)
                 .await?;
             cache.record_sql_and_insert(generation, key, actions, &evaluated);
             return Ok(evaluated);
         }
         // `evaluate_all` runs one read-only SQL statement over STABLE/IMMUTABLE functions,
         // which executes on a single PostgreSQL MVCC snapshot without BEGIN/REPEATABLE READ/COMMIT.
-        let mut conn = self.pool.acquire().await?;
-        self.evaluate_all(&mut conn, actor, org, resource, actions, false)
+        let mut pooled;
+        let conn = match held {
+            Some(conn) => conn,
+            None => {
+                pooled = self.pool.acquire().await?;
+                &mut *pooled
+            }
+        };
+        self.evaluate_all(conn, actor, org, resource, actions, false)
             .await
     }
     /// `check` inside a listing's snapshot (`listing_snapshot`): the check and the rows read
@@ -800,13 +846,15 @@ impl Authorization {
         source: Uuid,
         destination: Uuid,
     ) -> AppResult<()> {
-        let unsafe_audience:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=$1 AND m.active AND authz_permission_valid($1,m.user_id,$3,'read',false,ARRAY[]::uuid[]) AND NOT authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]))").bind(org).bind(source).bind(destination).fetch_one(&mut *conn).await?;
-        if unsafe_audience {
+        if self
+            .audience_is_subset_in_tx(conn, org, source, destination)
+            .await?
+        {
+            Ok(())
+        } else {
             Err(AppError::Conflict(
                 "The destination includes people without access to this source.".into(),
             ))
-        } else {
-            Ok(())
         }
     }
     pub async fn accessible_resource_ids(
@@ -1598,7 +1646,11 @@ pub(crate) async fn tier_role(
 }
 
 #[cfg(test)]
+mod audience_smoke;
+#[cfg(test)]
 mod listing_smoke;
+#[cfg(test)]
+mod managed_smoke;
 #[cfg(test)]
 mod members_smoke;
 #[cfg(test)]

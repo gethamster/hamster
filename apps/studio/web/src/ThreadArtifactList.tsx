@@ -16,6 +16,7 @@ import { knowledgeIcon } from "./knowledge-icon";
 import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice } from "./work-summary-text.mjs";
 import type { TeamWorkAttention, TeamWorkStatus, ThreadDetail } from "./thread-shapes";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
+import { SettingsText } from "./components/SettingsText";
 import "./lifecycle-panel.css";
 
 /** Why the work is waiting, derived by Studio from stored state. */
@@ -118,14 +119,14 @@ function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summa
   const details = Boolean(report || repositories.length || work?.scopeBinding);
   if (!summary && !notice && !spend && !pullRequest && !waiting && !details && !exhausted.length) return null;
   return <>
-    {summary && <p className="text-foreground">{summary}</p>}
+    {summary && <p className="text-foreground"><SettingsText text={summary} /></p>}
     {notice && <p role="status" className={notice.quiet ? "recovery-notice recovery-notice-quiet" : "recovery-notice"}><strong>{notice.title}.</strong> {notice.detail}</p>}
     {waiting && <p>{waiting}</p>}
     {spend && <p>{spend}</p>}
     {pullRequest && <p><Button variant="link" size="sm" render={<a href={pullRequest.href} target="_blank" rel="noreferrer" />} nativeButton={false}>{pullRequest.label}</Button></p>}
     {exhausted.map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
     {details && <>
-      {report && <MarkdownView compact content={report} />}
+      {report && <MarkdownView compact linkifySettings content={report} />}
       {repositories.length > 0 && <ul className="m-0 my-2 grid list-none gap-1 p-0 [&_code]:text-xs" aria-label="Repositories">
         {repositories.map(repository => <li key={`${repository.name}:${repository.branch}`}>
           {repository.name} · <code>{repository.branch}</code> · <code title={repository.commit}>{repository.commit.slice(0, 7)}</code>

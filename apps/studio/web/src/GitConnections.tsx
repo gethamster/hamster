@@ -8,7 +8,7 @@ import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { CopyValue } from './components/CopyValue';
 import { LoadingPulse } from './components/LoadingPulse';
-import { SettingsActions, SettingsSection, SettingsRow, SettingsStatus } from './components/SettingsSection';
+import { SettingsActions, SettingsLoadError, SettingsSection, SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import {
   createGitConnection, gitSetupLines, loadGitConnections, revokeGitConnection,
@@ -17,23 +17,23 @@ import {
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { PRODUCT_NAME } from './product-name.mjs';
+import { dateAndSeconds, shortDate } from './reader-dates.mjs';
 
 const LABEL_MAX = 120;
 const ceilings = [{ id: 'write', name: 'Read and push' }, { id: 'read', name: 'Read only' }];
 const lifetimes = [{ id: '30', name: '30 days' }, { id: '7', name: '7 days' }];
-const day = (at: string) => new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 /** Where a connection was last used, or that it never was. */
 function lastUse(connection: GitConnection) {
   if (!connection.lastUsedAt) return 'Not used yet';
-  const when = new Date(connection.lastUsedAt).toLocaleString();
+  const when = dateAndSeconds(connection.lastUsedAt);
   return connection.lastUsedAddress ? `Last used ${when} from ${connection.lastUsedAddress}` : `Last used ${when}`;
 }
 
 function meta(connection: GitConnection) {
   const access = connection.ceiling === 'write' ? 'Read and push' : 'Read only';
-  const ends = connection.status === 'expired' ? `Expired ${day(connection.expiresAt)}` : `Expires ${day(connection.expiresAt)}`;
-  return `${access} · Created ${day(connection.createdAt)} · ${ends}`;
+  const ends = connection.status === 'expired' ? `Expired ${shortDate(connection.expiresAt)}` : `Expires ${shortDate(connection.expiresAt)}`;
+  return `${access} · Created ${shortDate(connection.createdAt)} · ${ends}`;
 }
 
 /**
@@ -99,8 +99,7 @@ export function GitConnections() {
   return <SettingsSection label="Built-in Git access" actions={toggle} aria-busy={busy}
     description="Clone and push repositories hosted on this instance from your laptop or coding tool.">
     {!data && !loadError && <LoadingPulse label="Loading Git access tokens…" />}
-    {!data && loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError}</p>
-      <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(() => reload())}>Try again</Button></div>}
+    {!data && loadError && <SettingsLoadError message={loadError} onRetry={() => void act(() => reload())} />}
     {adding && data && <form aria-label="Create Git access token" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && label.trim()) create(); }}>
       {!access ? <>
         <Field label="Name"><Input value={label} required maxLength={LABEL_MAX} placeholder="My laptop" autoFocus disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
@@ -113,7 +112,7 @@ export function GitConnections() {
         <p className="text-muted-foreground">Copy the token now. {PRODUCT_NAME} shows the token only one time.</p>
         <p>Copy the clone address from the project's Source page. Then run:</p>
         <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{gitSetupLines(data.gitUrl).join('\n')}</pre>
-        <p className="text-muted-foreground">Use the token as your Git password. It expires on {day(access.connection.expiresAt)}.</p>
+        <p className="text-muted-foreground">Use the token as your Git password. It expires on {shortDate(access.connection.expiresAt)}.</p>
         <Button type="button" size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={close}>Done</Button>
       </fieldset>}
     </form>}

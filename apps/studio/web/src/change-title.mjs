@@ -4,6 +4,7 @@
 // and branch are secondary detail (`changeMeta`).
 import { repositoryLabel } from './repository-label.mjs';
 import { displayTitle } from './display-title.mjs';
+import { EMPHASIS_MARKS, readOutsideCode } from './markdown.mjs';
 
 /** The branch a sandbox's own change comes from: `threads/<threadId>`. */
 const SANDBOX_BRANCH = /^threads\//;
@@ -79,12 +80,12 @@ export function releaseTitle(change) {
   return { title, thread: thread && thread !== String(change?.title ?? '').trim() ? thread : null };
 }
 
-/** Markdown read as one line of plain text, for a list row: no emphasis marks, code ticks or link targets. */
+/** Markdown read as one line of plain text, for a list row: no emphasis marks, code ticks or link targets; code reads as written. */
 export function plainText(markdown) {
-  return String(markdown ?? '')
+  return readOutsideCode(String(markdown ?? ''), prose => prose
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/[*_`~]+/g, '')
-    .replace(/^\s*(#+|[-+>]|\d+\.)\s+/gm, '')
+    .replace(EMPHASIS_MARKS, '')
+    .replace(/^\s*(#+|[-+>]|\d+\.)\s+/gm, ''))
     .replace(/\s+/g, ' ')
     .trim();
 }

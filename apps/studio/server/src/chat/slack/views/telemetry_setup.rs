@@ -904,7 +904,7 @@ pub(super) async fn submit(
 
 /// Saves the reply on the queued event before it is sent, so a retry repeats the reply and
 /// never adds a second application or thread.
-async fn save_receipt(
+pub(super) async fn save_receipt(
     state: &AppState,
     install: &Install,
     event_id: &str,

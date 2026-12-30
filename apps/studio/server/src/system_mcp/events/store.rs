@@ -912,9 +912,15 @@ pub async fn changed_threads(
     projects: &[Uuid],
     only: Option<Uuid>,
     since: DateTime<Utc>,
+    chat: bool,
 ) -> AppResult<Vec<Changed>> {
-    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT s.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE p.org_id=$1 AND s.project_id=ANY($2) AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
-        .bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
+    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4
+        UNION ALL SELECT w.project_id,w.thread_id,e.sandbox_wait_at FROM team_delivery_environments e
+        JOIN team_work w ON w.thread_id=e.thread_id
+        WHERE $6 AND w.org_id=$1 AND w.project_id=ANY($2) AND ($3::uuid IS NULL OR w.thread_id=$3)
+        AND e.sandbox_wait_at>$4
+        UNION ALL SELECT s.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE p.org_id=$1 AND s.project_id=ANY($2) AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
+        .bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(chat)
         .fetch_all(pool).await?)
 }
 

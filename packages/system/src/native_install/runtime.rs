@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_profile::launch::Compared;
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
@@ -166,7 +167,10 @@ fn readiness_urls(url: &str) -> Vec<String> {
 }
 const LIVENESS_PATH: &str = "/minio/health/live";
 const CLUSTER_PATH: &str = "/minio/health/cluster";
-fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
+/// Runs the initializers of the service `name`. They can read its package: `system sandbox
+/// prepare` takes the image names from the OpenShell package. So the start compares that package
+/// first, and `compared` is the proof.
+fn initialize(catalog: &Catalog, state: &Path, name: &str, compared: &Compared) -> Result<()> {
     for init in catalog
         .initialise
         .iter()
@@ -192,7 +196,8 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
         let log_path = state.join(format!("{}-initialize.log", init.service));
         let deadline = Instant::now() + INITIALIZE_PATIENCE;
         loop {
-            let mut command = native_profile::launch::command(&profile, &init.service, state)?;
+            let mut command =
+                native_profile::launch::command_after(&profile, &init.service, state, compared)?;
             let log = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -213,8 +218,9 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
             // failed one runs again until it succeeds or its patience runs out.
             ensure!(
                 Instant::now() + INITIALIZE_RETRY < deadline,
-                "native {} initialization failed; inspect private log",
-                init.service
+                "native {} initialization failed; inspect private log at {}",
+                init.service,
+                log_path.display()
             );
             thread::sleep(INITIALIZE_RETRY);
         }
@@ -335,9 +341,12 @@ fn launch_selected(
         .iter()
         .filter(|name| selected.contains(name) && !off.contains(name))
     {
-        initialize(catalog, state, name)?;
-        // Revalidate immutable bytes even when a service is already running.
-        let mut command = native_profile::launch::command(&catalog.profile, name, state)?;
+        // Revalidate immutable bytes even when a service is already running. This is the one
+        // comparison of the service's package in a start, before anything reads from it.
+        let compared = native_profile::launch::compare(&catalog.profile, name, state)?;
+        initialize(catalog, state, name, &compared)?;
+        let mut command =
+            native_profile::launch::command_after(&catalog.profile, name, state, &compared)?;
         if name == "studio" && !super::telemetry::on(state)? {
             command.env("STUDIO_SIGNALS_TELEMETRY", "off");
         }
@@ -358,6 +367,7 @@ fn launch_selected(
         } else {
             false
         };
+        let log_path = state.join(format!("{name}.log"));
         if !processes.get(name).is_some_and(alive) {
             // A recorded leader that died can leave its children holding the ports.
             if let Some(previous) = processes.get(name) {
@@ -372,7 +382,7 @@ fn launch_selected(
                 .create(true)
                 .append(true)
                 .mode(0o600)
-                .open(state.join(format!("{name}.log")))?;
+                .open(&log_path)?;
             command
                 .stdin(Stdio::null())
                 .stdout(log.try_clone()?)
@@ -415,7 +425,8 @@ fn launch_selected(
                 let identity = loop {
                     ensure!(
                         child.try_wait()?.is_none(),
-                        "native {name} exited during startup; inspect private log"
+                        "native {name} exited during startup; inspect private log at {}",
+                        log_path.display()
                     );
                     if (if execs {
                         executable(pid).as_deref() == Some(expected.as_path())
@@ -464,11 +475,13 @@ fn launch_selected(
         while !ready(name, catalog) {
             ensure!(
                 processes.get(name).is_some_and(alive),
-                "native {name} exited; inspect private log"
+                "native {name} exited; inspect private log at {}",
+                log_path.display()
             );
             ensure!(
                 Instant::now() < deadline,
-                "native {name} did not become ready; inspect private log"
+                "native {name} did not become ready; inspect private log at {}",
+                log_path.display()
             );
             thread::sleep(Duration::from_millis(200));
         }
@@ -1617,3 +1630,6 @@ mod identity_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod initializer_tests;

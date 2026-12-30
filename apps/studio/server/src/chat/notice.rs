@@ -5,6 +5,7 @@ mod asked;
 pub(super) mod review;
 mod review_ask;
 
+use crate::chat::status::Status;
 use adam_channel_slack::card::{CardChild, CardElement, TextStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,57 +38,73 @@ fn is_notice(change: &str) -> bool {
     )
 }
 
-/// The card's stage name, tone-matched status dot, and fallback status line for a change.
+/// The card's stage name, status, and fallback status line for a change.
 /// Fixed words, never the event summary, which carries a raw link.
-/// Tone dots: ⚪ active/ended, 🔵 waiting/question/review, 🟠 held/blocked/failed, 🟢 done/merged.
-fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static str) {
+fn stage(change: &str, data: &Value) -> (&'static str, Option<Status>, &'static str) {
     match change {
-        "started" | "progress" => ("Working", "⚪", "work is in progress."),
-        "ready" => ("Waiting", "🔵", "it waits for a reply in this thread."),
+        "progress" if data["sandboxQueue"] == true => {
+            ("Queued", Some(Status::Queued), "waiting for a sandbox.")
+        }
+        "started" | "progress" => ("Working", Some(Status::InProgress), "work is in progress."),
+        "ready" => (
+            "Waiting",
+            Some(Status::Waiting),
+            "it waits for a reply in this thread.",
+        ),
         "question" => (
             "Question",
-            "🔵",
+            Some(Status::Waiting),
             "the delivery has a question for you. Reply in this thread to answer it.",
         ),
-        "answered" => ("Working", "⚪", "the question has an answer."),
+        "answered" => (
+            "Working",
+            Some(Status::InProgress),
+            "the question has an answer.",
+        ),
         "blocked" => (
             "Blocked",
-            "🟠",
+            Some(Status::Attention),
             "the delivery is blocked and needs a retry.",
         ),
-        "completed" => ("Done", "🟢", "the work is finished."),
-        "stopped" => ("Stopped", "⚪", "the delivery was stopped."),
+        "completed" => ("Done", Some(Status::Done), "the work is finished."),
+        "stopped" => ("Stopped", Some(Status::Ended), "the delivery was stopped."),
         "closed" => match data["closedAs"].as_str().map(CloseReason::parse) {
             Some(CloseReason::Finished) => (
                 CloseReason::Finished.label(),
-                "🟢",
+                Some(Status::Done),
                 "the thread is finished.",
             ),
             reason => (
                 reason.map_or("Closed", CloseReason::label),
-                "⚪",
+                Some(Status::Ended),
                 "the thread is closed.",
             ),
         },
-        "reopened" => ("Reopened", "🔵", "the thread was reopened."),
+        "reopened" => ("Reopened", None, "the thread was reopened."),
         "available" => (
             "Change ready",
-            "🔵",
+            Some(Status::Waiting),
             "a change is ready. Submit it for review.",
         ),
-        "submitted" => ("In review", "🔵", "a change is ready for review."),
-        "approved" => ("Approved", "🟢", "the change is approved."),
-        "rejected" => ("Rejected", "⚪", "the change was rejected."),
-        "merged" => ("Merged", "🟢", "the change is merged."),
-        "held" if data["sourceChange"]["heldReason"] == "conflict" => {
-            ("Held", "🟠", "the change conflicts with its base branch.")
-        }
+        "submitted" => (
+            "In review",
+            Some(Status::Waiting),
+            "a change is ready for review.",
+        ),
+        "approved" => ("Approved", Some(Status::Done), "the change is approved."),
+        "rejected" => ("Rejected", Some(Status::Ended), "the change was rejected."),
+        "merged" => ("Merged", Some(Status::Done), "the change is merged."),
+        "held" if data["sourceChange"]["heldReason"] == "conflict" => (
+            "Held",
+            Some(Status::Attention),
+            "the change conflicts with its base branch.",
+        ),
         "held" => (
             "Held",
-            "🟠",
+            Some(Status::Attention),
             "the change is held until its branch is up to date.",
         ),
-        _ => ("Failed", "🟠", "the delivery failed."),
+        _ => ("Failed", Some(Status::Attention), "the delivery failed."),
     }
 }
 
@@ -119,6 +136,9 @@ fn heading(data: &Value) -> &str {
 /// The plain text a notification and a client without cards show: what happened, no link.
 pub(crate) fn fallback(change: &str, data: &Value, muted: bool) -> String {
     let line = match stage(change, data).2 {
+        _ if change == "progress" && data["sandboxQueue"] == true => {
+            words(&data["progress"]).unwrap_or("waiting for a sandbox.")
+        }
         // A reply typed under a mute is dropped, so it isn't asked for.
         _ if muted && change == "question" => "the delivery has a question for you.",
         line => line,
@@ -157,6 +177,9 @@ pub(crate) struct CardState {
     /// Recent notice keys: one event seen by several subscriptions is handled once.
     #[serde(default)]
     pub seen: Vec<String>,
+    /// The key of the card shown at the link (`show_now`), until another notice follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linked: Option<String>,
 }
 
 /// Notice keys kept; more than the changes one sweep can report for a delivery.
@@ -176,6 +199,11 @@ impl CardState {
     /// arrives, so work that resumes after a question shows as working again.
     pub fn record(&mut self, change: &str, key: &str, data: &Value, now: i64) {
         self.questions.clear();
+        // An event read before the link can arrive after the link's card. It is shown, so the
+        // later event that says what that card said is news again.
+        if let Some(linked) = self.linked.take_if(|linked| linked.as_str() != key) {
+            self.seen.retain(|seen| *seen != linked);
+        }
         if change == "question" {
             // A later question can return to the same working status.
             self.seen.retain(|seen| !seen.starts_with("answered:"));
@@ -187,7 +215,7 @@ impl CardState {
                     .filter_map(|q| q["id"].as_str()?.parse::<Uuid>().ok()),
             );
         }
-        if change != "progress" {
+        if change != "progress" || data["sandboxQueue"] == true {
             self.seen.retain(|seen| !seen.starts_with("progress:"));
         }
         self.seen.push(key.to_owned());
@@ -265,7 +293,12 @@ pub(crate) fn card_with_sync(
     is_dm: bool,
     sync_link: Option<&super::thread_list::SyncThreadLink>,
 ) -> CardElement {
-    let (stage_name, dot, line) = stage(change, data);
+    let (stage_name, status, line) = stage(change, data);
+    let label = format!("*{stage_name}*");
+    let stage_label = match status {
+        Some(status) => status.label(&label),
+        None => label,
+    };
     let status_line = match change {
         "started" | "progress" => {
             let progress = words(&data["progress"])
@@ -273,35 +306,37 @@ pub(crate) fn card_with_sync(
                 .filter(|cleaned| !cleaned.is_empty());
             match progress {
                 Some(cleaned) => {
-                    format!(
-                        "{dot} *{stage_name}* — {}",
-                        provider.escape(&cut(&cleaned, 180))
-                    )
+                    let limit = if data["sandboxQueue"] == true {
+                        320
+                    } else {
+                        180
+                    };
+                    format!("{stage_label} — {}", provider.escape(&cut(&cleaned, limit)))
                 }
                 None if change == "started" => {
-                    format!("{dot} *{stage_name}* — Starting delivery…")
+                    format!("{stage_label} — Starting delivery…")
                 }
-                None => format!("{dot} *{stage_name}*"),
+                None => stage_label,
             }
         }
-        "submitted" => format!("{dot} *{stage_name}*"),
+        "submitted" => stage_label,
         // Who stopped it, and why when they said: "Stopped by Max, taking over locally."
         "stopped" if words(&data["stoppedBy"]).is_some() => {
             let reason = words(&data["stoppedReason"])
                 .map(|reason| format!(", {}", provider.escape(&cut(&lowered(reason), 120))))
                 .unwrap_or_default();
             format!(
-                "{dot} *{stage_name}* — Stopped by {}{reason}.",
+                "{stage_label} — Stopped by {}{reason}.",
                 provider.mention(words(&data["stoppedBy"]).unwrap_or_default())
             )
         }
-        "question" => format!("{dot} *{stage_name}* — {}", asked::waiting_line()),
+        "question" => format!("{stage_label} — {}", asked::waiting_line()),
         // It waits on the person who started it, who answers by replying here.
         "ready" if starter.is_some() && !is_dm => format!(
-            "{dot} *{stage_name}* — Waiting for a reply from {} in this thread.",
+            "{stage_label} — Waiting for a reply from {} in this thread.",
             provider.mention(starter.unwrap_or_default())
         ),
-        _ => format!("{dot} *{stage_name}* — {}", capitalized(line)),
+        _ => format!("{stage_label} — {}", capitalized(line)),
     };
     let mut children = vec![CardChild::Text {
         content: format!(
@@ -477,7 +512,32 @@ pub(super) async fn settle(state: &AppState, delivery: Uuid) -> AppResult<()> {
         .filter(|name| *name != now)
         .collect();
     let key = format!("{change}:settled:{}", at.timestamp_micros());
-    show_in_origins(state, delivery, &change, &key, &data, Some(&from)).await
+    show_in_origins(state, delivery, &change, &key, &data, Onto::After(&from)).await
+}
+
+/// Shows where `delivery` stands now, as `connection` reads it, in a chat thread that has no card
+/// for it yet: what happened before the link reached no card, and no event brings it again. An
+/// event that arrives meanwhile is newer than this reading, and its card stays.
+pub(super) async fn show_now(
+    state: &AppState,
+    connection: Uuid,
+    project: Uuid,
+    delivery: Uuid,
+) -> AppResult<()> {
+    match crate::system_mcp::events::thread_now(state, connection, project, delivery).await? {
+        Some(data) => show_update(state, &data, Onto::NoCard).await,
+        None => Ok(()),
+    }
+}
+
+// Ordinary progress edits share a key for a whole stage. A changed queue
+// explanation must reach the same card, even just after a generic wait.
+fn notice_key(change: &str, data: &Value) -> String {
+    if change == "progress" && data["sandboxQueue"] == true {
+        let message = data["progress"].as_str().unwrap_or_default();
+        return format!("progress:queue:{}", super::link::digest(message));
+    }
+    super::worker::bridge_key(change, data)
 }
 
 /// Show a thread update once per origin, even when several subscriptions report it.
@@ -486,7 +546,10 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
     if event["name"] != "thread.updated" {
         return Ok(());
     }
-    let data = &event["data"];
+    show_update(state, &event["data"], Onto::Any).await
+}
+
+async fn show_update(state: &AppState, data: &Value, onto: Onto<'_>) -> AppResult<()> {
     let change = notice_change(data);
     if !is_notice(change) {
         return Ok(());
@@ -508,21 +571,30 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
         data["sourceChange"] = Value::Null;
         change = linked;
     }
-    let key = super::worker::bridge_key(&change, &data);
-    show_in_origins(state, delivery, &change, &key, &data, None).await
+    let key = notice_key(&change, &data);
+    show_in_origins(state, delivery, &change, &key, &data, onto).await
 }
 
-/// Shows one notice in each conversation that started `delivery`; with `from`, only on a card
-/// whose latest stage is one of those.
+/// The chat threads of a delivery that a notice is for.
+#[derive(Clone, Copy)]
+enum Onto<'a> {
+    Any,
+    /// Those whose card's latest stage is one of these.
+    After(&'a [&'a str]),
+    /// Those that have no card yet.
+    NoCard,
+}
+
+/// Shows one notice in each conversation that started `delivery` and that it is for.
 async fn show_in_origins(
     state: &AppState,
     delivery: Uuid,
     change: &str,
     key: &str,
     data: &Value,
-    from: Option<&[&str]>,
+    onto: Onto<'_>,
 ) -> AppResult<()> {
-    for mut origin in origins(&state.pool, delivery, key, from).await? {
+    for mut origin in origins(&state.pool, delivery, key, onto).await? {
         let Some(install) = super::install(state, origin.install).await? else {
             continue;
         };
@@ -603,8 +675,45 @@ async fn show_in_origins(
     Ok(())
 }
 
-/// Claims, shows and records one notice for one origin. `false` when it was already handled.
+/// Shows and records one notice for one origin. `false` when it was already handled.
+///
+/// One notice at a time posts a chat thread's first card, across every Studio: another that
+/// arrives while Slack still answers waits, then finds that card and edits it. The lock holds no
+/// pooled connection ([`crate::db_lock::Exclusive`]), and a holder that dies lets it go.
 async fn handle(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    origin: &Origin,
+    change: &str,
+    key: &str,
+    data: &Value,
+    now: i64,
+) -> AppResult<bool> {
+    let carded: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM intelligence_channel_threads WHERE connection_id=$1 AND thread_key=$2 AND resource_id=$3 AND notice_card->>'ts' IS NOT NULL)",
+    )
+    .bind(origin.install)
+    .bind(&origin.key)
+    .bind(origin.delivery)
+    .fetch_one(pool)
+    .await?;
+    if carded {
+        return claim_and_show(pool, install, origin, change, key, data, now).await;
+    }
+    let lock = crate::db_lock::Exclusive::take(
+        pool,
+        &format!("studio.delivery-card:{}:{}", origin.install, origin.key),
+        super::thread_list::CARD_LOCK_WAIT,
+    )
+    .await?;
+    let shown = claim_and_show(pool, install, origin, change, key, data, now).await;
+    if let Err(error) = lock.release().await {
+        tracing::warn!(%error, "delivery card lock ended with its connection");
+    }
+    shown
+}
+
+async fn claim_and_show(
     pool: &sqlx::PgPool,
     install: &Install,
     origin: &Origin,
@@ -632,19 +741,27 @@ async fn origins(
     pool: &sqlx::PgPool,
     delivery: Uuid,
     key: &str,
-    from: Option<&[&str]>,
+    onto: Onto<'_>,
 ) -> AppResult<Vec<Origin>> {
+    let first = matches!(onto, Onto::NoCard);
+    let after = match onto {
+        Onto::After(stages) => Some(stages),
+        Onto::Any | Onto::NoCard => None,
+    };
     let rows = sqlx::query(
-        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, t.external, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false) AND ($3::text[] IS NULL OR t.notice_card->'timeline'->-1->>0 = ANY($3))",
+        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, t.external, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false) AND ($3::text[] IS NULL OR t.notice_card->'timeline'->-1->>0 = ANY($3)) AND NOT ($4 AND t.notice_card->>'ts' IS NOT NULL)",
     )
     .bind(delivery)
     .bind(key)
-    .bind(from)
+    .bind(after)
+    .bind(first)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
         .map(|row| Origin {
+            delivery,
+            first,
             install: row.get("connection_id"),
             key: row.get("thread_key"),
             conversation: row.get("origin_channel"),
@@ -673,6 +790,10 @@ async fn muted(pool: &sqlx::PgPool, origin: &Origin) -> bool {
 
 /// One chat thread that started a delivery.
 struct Origin {
+    /// The delivery this chat thread follows. A thread that follows a newer one by now is not it.
+    delivery: Uuid,
+    /// The notice may only be the thread's first card.
+    first: bool,
     install: Uuid,
     key: String,
     conversation: String,
@@ -691,8 +812,9 @@ struct Origin {
 }
 
 /// Records `key` as handled for this origin, under a row lock. `None` when it was handled
-/// already, or when it is a recurring edit too soon after the last. Otherwise the state before
-/// (to release the claim) and after.
+/// already, when it is a recurring edit too soon after the last, when it may only be the first
+/// card and there is one, or when the thread follows another delivery by now. Otherwise the state
+/// before (to release the claim) and after.
 async fn claim(
     pool: &sqlx::PgPool,
     origin: &Origin,
@@ -703,10 +825,11 @@ async fn claim(
 ) -> AppResult<Option<((CardState, Option<String>), CardState)>> {
     let mut tx = pool.begin().await?;
     let Some(row) = sqlx::query(
-        "SELECT notice_card, last_notice FROM intelligence_channel_threads WHERE connection_id=$1 AND thread_key=$2 FOR UPDATE",
+        "SELECT notice_card, last_notice FROM intelligence_channel_threads WHERE connection_id=$1 AND thread_key=$2 AND resource_id=$3 FOR UPDATE",
     )
     .bind(origin.install)
     .bind(&origin.key)
+    .bind(origin.delivery)
     .fetch_optional(&mut *tx)
     .await?
     else {
@@ -717,11 +840,18 @@ async fn claim(
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
     let last: Option<String> = row.get("last_notice");
-    if card.seen(key) || last.as_deref() == Some(key) || card.throttled(change, now) {
+    if card.seen(key)
+        || (origin.first && card.ts.is_some())
+        || last.as_deref() == Some(key)
+        || (data["sandboxQueue"] != true && card.throttled(change, now))
+    {
         return Ok(None);
     }
     let mut next = card.clone();
     next.record(change, key, data, now);
+    if origin.first {
+        next.linked = Some(key.to_owned());
+    }
     write(&mut *tx, origin, &next, Some(key)).await?;
     tx.commit().await?;
     Ok(Some(((card, last), next)))
@@ -743,12 +873,13 @@ async fn write<'e>(
     last: Option<&str>,
 ) -> AppResult<()> {
     sqlx::query(
-        "UPDATE intelligence_channel_threads SET notice_card=$3, last_notice=$4 WHERE connection_id=$1 AND thread_key=$2",
+        "UPDATE intelligence_channel_threads SET notice_card=$3, last_notice=$4 WHERE connection_id=$1 AND thread_key=$2 AND resource_id=$5",
     )
     .bind(origin.install)
     .bind(&origin.key)
     .bind(serde_json::to_value(card).unwrap_or(Value::Null))
     .bind(last)
+    .bind(origin.delivery)
     .execute(db)
     .await?;
     Ok(())
@@ -954,8 +1085,14 @@ async fn show(
             None => {
                 let mut prompt = question_prompt(provider, data);
                 if origin.muted {
-                    // Only the question: a reply here could be dropped.
-                    prompt.children.truncate(1);
+                    // No request for a reply, which could be dropped.
+                    prompt.children.pop();
+                    if prompt.children.is_empty() {
+                        prompt.children.push(CardChild::Text {
+                            content: asked::notification(provider, data, &[]),
+                            style: TextStyle::Plain,
+                        });
+                    }
                 }
                 address(provider, respondents, &mut prompt);
                 provider
@@ -1002,6 +1139,8 @@ async fn refresh_from_action(
     card: &mut CardState,
     now: i64,
 ) -> AppResult<()> {
+    // A press is newer than any reading: what the link's card said stays handled.
+    card.linked = None;
     card.record(change, key, data, now);
     show(install, origin, change, data, card, now).await?;
     save(pool, origin, card, Some(key)).await

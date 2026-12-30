@@ -329,6 +329,9 @@ impl Fold {
         if self.copied() {
             files.push("The files under /sandbox were copied from the earlier sandbox to this one, with branches, commits and uncommitted changes as they were when it stopped. Do not do finished work again. The turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
         }
+        if newest.lost_reason.as_deref() == Some(stall::REASON) {
+            files.push("Check the last command's output before continuing. Do not repeat a long silent command unchanged. Split the work into shorter steps and check each result. If the sandbox ran out of memory, run fewer jobs at once.".to_owned());
+        }
         if newest.move_ended {
             files.push("The planned move to a sandbox that can run Docker did not take place, so docker commands cannot run here for now. Do what you can without Docker, and record with team_progress what you could not check because of it.".to_owned());
         }
@@ -840,6 +843,15 @@ mod tests {
         );
         assert_eq!((fold.earlier(), fold.unrecovered()), (&[1, 2][..], true));
         assert_eq!(fold.restored().map(|r| r.saved_at), Some(saved));
+    }
+
+    #[test]
+    fn a_silent_turn_does_not_ask_for_the_same_long_command_again() {
+        let mut loss = reported(1, true, None, Some(0));
+        loss.lost_reason = Some(stall::REASON.into());
+        let notice = Fold::new(vec![loss]).unwrap().notice("none", "");
+        assert!(notice.contains("Do not repeat a long silent command unchanged"));
+        assert!(notice.contains("passing validation run recorded in this generation"));
     }
 
     #[test]

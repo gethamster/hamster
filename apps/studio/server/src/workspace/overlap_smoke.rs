@@ -3,7 +3,10 @@
 //! a decision on it when Edwin's session joined "Slack decision cards and Knowledge show the
 //! decision's thread…". The join names Max's thread, both threads record the overlap once for
 //! both people, and the on-demand search finds it from Edwin's title alone.
-use crate::{AppState, agent_access::Grant, integrations::external_agents};
+use crate::{
+    AppState, agent_access::Grant, integrations::external_agents,
+    thread_conversation::readers::fixture,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -110,6 +113,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         client_id: "local-session".into(),
     };
 
+    // A second decision on Max's thread, in a document that is closed to Edwin.
+    let closed = fixture::document(&state, &grant(max), ours).await?;
+    fixture::deny(&state, &grant(edwin), closed).await?;
+    sqlx::query("INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,subject_kind,subject_id,data,operation_id) VALUES($1,$2,$3,$4,'decision','document',$5,$6,$7)")
+        .bind(org).bind(project).bind(ours).bind(max).bind(closed.to_string())
+        .bind(json!({"title":"Pay bands stay as they are","action":"accept"}))
+        .bind(format!("decision:{closed}"))
+        .execute(&pool).await?;
+
     // 01:17: Max's session joins his thread with what it builds.
     external_agents::execute(&state, &grant(max), "threads.join", &json!({"threadId":ours,"operationId":"max-join","repository":"oss-system","branch":"maxtuzz/knowledge-doc-thread","note":"Max's local session builds the document-to-thread links: the MCP document read, decision events, Slack decision cards and the Studio document page."})).await?;
 
@@ -122,6 +134,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(overlaps.len(), 1, "{joined}");
     assert_eq!(overlaps[0]["threadId"], json!(ours), "{joined}");
     assert_eq!(overlaps[0]["owner"]["name"], "Max Tuzzolino");
+    let decisions = overlaps[0]["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1, "only what Edwin may read: {joined}");
+    assert!(!joined.to_string().contains("Pay bands"), "{joined}");
     assert_eq!(overlaps[0]["state"], "in progress in a local session");
     assert_eq!(
         overlaps[0]["sessions"][0]["branch"],
@@ -207,6 +222,16 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .map(|o| &o["threadId"])
         .collect();
     assert!(ids.contains(&&json!(ours)), "{searched}");
+    assert!(!searched.to_string().contains("Pay bands"), "{searched}");
+    // Max may read that decision, so his own search names it.
+    let named = external_agents::execute(
+        &state,
+        &grant(max),
+        "threads.overlaps",
+        &json!({"idea": format!("{EDWINS}\nSlack decision cards link to the decision in its thread, and the Knowledge document view links to the thread it came from.")}),
+    )
+    .await?;
+    assert!(named.to_string().contains("Pay bands"), "{named}");
     assert_eq!(
         searched["matchedBy"], "words",
         "no decision model in this test"

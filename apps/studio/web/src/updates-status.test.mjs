@@ -27,8 +27,14 @@ test('a client subscription is named as the connected agent, not a paid subscrip
   assert.equal(updatesLast({ ...state, destinations: [{ kind: 'agent', failing: true }] }, time), 'Notifications could not reach your connected agent. Check its connection.');
 });
 
-test('a failing destination asks for a test', () => {
-  assert.equal(updatesLast({ destinations: [{ kind: 'webhook', host: 'h', failing: true }] }, time), 'The last delivery failed. Send a test to check.');
+test('a failing destination asks for a test, unless only webhooks fail: their rows say why', () => {
+  const webhook = { kind: 'webhook', host: 'h', failing: true, lastDeliveryAt: '2026-11-26T09:24:00Z' };
+  const slack = { kind: 'slack', lastDeliveryAt: '2026-11-26T09:24:00Z' };
+  const agent = { kind: 'agent', lastDeliveryAt: null };
+  assert.equal(updatesLast({ destinations: [webhook] }, time), '');
+  assert.equal(updatesLast({ destinations: [webhook, slack, agent] }, time), '');
+  for (const destinations of [[{ ...slack, failing: true }], [webhook, { ...slack, failing: true }], [webhook, { ...agent, failing: true }]])
+    assert.equal(updatesLast({ destinations }, time), 'The last delivery failed. Send a test to check.');
   assert.equal(updatesLast({ destinations: [{ kind: 'slack' }], lastDeliveredAt: null }, time), 'Nothing delivered yet.');
 });
 

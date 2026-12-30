@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Box, CircleCheck, Copy, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, PauseCircle, Share2, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
+import { SettingsText } from "./components/SettingsText";
 import { TimelineRow } from "./components/TimelineRail";
 import { TimelineFold } from "./TimelineFold";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
@@ -49,7 +50,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering, working = 
     <TimelineRow icon={<Icon aria-hidden="true" />} system={!!system}
       data-kind={event.kind} data-level={system ? "system" : "full"} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
         <p className="timeline-event-line m-0 wrap-anywhere" title={event.at ? exactTime(event.at, event.kind === "change" ? event.since : null) : undefined}>
-          <Shimmer active={working && !("detail" in event && event.detail)}><span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.text}</span></Shimmer>
+          <Shimmer active={working && !("detail" in event && event.detail)}><span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.kind === "sandbox" ? <SettingsText text={event.text} /> : event.text}</span></Shimmer>
           {event.kind === "change" && <> · {link(event.change, null, event.href)}</>}
           {event.kind === "change" && event.status && <> · <span>{event.status}</span></>}
           {event.kind === "knowledge" && <> · {link(event.change, event.artifactId, event.href)}</>}

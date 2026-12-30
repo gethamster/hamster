@@ -42,6 +42,41 @@ pub(crate) fn command_with_artifacts(
 ) -> Result<Command> {
     command_checked(profile, name, state, artifacts, archive::verify)
 }
+/// Proof that a package matched its checksum in the signed catalog during this start. Only
+/// [`compare`] makes one, so a start that has it read nothing from the package before.
+pub(crate) struct Compared(String);
+/// Compares the package of the service `name` with its checksum and its unpacked files.
+pub(crate) fn compare(profile: &Profile, name: &str, state: &Path) -> Result<Compared> {
+    let service = profile
+        .services
+        .get(name)
+        .ok_or_else(|| anyhow::anyhow!("native service is not declared"))?;
+    let artifact = &profile.artifacts[&service.artifact];
+    let root = paths::under(&state.join("artifacts"), &artifact.sha256)?;
+    archive::verify(&root, artifact)?;
+    Ok(Compared(artifact.sha256.clone()))
+}
+/// [`command`] in a start that has compared one package already: a program from that package
+/// is not compared again, a program from any other package is.
+pub(crate) fn command_after(
+    profile: &Profile,
+    name: &str,
+    state: &Path,
+    compared: &Compared,
+) -> Result<Command> {
+    command_checked(
+        profile,
+        name,
+        state,
+        &state.join("artifacts"),
+        |root, artifact| {
+            if artifact.sha256 == compared.0 {
+                return Ok(());
+            }
+            archive::verify(root, artifact)
+        },
+    )
+}
 /// The command a service launches with, without verifying its artifact again: only to
 /// recognise a process that runs as the service, never to start one.
 pub(crate) fn command_unverified(profile: &Profile, name: &str, state: &Path) -> Result<Command> {
@@ -105,7 +140,7 @@ fn command_checked(
         if user_owned {
             environment.insert(
                 "STUDIO_SYSTEM_UPDATE_CLI".to_owned(),
-                std::env::current_exe()?.into_os_string(),
+                program_to_run_next(std::env::current_exe()?).into_os_string(),
             );
             let baseline = state.join("installation.json");
             if let Ok(bytes) = std::fs::read(baseline) {
@@ -157,6 +192,18 @@ fn command_checked(
     }
     command.env_clear().envs(environment).current_dir(state);
     Ok(command)
+}
+/// The path to start this program by later. Installing again replaces the program while it
+/// runs, and Linux then names the running file `<path> (deleted)`, which cannot be started.
+/// The program now at `<path>` can.
+fn program_to_run_next(running: PathBuf) -> PathBuf {
+    match running
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+    {
+        Some(path) if !running.exists() => path.into(),
+        _ => running,
+    }
 }
 /// The OpenSSL 3 libraries a Linux artifact can carry in its own library directory.
 const OPENSSL: [&str; 2] = ["libcrypto.so.3", "libssl.so.3"];
@@ -215,6 +262,26 @@ pub(crate) fn command_for_host(
         archive::verify_host(root, artifact)?;
         archive::verify_host_executable(root, artifact, &service.executable)
     })
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_program_replaced_while_it_runs_is_started_again_from_its_own_path() -> Result<()> {
+        let bin = tempfile::tempdir()?;
+        let installed = bin.path().join("system");
+        fs::write(&installed, b"the newer program")?;
+        let replaced = bin.path().join("system (deleted)");
+        assert_eq!(program_to_run_next(replaced.clone()), installed);
+        assert_eq!(program_to_run_next(installed.clone()), installed);
+        // A program that is really called that keeps its name.
+        fs::write(&replaced, b"another program")?;
+        assert_eq!(program_to_run_next(replaced.clone()), replaced);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

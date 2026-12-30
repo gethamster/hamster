@@ -1,6 +1,7 @@
-import { memo } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import { type ComponentProps, memo, useRef, useState } from "react";
+import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useOverflows } from "./hooks/useOverflows";
 import { linkifySettingsPaths, markdownDocument, safeMarkdownImageSrc, sameOriginSettingsHash } from "./markdown.mjs";
 import "./markdown-view.css";
 import "./artifact-view.css";
@@ -13,6 +14,28 @@ function scrollToFragment(link: HTMLAnchorElement, href: string) {
   let id = fragment;
   try { id = decodeURIComponent(fragment); } catch { /* a malformed escape is looked up as written */ }
   link.closest(".markdown-view")?.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView();
+}
+
+type MarkdownNode = NonNullable<ExtraProps["node"]>["children"][number];
+const textOf = (node?: MarkdownNode): string => !node ? "" : "children" in node ? node.children.map(textOf).join("") : node.type === "text" ? node.value : "";
+
+// A table wider than its column scrolls, so it takes a Tab stop and its header row names it.
+function MarkdownTable({ node, ...props }: ComponentProps<"table"> & ExtraProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const scrolls = useOverflows(ref);
+  const header = textOf(node?.children.find(child => child.type === "element" && child.tagName === "thead"));
+  const name = header.split("\n").map(cell => cell.trim()).filter(Boolean).join(", ") || "Table";
+  return <div ref={ref} className="markdown-table" {...(scrolls && { tabIndex: 0, role: "region", "aria-label": name })}><table {...props} /></div>;
+}
+
+// Allow only same-origin Studio media paths; external/untrusted image URLs render plain alt text with no <img> request.
+// A picture the reader cannot open, or that is no longer kept, leaves a line in its place.
+function MarkdownImage({ node: _, src, alt, ...props }: ComponentProps<"img"> & ExtraProps) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const safeSrc = safeMarkdownImageSrc(src);
+  if (!safeSrc) return <span className="markdown-image-fallback">{alt?.trim() || "External image blocked"}</span>;
+  if (failed === safeSrc) return <span className="markdown-image-fallback">This picture is not available.</span>;
+  return <img {...props} src={safeSrc} alt={alt ?? ""} onError={() => setFailed(safeSrc)} />;
 }
 
 // Headings shift down one level: the surrounding panel owns the page's h1.
@@ -40,15 +63,8 @@ const components: Components = {
     }
     return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
   },
-  // Allow only same-origin Studio media paths; external/untrusted image URLs render plain alt text with no <img> request.
-  img: ({ node: _, src, alt, ...props }) => {
-    const safeSrc = safeMarkdownImageSrc(src);
-    if (!safeSrc) {
-      return <span className="markdown-image-fallback">{alt?.trim() || "External image blocked"}</span>;
-    }
-    return <img {...props} src={safeSrc} alt={alt ?? ""} />;
-  },
-  table: ({ node: _, ...props }) => <div className="markdown-table"><table {...props} /></div>,
+  img: MarkdownImage,
+  table: MarkdownTable,
 };
 
 /** Read-only OKF Markdown (CommonMark + GFM). Raw HTML is never interpreted, unsafe link

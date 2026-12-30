@@ -24,6 +24,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+pub(super) use home::inbox::from_table;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -156,6 +157,9 @@ enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
         approve: bool,
+        /// The `(channel, thread_ts)` of the table it was opened from, where the reply goes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<(String, String)>,
     },
     CloseIncident {
         project: Uuid,
@@ -866,10 +870,11 @@ pub(crate) async fn submit(
             head,
             base,
             approve,
+            source,
             ..
         } => {
             home::inbox::review_submit(
-                state, install, event_id, &grant, user, &change, &head, base, approve,
+                state, install, event_id, &grant, user, &change, &head, base, approve, source,
             )
             .await
         }

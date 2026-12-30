@@ -36,6 +36,9 @@ case "$(uname -s):$(uname -m)" in
   Darwin:arm64) PLATFORM=darwin-arm64; TARGET=local-darwin-arm64 ;;
   Linux:x86_64|Linux:amd64) PLATFORM=linux-amd64; TARGET=local-linux-x86_64 ;;
   Linux:aarch64|Linux:arm64) PLATFORM=linux-arm64; TARGET=local-linux-arm64 ;;
+  MINGW*:*|MSYS*:*|CYGWIN*:*)
+    echo "install: Windows is not supported; supported platforms are darwin-arm64 and linux-amd64" >&2
+    exit 1 ;;
   *)
     if [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
       echo "install: this terminal runs under Rosetta on an Apple silicon Mac; run the installer from a native arm64 terminal: curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh (if you passed options, add -s -- and the same options after sh)" >&2
@@ -77,11 +80,14 @@ if [ -n "$missing" ]; then
   fi
   exit 1
 fi
-# On a Mac without the Command Line Tools, /usr/bin/python3 is a stub that opens an
-# install dialog when called, so check for the tools instead of calling it.
-if [ "$PLATFORM" = darwin-arm64 ] && [ "$(command -v python3)" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then
-  echo "install: python3 on this Mac needs Apple's Command Line Tools." >&2
+# On a Mac without the Command Line Tools, /usr/bin/git and /usr/bin/python3 are stubs that
+# ask for them when called. This installer runs python3; only a full install runs git.
+if [ "$PLATFORM" = darwin-arm64 ] && ! xcode-select -p >/dev/null 2>&1 &&
+  { [ "$(command -v python3)" = /usr/bin/python3 ] ||
+    { [ "${SYSTEM_SKIP_INSTALL:-}" != 1 ] && [ "$(command -v git)" = /usr/bin/git ]; }; }; then
+  echo "install: this Mac needs Apple's Command Line Tools." >&2
   echo "install: run xcode-select --install, then run this installer again." >&2
+  echo "install: with no screen session, run touch /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress, then sudo softwareupdate -i with the Command Line Tools label that softwareupdate --list shows." >&2
   exit 1
 fi
 
@@ -309,8 +315,26 @@ tar -xzf "$ARCHIVE" -C "$WORK/archive"
 [ -f "$WORK/archive/bin/system" ] && [ ! -L "$WORK/archive/bin/system" ] ||
   { echo "install: bootstrap archive does not contain bin/system" >&2; exit 1; }
 mkdir -p "$PREFIX/bin"
-cp "$WORK/archive/bin/system" "$PREFIX/bin/system"
-chmod 755 "$PREFIX/bin/system"
+[ ! -d "$PREFIX/bin/system" ] ||
+  { echo "install: $PREFIX/bin/system is a folder; move it away, then run this installer again." >&2; exit 1; }
+# Moved into place in one step, so a running system command keeps the file it started from.
+# A folder that takes no new file can still hold a program this user may write over.
+NEW=""
+[ ! -w "$PREFIX/bin" ] || NEW=$(mktemp "$PREFIX/bin/.system.XXXXXX")
+trap 'rm -rf "$WORK" "$NEW"' EXIT
+place_program() {
+  cp "$WORK/archive/bin/system" "${NEW:-$PREFIX/bin/system}" &&
+    chmod 755 "${NEW:-$PREFIX/bin/system}" &&
+    { [ -z "$NEW" ] || mv -f "$NEW" "$PREFIX/bin/system"; }
+}
+if ! copy_error=$(place_program 2>&1); then
+  case "$copy_error" in
+    *"Text file busy"*)
+      echo "install: $PREFIX/bin/system is in use by a running system command (an install that has not finished, or an update check); wait for it to finish, then run this installer again." >&2 ;;
+    *) printf '%s\n' "$copy_error" >&2 ;;
+  esac
+  exit 1
+fi
 say "      Installed the system CLI for $PLATFORM at $PREFIX/bin/system"
 
 # Make `system` reachable from new terminals.

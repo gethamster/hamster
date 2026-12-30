@@ -19,6 +19,7 @@ pub use revocations::run as finish_revocations;
 mod routes;
 pub(crate) mod runner_sessions;
 mod runners;
+mod shared_hosts;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -36,8 +37,8 @@ pub(crate) use oauth_codex::models as codex_models;
 pub(crate) use recipes::refresh_selected;
 pub(crate) use repository::can_detach;
 pub(crate) use repository::{
-    authorize_credential, coding_subscription_providers, coding_subscriptions, selected,
-    selected_codex_account, selected_on,
+    authorize_credential, coding_subscription_providers, coding_subscriptions, held_in_slot,
+    selected, selected_codex_account, selected_on,
 };
 pub fn router() -> axum::Router<AppState> {
     routes::router()

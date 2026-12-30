@@ -7,6 +7,7 @@ mod streaming;
 pub(super) use streaming::prewarm;
 
 use super::{Install, Message, channels, install};
+use crate::chat::status::Status;
 use crate::{
     AppState, agent_access,
     agent_access::Grant,
@@ -179,7 +180,7 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
 /// Lane 1: Interactive fast lane (button clicks, Flexpane details, link unfurls) with up to
 /// [`FAST_ACTION_CONCURRENCY`] concurrent tasks and 1s fallback poll.
 fn spawn_action_lane(state: AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("chat actions", async move {
         let sem = Arc::new(Semaphore::new(FAST_ACTION_CONCURRENCY));
         let mut inflight: JoinSet<()> = JoinSet::new();
         loop {
@@ -194,12 +195,12 @@ fn spawn_action_lane(state: AppState) -> tokio::task::JoinHandle<()> {
             match claim_action(&state.pool).await {
                 Ok(Some(row)) => {
                     let step = state.clone();
-                    inflight.spawn(async move {
+                    inflight.spawn(studio_core::db_pool::part("chat actions", async move {
                         let _permit = permit;
                         if let Err(error) = process_event(&step, row).await {
                             tracing::warn!(%error, "chat action processing pending");
                         }
-                    });
+                    }));
                 }
                 Ok(None) => {
                     drop(permit);
@@ -231,7 +232,12 @@ fn spawn_answer_lane(state: AppState) -> tokio::task::JoinHandle<()> {
 }
 
 fn spawn_conversations(state: AppState, answers: bool) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    let part = if answers {
+        "chat answers"
+    } else {
+        "chat messages"
+    };
+    studio_core::db_pool::spawn(part, async move {
         let wake = if answers { &ANSWER_WAKE } else { &MESSAGE_WAKE };
         let mut tasks = JoinSet::new();
         loop {
@@ -244,13 +250,13 @@ fn spawn_conversations(state: AppState, answers: bool) -> tokio::task::JoinHandl
                 match claimed {
                     Ok(Some(row)) => {
                         let step = state.clone();
-                        tasks.spawn(async move {
+                        tasks.spawn(studio_core::db_pool::part(part, async move {
                             if answers {
                                 process_answer(&step, row).await
                             } else {
                                 process_event(&step, row).await
                             }
-                        });
+                        }));
                         continue;
                     }
                     Ok(None) => {}
@@ -278,32 +284,50 @@ fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
         loop {
             let mut busy = false;
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::post_next(&step).await }).await {
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::post_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat prompt post pending"),
                 Err(error) => tracing::error!(%error, "chat prompt post stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::show_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),
                 Err(error) => tracing::error!(%error, "chat prompt outcome stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::refresh_next(&step).await }).await {
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::refresh_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat approval refresh pending"),
                 Err(error) => tracing::error!(%error, "chat approval refresh stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::summary_next(&step).await }).await {
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::summary_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat summary pending"),
                 Err(error) => tracing::error!(%error, "chat summary stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::settle_messages_next(&step).await })
-                .await
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::settle_messages_next(&step).await
+            })
+            .await
             {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat message check pending"),
@@ -324,15 +348,19 @@ fn spawn_alignment_lane(state: AppState) -> tokio::task::JoinHandle<()> {
         loop {
             let mut busy = false;
             let step = state.clone();
-            match tokio::spawn(async move { super::alignment::post_next(&step).await }).await {
+            match studio_core::db_pool::spawn("alignment cards", async move {
+                super::alignment::post_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "alignment card post pending"),
                 Err(error) => tracing::error!(%error, "alignment card post stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(
-                async move { super::incident_notice::post_channel_next(&step).await },
-            )
+            match studio_core::db_pool::spawn("incident channel posts", async move {
+                super::incident_notice::post_channel_next(&step).await
+            })
             .await
             {
                 Ok(Ok(found)) => busy |= found,
@@ -340,13 +368,21 @@ fn spawn_alignment_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "incident channel post stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::alignment::refresh_next(&step).await }).await {
+            match studio_core::db_pool::spawn("alignment cards", async move {
+                super::alignment::refresh_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "alignment card refresh pending"),
                 Err(error) => tracing::error!(%error, "alignment card refresh stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::alignment::settle_next(&step).await }).await {
+            match studio_core::db_pool::spawn("alignment cards", async move {
+                super::alignment::settle_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "alignment card settlement pending"),
                 Err(error) => tracing::error!(%error, "alignment card settlement stopped"),
@@ -364,7 +400,11 @@ fn spawn_ambient_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let step = state.clone();
-            let busy = match tokio::spawn(async move { super::ambient::step(&step).await }).await {
+            let busy = match studio_core::db_pool::spawn("ambient decisions", async move {
+                super::ambient::step(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => found,
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "ambient decision pending");
@@ -390,22 +430,25 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
         let mut next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_INITIAL_DELAY;
         loop {
             let step = state.clone();
-            let busy =
-                match tokio::spawn(async move { super::unfurl::refresh_next(&step).await }).await {
-                    Ok(Ok(found)) => found,
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "chat unfurl refresh pending");
-                        false
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "chat unfurl refresh stopped");
-                        false
-                    }
-                };
+            let busy = match studio_core::db_pool::spawn("link previews", async move {
+                super::unfurl::refresh_next(&step).await
+            })
+            .await
+            {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "chat unfurl refresh pending");
+                    false
+                }
+                Err(error) => {
+                    tracing::error!(%error, "chat unfurl refresh stopped");
+                    false
+                }
+            };
             if tokio::time::Instant::now() >= next_update_notice {
                 next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_EVERY;
                 let step = state.clone();
-                match tokio::spawn(async move {
+                match studio_core::db_pool::spawn("Slack app update notices", async move {
                     if let Err(error) =
                         super::slack::update_notice::settle_stale_notices(&step).await
                     {
@@ -427,7 +470,9 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
             if pruned.elapsed() >= PRUNE_EVERY {
                 pruned = tokio::time::Instant::now();
                 let step = state.clone();
-                match tokio::spawn(async move { prune(&step).await }).await {
+                match studio_core::db_pool::spawn("chat pruning", async move { prune(&step).await })
+                    .await
+                {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => tracing::warn!(%error, "chat rows not pruned"),
                     Err(error) => tracing::error!(%error, "chat prune stopped"),
@@ -1423,7 +1468,7 @@ fn retryable(error: &AppError) -> bool {
     }
 }
 
-/// Replaces the transient `:hourglass_flowing_sand: Asking Hamster…` note with an error status
+/// Replaces the transient `Asking Hamster…` note with an error status
 /// and tells the member when an "Ask Hamster" button click fails permanently.
 async fn fail_ask_click(
     state: &AppState,
@@ -1636,6 +1681,9 @@ fn failed_message(failure: &AppError) -> String {
     match failure {
         AppError::Invalid(reason) => {
             format!("{PRODUCT_NAME} could not take this message. {reason}")
+        }
+        AppError::Conflict(reason) if reason == crate::integrations::clients::CONFLICT => {
+            format!("{PRODUCT_NAME} could not take this message. Send it again.")
         }
         AppError::Conflict(reason)
         | AppError::ConflictWithRecovery {
@@ -3390,6 +3438,21 @@ async fn prepare_chief_message(
     }
     let mut chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
     chat[super::telemetry_guess::EVENT] = json!(event_id);
+    // The person's own words, apart from what Chief also gets with them. A mention under a
+    // decision's card has the line about that decision in its text (`route_message`).
+    chat[crate::integrations::conversations::own_words::WORDS] = json!(super::addressee::said(
+        chat["speaker"].as_str().unwrap_or_default(),
+        super::alignment::without_context_prefix(&effective.text).unwrap_or_default(),
+        &[],
+    ));
+    // Their own files only, not those Chief also gets from earlier messages.
+    if !message.files.is_empty() {
+        chat[crate::integrations::conversations::own_words::FILES] = message
+            .files
+            .iter()
+            .map(|file| super::slack::files::sanitize_filename(&file.name))
+            .collect();
+    }
     super::incident_thread::mark(&mut chat, install, message);
     Ok(PreparedChief::Send {
         text,
@@ -4578,7 +4641,7 @@ async fn ask_click(
                 conversation,
                 ts,
                 "Did you mean to ask me?",
-                &format!(":hourglass_flowing_sand: Asking {PRODUCT_NAME}…"),
+                &format!("{} Asking {PRODUCT_NAME}…", Status::InProgress.icon()),
             )
             .await
     {
@@ -4620,26 +4683,23 @@ pub(super) async fn run(
 /// failure (`TurnFailure`), the step (a reply when one can help), and the error id an operator
 /// can find.
 /// `offered` says the recovery copy follows, so the text does not also say what will not help.
-fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
+fn failed_ask(error: &Value, offered: bool) -> String {
     let failure = &error["failure"];
     let sentence = |field: &str| failure[field].as_str().filter(|text| !text.is_empty());
     let Some(reason) = sentence("reason") else {
         let reason = error["message"].as_str().unwrap_or("It stopped.");
         let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
-        if !streamed {
-            // An answer to a session that ended carries on as a message by itself, so the step
-            // must not ask for another reply.
-            text.push_str(if error["reason"] == "session_ended" {
-                " A message in this thread carries it on."
-            } else {
-                " Reply in this thread to continue it."
-            });
-        }
+        // An answer to a session that ended carries on as a message by itself, so the step
+        // must not ask for another reply.
+        text.push_str(if error["reason"] == "session_ended" {
+            " A message in this thread carries it on."
+        } else {
+            " Reply in this thread to continue it."
+        });
         return text;
     };
     // A reply in the thread is the next message, so it is the step when one can help.
     let next = match sentence("next") {
-        _ if streamed && failure["retryable"] == true => "",
         _ if failure["code"] == "workflow_execution_failed" && failure["retryable"] == true => {
             "Reply in this thread to continue from the saved conversation."
         }
@@ -4652,7 +4712,7 @@ fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
     let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
     if !next.is_empty() {
         text.push(' ');
-        text.push_str(next);
+        text.push_str(&settings_link(next, &failure["settings"]));
     }
     if let Some(id) = failure["errorId"].as_str() {
         text.push_str(&format!(" Error `{id}`."));
@@ -4666,7 +4726,6 @@ fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
 fn failed_reply(
     error: &Value,
     attached: Option<&str>,
-    streamed: bool,
     offer: Option<&crate::provider_models::fallback::Offer>,
 ) -> String {
     let mut error = error.clone();
@@ -4678,7 +4737,7 @@ fn failed_reply(
             .to_owned();
         error["message"] = json!(message);
     }
-    let text = failed_ask(&error, streamed, offer.is_some());
+    let text = failed_ask(&error, offer.is_some());
     match offer {
         Some(offer) => format!(
             "{text}\n{}",
@@ -4689,15 +4748,15 @@ fn failed_reply(
 }
 
 /// The Try again post under a failed ask: the button and a short label. The recovery copy is
-/// already in the failed-ask reply above it.
-fn fallback_buttons(conversation: Uuid) -> (&'static str, Vec<Value>) {
+/// already in the failed-ask reply above it. `failure` keeps a late press to this failure.
+fn fallback_buttons(conversation: Uuid, failure: &str) -> (&'static str, Vec<Value>) {
     let blocks = vec![json!({
         "type": "actions",
         "elements": [{
             "type": "button",
             "action_id": super::slack::MODEL_FALLBACK_RETRY_ACTION_ID,
             "text": {"type": "plain_text", "text": crate::provider_models::fallback::TRY_AGAIN},
-            "value": conversation.to_string(),
+            "value": format!("{conversation} {failure}"),
         }],
     })];
     (crate::provider_models::fallback::TRY_AGAIN, blocks)
@@ -4734,10 +4793,17 @@ async fn model_fallback_click(
     if action != super::slack::MODEL_FALLBACK_RETRY_ACTION_ID {
         return Ok(true);
     }
-    let Some(conversation_id) = Uuid::parse_str(value).ok() else {
+    // A button from before buttons named their failure carries the conversation alone.
+    let (conversation_id, failure) = match value.split_once(' ') {
+        Some((conversation, failure)) => (conversation, Some(failure)),
+        None => (value, None),
+    };
+    let Some(conversation_id) = Uuid::parse_str(conversation_id).ok() else {
         return Ok(true);
     };
-    match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id).await {
+    match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id, failure)
+        .await
+    {
         Ok((operation, _)) => {
             // The message is already sent: failing to follow its answer is not a failed retry.
             if let Err(error) =
@@ -4754,22 +4820,22 @@ async fn model_fallback_click(
     Ok(true)
 }
 
-/// `reason` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
-/// carries one (`settings`, a rate limit's way to choose another model). A label the reason
-/// does not hold, or a URL that is not a plain web address, leaves the reason as it is.
-fn settings_link(reason: &str, settings: &Value) -> String {
+/// `sentence` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
+/// carries one (`settings`, the way to choose another model). A label the sentence does not
+/// hold, or a URL that is not a plain web address, leaves the sentence as it is.
+fn settings_link(sentence: &str, settings: &Value) -> String {
     let (Some(label), Some(url)) = (settings["label"].as_str(), settings["url"].as_str()) else {
-        return reason.to_owned();
+        return sentence.to_owned();
     };
     let plain = |text: &str| !text.contains(['<', '>', '|', '\n']);
-    if !reason.contains(label)
+    if !sentence.contains(label)
         || !plain(label)
         || !plain(url)
         || !(url.starts_with("https://") || url.starts_with("http://"))
     {
-        return reason.to_owned();
+        return sentence.to_owned();
     }
-    reason.replacen(label, &format!("<{url}|{label}>"), 1)
+    sentence.replacen(label, &format!("<{url}|{label}>"), 1)
 }
 
 /// The ask's original linked account, while its explicit delegation remains live. Never
@@ -4834,11 +4900,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         return Ok(true);
     };
     if row.get::<bool, _>("expired") {
-        let text = if streamed {
-            format!(
-                "**Answer incomplete**\nI stopped following this ask after {ASK_LIMIT_HOURS} hours."
-            )
-        } else if ask.state == "waiting" {
+        let text = if ask.state == "waiting" {
             format!(
                 "I stopped following this ask after {ASK_LIMIT_HOURS} hours. {}",
                 answer_in_studio(state, Some(invocation))
@@ -5009,7 +5071,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         };
     match result["status"].as_str() {
         Some("completed") => {
-            remember_deliveries(state, &install, &ask, link, &result).await?;
+            let linked = remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(
                 state,
                 &install,
@@ -5057,15 +5119,11 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 None
             };
             let raw_text = answer(&result);
-            let raw_text =
-                if !media.text.is_empty() && !super::media::created_items(&result).is_empty() {
-                    super::media::strip_echoed_prototype_section(&raw_text)
-                } else {
-                    raw_text
-                };
-            let text = match (chief_card.as_ref(), card_for_reply) {
-                (Some(_), Some(card)) => super::card_render::compact_lead_for_card(&raw_text, card),
-                _ => raw_text,
+            let text = if !media.text.is_empty() && !super::media::created_items(&result).is_empty()
+            {
+                super::media::strip_echoed_prototype_section(&raw_text)
+            } else {
+                raw_text
             };
             let reply_action = if picker.is_some() || chief_card.is_some() {
                 None
@@ -5132,9 +5190,12 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 &result,
             )
             .await;
+            if let Some(linked) = linked {
+                linked.show(state).await;
+            }
         }
         Some("failed") => {
-            remember_deliveries(state, &install, &ask, link, &result).await?;
+            let linked = remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(
                 state,
                 &install,
@@ -5164,7 +5225,6 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             let text = failed_reply(
                 &result["error"],
                 result["modelFallback"]["text"].as_str(),
-                streamed,
                 offer.as_ref(),
             );
             let posted = ask
@@ -5180,10 +5240,25 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     None,
                 )
                 .await?;
-            if let (Some(thread), Some(_)) = (posted, offer)
-                && buttons(&install)
-            {
-                let (label, blocks) = fallback_buttons(invocation);
+            let Some(thread) = posted else {
+                return Ok(true);
+            };
+            let failure = if offer.is_some() && buttons(&install) {
+                crate::provider_models::fallback::failure_to_retry(
+                    state,
+                    invocation,
+                    grant.actor_id,
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, %invocation, "no try-again button: the failed message was not read");
+                    None
+                })
+            } else {
+                None
+            };
+            if let Some(failure) = failure {
+                let (label, blocks) = fallback_buttons(invocation, &failure);
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
@@ -5196,6 +5271,9 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     tracing::warn!(%error, install = %install.id, "slack try-again button not posted");
                 }
             }
+            if let Some(linked) = linked {
+                linked.show(state).await;
+            }
         }
         // The asker stopped it in Studio or over MCP: said once, as an ended ask.
         Some("cancelled") if matches!(ask.state, "working" | "waiting") => {
@@ -5203,10 +5281,10 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 state,
                 &install,
                 ask.state,
-                "failed",
+                "cancelled",
                 if streamed {
                     concat!(
-                        "**Answer cancelled**\nSaved work and any threads ",
+                        "Saved work and any threads ",
                         studio_core::product_name!(),
                         " started are still available."
                     )
@@ -5230,7 +5308,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     &ask.conversation,
                     &ask.thread,
                     &ts,
-                    "Waiting for your reply",
+                    &Status::Waiting.label("Waiting for your reply"),
                     "complete",
                 )
                 .await;
@@ -6589,7 +6667,7 @@ async fn project_in_install_org(
 }
 
 /// Pure fail-closed gate for inline Chief reply card actions.
-fn chief_card_action_gate(same_org: bool, proven_member: bool) -> Result<(), String> {
+pub(super) fn chief_card_action_gate(same_org: bool, proven_member: bool) -> Result<(), String> {
     if !same_org {
         return Err("This project is not available in this workspace.".to_owned());
     }
@@ -6870,66 +6948,29 @@ async fn chief_card_action_click(
             .await
             {
                 Ok(_) => {
-                    if preserve_table {
-                        let row_outcome = if is_approve {
-                            "Approved"
-                        } else {
-                            "Changes requested"
-                        };
-                        let note = format!("Change {outcome_label} by <@{}>.", click.user);
-                        if let Some(updated_blocks) =
-                            super::card_render::update_assistant_status_blocks_after_action(
-                                &click.message_blocks,
-                                click.acted_row,
-                                click.selected_option_value.as_deref(),
-                                &click.value,
-                                row_outcome,
-                            )
-                        {
-                            if let Err(error) = super::slack::api::update_blocks(
-                                &install.token,
-                                &click.conversation,
-                                &click.message_ts,
-                                &note,
-                                updated_blocks,
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    %error,
-                                    install = %install.id,
-                                    "assistant status table update failed"
-                                );
-                                tell(install, &reply_message, &note).await?;
-                            }
-                        } else {
-                            tell(install, &reply_message, &note).await?;
-                        }
+                    let title = if click.title.is_empty() {
+                        "Change"
                     } else {
-                        let title = if click.title.is_empty() {
-                            "Change"
-                        } else {
-                            &click.title
-                        };
-                        let blocks = super::card_render::change_settled_blocks(
-                            title,
-                            outcome_label,
-                            &click.user,
-                            link_url,
-                        );
-                        let plain = format!("{title} — {outcome_label}.");
-                        if let Err(error) = super::slack::api::update_blocks(
-                            &install.token,
-                            &click.conversation,
-                            &click.message_ts,
-                            &plain,
-                            blocks,
-                        )
-                        .await
-                        {
-                            tracing::warn!(%error, install = %install.id, "chief change card update failed");
-                            tell(install, &reply_message, &plain).await?;
-                        }
+                        &click.title
+                    };
+                    let blocks = super::card_render::change_settled_blocks(
+                        title,
+                        outcome_label,
+                        &click.user,
+                        link_url,
+                    );
+                    let plain = format!("{title} — {outcome_label}.");
+                    if let Err(error) = super::slack::api::update_blocks(
+                        &install.token,
+                        &click.conversation,
+                        &click.message_ts,
+                        &plain,
+                        blocks,
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, install = %install.id, "chief change card update failed");
+                        tell(install, &reply_message, &plain).await?;
                     }
                 }
                 Err(AppError::Forbidden) => {
@@ -7076,6 +7117,7 @@ async fn post_ask(
     share_prototypes: &[super::media::SharePrototypeButton],
 ) -> AppResult<()> {
     let mut fallback = ask_reply_fallback(text, action, project_cue);
+    let mut use_fallback = false;
     let block_action = buttons(install).then_some(action).flatten();
     let block_feedback = buttons(install).then_some(feedback).flatten();
     let block_shares = if buttons(install) {
@@ -7103,8 +7145,12 @@ async fn post_ask(
         }
         // Chief's steps stay above the answer that replaces the streamed text.
         let mut steps = streaming::cards(install, conversation, thread, edit.ts).await;
-        if let Some(title) = edit.finished {
-            streaming::close_cards(&mut steps, title);
+        if let Some((status, label)) = edit.outcome {
+            streaming::summarize(&mut steps, status, &status.label(label));
+            if status != Status::Done {
+                fallback = format!("{label}\n{fallback}");
+                use_fallback = true;
+            }
         }
         blocks.splice(0..0, steps);
         if let Some(url) = &edit.conversation_url {
@@ -7123,7 +7169,11 @@ async fn post_ask(
             fallback.push_str(&format!("\n\n[Full conversation]({url})"));
         }
     }
-    let body = if blocks.is_empty() { &fallback } else { text };
+    let body = if blocks.is_empty() || use_fallback {
+        &fallback
+    } else {
+        text
+    };
     if let Some(streaming::Edit { ts, .. }) = stream {
         // The final projection owns links, images, project cues and actions, even when
         // the model revised its draft or Slack stopped accepting live updates.
@@ -7276,13 +7326,29 @@ impl Ask {
             "UPDATE chat_asks SET state='posting',updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$5 RETURNING slack_stream_ts,invocation_id"
         ).bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(&self.event_id).fetch_optional(&state.pool).await?;
         if let Some((stream, invocation)) = owned {
+            // A deliberate stop and an incomplete answer share the existing ended ask state.
+            let (to, outcome, label) = match to {
+                "answered" => (to, Status::Done, "Answer ready"),
+                "waiting" => (to, Status::Waiting, "Waiting for your reply"),
+                "cancelled" => ("failed", Status::Ended, "Stopped by you"),
+                _ => (to, Status::Attention, "Answer incomplete"),
+            };
+            let title = outcome.label(label);
             if let Some(ts) = &stream {
-                let (title, status) = if to == "answered" {
-                    ("Answer ready", "complete")
+                let status = if outcome == Status::Attention {
+                    "error"
                 } else {
-                    (concat!(studio_core::product_name!(), " stopped"), "error")
+                    "complete"
                 };
-                streaming::stop(install, &self.conversation, &self.thread, ts, title, status).await;
+                streaming::stop(
+                    install,
+                    &self.conversation,
+                    &self.thread,
+                    ts,
+                    &title,
+                    status,
+                )
+                .await;
             }
             // A post the provider refused leaves the ask as it was, to post at the next check.
             let origin = state.config.origin();
@@ -7320,7 +7386,10 @@ impl Ask {
                     first
                 }
             } else {
-                let body = format!("{}{}", text, media.map_or("", |m| &m.text));
+                let mut body = format!("{}{}", text, media.map_or("", |m| &m.text));
+                if outcome != Status::Done {
+                    body = format!("{label}\n{body}");
+                }
                 if to == "answered" {
                     bounded_answer(&body, origin, invocation)
                 } else {
@@ -7332,7 +7401,7 @@ impl Ask {
                 install,
                 stream.as_deref().map(|ts| streaming::Edit {
                     ts,
-                    finished: (to == "answered").then_some("Answer ready"),
+                    outcome: Some((outcome, label)),
                     conversation_url: (!overflow.is_empty()
                         || continuation_media.is_some_and(|m| {
                             !m.text.is_empty()
@@ -7561,77 +7630,110 @@ fn answer(result: &Value) -> String {
 /// `<channel>:<thread>`). A second delivery or record-only thread in that same Slack thread
 /// updates `resource_id` and `last_notice` so comments on the newer thread still mirror back.
 /// A new delivery gets a new card. Replaying the same ask keeps its message and buttons.
-/// The phase already on the thread is the baseline: the answer itself says it started.
+/// Returns the delivery when its Slack thread has no card for it yet ([`Uncarded::show`]).
 pub(super) async fn remember_deliveries(
     state: &AppState,
     install: &Install,
     ask: &Ask,
     link: Uuid,
     result: &Value,
-) -> AppResult<()> {
-    let Some(threads) = result["startedThreads"].as_array() else {
-        return Ok(());
-    };
-    if threads.is_empty() {
-        return Ok(());
+) -> AppResult<Option<Uncarded>> {
+    let started: Vec<Uuid> = result["startedThreads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| Uuid::parse_str(thread["threadId"].as_str()?).ok())
+        .collect();
+    if started.is_empty() {
+        return Ok(None);
     }
+    // An ask names every thread its conversation ever started, and the Slack thread follows the
+    // newest. Linking an older one again would drop the newest one's card.
+    let newest: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resources WHERE id=ANY($1) ORDER BY created_at DESC,id DESC LIMIT 1",
+    )
+    .bind(&started)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(delivery) = newest else {
+        return Ok(None);
+    };
     let external = super::audience::conversation_is_external(install, &ask.conversation).await;
-    for thread in threads {
-        let Some(delivery) = thread["threadId"]
-            .as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-        else {
-            continue;
-        };
-        let current = sqlx::query("SELECT phase, revision FROM workspace_threads WHERE id=$1")
-            .bind(delivery)
-            .fetch_optional(&state.pool)
-            .await?;
-        let noticed = current.map(|row| {
-            format!(
-                "{}:{}",
-                row.get::<String, _>("phase"),
-                row.get::<i32, _>("revision")
-            )
-        });
-        // The install id is the channel connection. The member who asked is the audience
-        // this row records; a missing resource is not an origin yet, so the answer still posts.
-        sqlx::query(
-            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET
-               resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice,
-               notice_card = CASE WHEN intelligence_channel_threads.resource_id = EXCLUDED.resource_id
-                                  THEN intelligence_channel_threads.notice_card END",
-        )
-        .bind(ask.install)
-        .bind(&ask.conversation)
-        .bind(&ask.thread)
-        .bind(delivery)
-        .bind(noticed.as_deref())
-        .bind(link)
-        .bind(external)
-        .execute(&state.pool)
-        .await?;
-        let starter = sqlx::query(
-            "SELECT l.actor_id, r.project_id FROM chat_links l JOIN resources r ON r.id=$2 WHERE l.id=$1",
-        )
-        .bind(link)
+    let current = sqlx::query("SELECT phase, revision FROM workspace_threads WHERE id=$1")
         .bind(delivery)
         .fetch_optional(&state.pool)
         .await?;
-        if let Some(row) = starter
-            && let Some(project) = row.get::<Option<Uuid>, _>("project_id")
-            && let Err(error) = super::thread_list::ensure_origin_feed(
-                state,
-                ask.install,
-                row.get("actor_id"),
-                project,
-            )
+    let noticed = current.map(|row| {
+        format!(
+            "{}:{}",
+            row.get::<String, _>("phase"),
+            row.get::<i32, _>("revision")
+        )
+    });
+    // The install id is the channel connection. The member who asked is the audience
+    // this row records; a missing resource is not an origin yet, so the answer still posts.
+    let uncarded: Option<bool> = sqlx::query_scalar(
+        "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT (org_id, connection_id, provider_workspace, thread_key) DO UPDATE SET
+           resource_id = EXCLUDED.resource_id, last_notice = EXCLUDED.last_notice,
+           notice_card = CASE WHEN intelligence_channel_threads.resource_id = EXCLUDED.resource_id
+                              THEN intelligence_channel_threads.notice_card END
+         RETURNING notice_card->>'ts' IS NULL",
+    )
+    .bind(ask.install)
+    .bind(&ask.conversation)
+    .bind(&ask.thread)
+    .bind(delivery)
+    .bind(noticed.as_deref())
+    .bind(link)
+    .bind(external)
+    .fetch_optional(&state.pool)
+    .await?;
+    let starter = sqlx::query(
+        "SELECT l.actor_id, l.connection_id, r.project_id FROM chat_links l JOIN resources r ON r.id=$2 WHERE l.id=$1",
+    )
+    .bind(link)
+    .bind(delivery)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((row, project)) = starter.and_then(|row| {
+        let project = row.get::<Option<Uuid>, _>("project_id")?;
+        Some((row, project))
+    }) else {
+        return Ok(None);
+    };
+    if let Err(error) =
+        super::thread_list::ensure_origin_feed(state, ask.install, row.get("actor_id"), project)
             .await
-        {
-            tracing::warn!(%error, "origin conversation feed not started yet");
+    {
+        tracing::warn!(%error, "origin conversation feed not started yet");
+    }
+    Ok((uncarded == Some(true)).then(|| Uncarded {
+        connection: row.get("connection_id"),
+        project,
+        delivery,
+    }))
+}
+
+/// A delivery linked to a Slack thread that has no card for it.
+pub(super) struct Uncarded {
+    connection: Uuid,
+    project: Uuid,
+    delivery: Uuid,
+}
+
+impl Uncarded {
+    /// Shows where the delivery stands now. What happened before the link reached no card, and no
+    /// event says it again. Reading that can wait on Git, so the answer is posted before.
+    async fn show(self, state: &AppState) {
+        let Self {
+            connection,
+            project,
+            delivery,
+        } = self;
+        if let Err(error) = super::notice::show_now(state, connection, project, delivery).await {
+            tracing::warn!(%error, %delivery, "linked delivery's card not shown");
         }
     }
-    Ok(())
 }
 
 /// Shows one `thread.updated` event in the chat thread that started that delivery, as its live
@@ -7824,11 +7926,7 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(
-            &serde_json::json!({"failure":failure.to_json()}),
-            false,
-            false,
-        );
+        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
@@ -7847,7 +7945,7 @@ pub(in crate::chat) mod tests {
             "next":"","retryable":true,"errorId":"e1",
             "settings":{"label":"choose another model in Settings",
                 "url":"https://studio.example/#settings/personal-inference?tab=models"}}});
-        let text = super::failed_ask(&error, false, false);
+        let text = super::failed_ask(&error, false);
         println!("Slack rate limit reply: {text}");
         assert_eq!(
             text,
@@ -7855,11 +7953,11 @@ pub(in crate::chat) mod tests {
         );
         let mut odd = error.clone();
         odd["failure"]["settings"]["url"] = serde_json::json!("javascript:x");
-        assert!(!super::failed_ask(&odd, false, false).contains("<"));
+        assert!(!super::failed_ask(&odd, false).contains("<"));
         let team = serde_json::json!({"failure":{"code":"team_model_calls_full",
             "reason":"The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
             "next":"","retryable":true}});
-        assert!(!super::failed_ask(&team, false, false).contains("<"));
+        assert!(!super::failed_ask(&team, false).contains("<"));
     }
 
     #[test]
@@ -7872,15 +7970,84 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(
-            &serde_json::json!({"failure":failure.to_json()}),
-            false,
-            false,
-        );
+        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
             "Hamster could not finish this ask. Hamster's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
+        );
+    }
+
+    /// A conversation that does not fit stays that way, so Slack does not invite a reply in
+    /// the same thread: it links to the model choice, or names an administrator for a person
+    /// whose own choice does not reach the model.
+    #[test]
+    fn a_conversation_that_does_not_fit_says_what_helps_in_slack() {
+        for (code, linked, asks) in [
+            (
+                "conversation_too_long",
+                "Hamster could not finish this ask. This conversation does not fit in the model's context. Start a new conversation with a short message, or <https://studio.example/#settings/instance-inference?tab=models|choose a model with a larger context in Settings>. Error `01JDXV`.",
+                "Hamster could not finish this ask. This conversation does not fit in the model's context. Start a new conversation with a short message, or ask an administrator to choose a model with a larger context. Error `01JDXV`.",
+            ),
+            (
+                "model_context_too_small",
+                "Hamster could not finish this ask. This model's context is too small for Hamster. <https://studio.example/#settings/instance-inference?tab=models|Choose a model with a larger context in Settings>. Error `01JDXV`.",
+                "Hamster could not finish this ask. This model's context is too small for Hamster. Ask an administrator to choose a model with a larger context. Error `01JDXV`.",
+            ),
+        ] {
+            let mut failure =
+                studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
+                    "type":"turn.failed", "data":{
+                        "code":"MODEL_CALL_FAILED", "message":"private detail",
+                        "details":{"errorId":"01JDXV"},
+                        "failure":{"success":false,"code":code,"reason":"The agent's sentence.",
+                            "effect":"none","retryable":false,"next":"The agent's next step."}
+                    }
+                }))
+                .unwrap();
+            let mut error = serde_json::json!({"failure":failure.to_json()});
+            error["failure"]["settings"] = crate::provider_models::rate_limit_hint::link_on(
+                "https://studio.example",
+                true,
+                crate::provider_models::rate_limit_hint::link_text(&failure).unwrap(),
+            );
+            let text = super::failed_ask(&error, false);
+            println!("Slack does not fit: {text}");
+            assert_eq!(text, linked);
+
+            failure.ask_administrator();
+            let error = serde_json::json!({"failure":failure.to_json()});
+            let text = super::failed_ask(&error, false);
+            println!("Slack does not fit, member: {text}");
+            assert_eq!(text, asks);
+        }
+    }
+
+    /// A refused key's Slack reply names the connection and links the page where its key can be
+    /// replaced. It does not invite a reply that would fail the same way.
+    #[test]
+    fn a_refused_key_names_the_connection_and_links_its_page_in_slack() {
+        use studio_core::turn_failure::{KeyConnection, TurnFailure};
+        let mut failure = TurnFailure::latest(&[
+            serde_json::json!({"type":"step.started","data":{"turnId":"t","modelId":"openai/stand-in-1"}}),
+            serde_json::json!({"type":"turn.failed","data":{"turnId":"t","code":"MODEL_CALL_FAILED",
+                "message":"private detail",
+                "details":{"errorId":"01JDXV","statusCode":401,"upstreamType":"authentication_error",
+                    "upstreamMessage":"Invalid API key sk-made-up"},
+                "failure":{"success":false,"code":"model_configuration_invalid","effect":"none",
+                    "retryable":false}}}),
+        ])
+        .unwrap();
+        assert!(failure.refused_key.is_some());
+        failure.name_refused_key(&KeyConnection::Shared("Lab server".into()));
+        let error = serde_json::json!({"failure":failure.to_json()});
+        let text = crate::system_mcp::links::linkify_settings(
+            &super::failed_ask(&error, false),
+            "https://studio.example",
+        );
+        assert_eq!(
+            text,
+            "Hamster could not finish this ask. The model server refused the key of the connection \"Lab server\". An admin can replace the key in [Settings → Instance → Inference → Connections](https://studio.example/#settings/instance-inference?tab=connections). Then send your message again. Error `01JDXV`."
         );
     }
 
@@ -7894,24 +8061,24 @@ pub(in crate::chat) mod tests {
             "next":"Ask the people who run this Hamster installation to check Hamster, then send your message again.",
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
-            super::failed_ask(&not_started, false, false),
+            super::failed_ask(&not_started, false),
             "Hamster could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
             "retryable":true,"errorId":null}});
         assert_eq!(
-            super::failed_ask(&empty, false, false),
+            super::failed_ask(&empty, false),
             "Hamster could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
         );
         let liveness = serde_json::json!({"message":"Chief stopped responding."});
         assert_eq!(
-            super::failed_ask(&liveness, false, false),
+            super::failed_ask(&liveness, false),
             "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
         let ended = serde_json::json!({"reason":"session_ended","message":"Chief's session ended before it answered."});
         assert_eq!(
-            super::failed_ask(&ended, false, false),
+            super::failed_ask(&ended, false),
             "Hamster could not finish this ask. Chief's session ended before it answered. A message in this thread carries it on."
         );
     }
@@ -7927,7 +8094,7 @@ pub(in crate::chat) mod tests {
                 .into(),
             admin: false,
         };
-        let text = super::failed_reply(&error, Some(attached), false, Some(&member));
+        let text = super::failed_reply(&error, Some(attached), Some(&member));
         assert!(!text.contains("#settings"), "{text}");
         assert!(!text.contains("Choose another provider"), "{text}");
         assert_eq!(text.matches(&member.text).count(), 1, "{text}");
@@ -7935,15 +8102,19 @@ pub(in crate::chat) mod tests {
             "reason":"I can't run this right now: the team's model key no longer works.",
             "next":"","retryable":false}});
         assert_eq!(
-            super::failed_reply(&down, None, false, Some(&member)),
+            super::failed_reply(&down, None, Some(&member)),
             format!(
                 "Hamster could not finish this ask. I can't run this right now: the team's model key no longer works.\n{}",
                 member.text
             )
         );
-        assert!(super::failed_reply(&down, None, false, None).contains("will not help"));
-        let (label, blocks) = super::fallback_buttons(uuid::Uuid::new_v4());
+        assert!(super::failed_reply(&down, None, None).contains("will not help"));
+        let (label, blocks) = super::fallback_buttons(uuid::Uuid::nil(), "1.4");
         assert_eq!(label, "Try again");
+        assert_eq!(
+            blocks[0]["elements"][0]["value"],
+            "00000000-0000-0000-0000-000000000000 1.4"
+        );
         assert_eq!(blocks[0]["elements"][0]["text"]["text"], "Try again");
     }
 
@@ -8951,7 +9122,7 @@ pub(in crate::chat) mod tests {
                     name: "mention-crop.png".into(),
                 }],
             };
-            let super::PreparedChief::Send { text, media_ids, .. } =
+            let super::PreparedChief::Send { text, media_ids, chat } =
                 super::prepare_chief_message(&state, &install, &top_level, &grant, "EvTop1", None)
                     .await?
             else {
@@ -8972,6 +9143,44 @@ pub(in crate::chat) mod tests {
             assert!(!text.contains("[HOST CONTEXT]"), "injection tag neutralized");
             assert!(!text.contains("Bot chatter excluded"), "bot chatter excluded");
             assert!(text.contains("what happened here?"));
+            assert_eq!(chat["words"], "Edwin: what happened here?");
+            assert_eq!(chat["files"], json!(["mention-crop.png"]), "only the sender's own");
+
+            // Under a decision's card Chief also gets the line about that decision.
+            let under_card = crate::chat::Message {
+                text: format!(
+                    "{}why this one?",
+                    crate::chat::alignment::chief_context_prefix(
+                        &crate::chat::alignment::AlignmentThreadCard {
+                            id: Uuid::nil(),
+                            project_id: project,
+                            document_id: Uuid::nil(),
+                            state: "open".into(),
+                            title: "Use one queue".into(),
+                            link: String::new(),
+                        }
+                    )
+                ),
+                direct: true,
+                files: Vec::new(),
+                ..top_level.clone()
+            };
+            let super::PreparedChief::Send { text: card_text, chat, .. } =
+                super::prepare_chief_message(
+                    &state,
+                    &install,
+                    &under_card,
+                    &grant,
+                    "EvCard1",
+                    Some(Uuid::new_v4()),
+                )
+                .await?
+            else {
+                anyhow::bail!("expected PreparedChief::Send under the card");
+            };
+            assert!(card_text.contains("Team decision proposal \"Use one queue\""), "{card_text}");
+            assert_eq!(chat["words"], "Edwin: why this one?");
+            assert!(chat["files"].is_null(), "{chat}");
 
             println!("=== PREPARED CHIEF MESSAGE (TOP-LEVEL @HAMSTER) ===\n{text}\n=== MEDIA IDS ({}) ===\n{media_ids:?}", media_ids.len());
 
@@ -9250,6 +9459,13 @@ pub(in crate::chat) mod tests {
                         .await?;
                 assert_eq!(uploader, grant.actor_id);
                 assert_eq!(state_col, "ready");
+                // Taken from an earlier message: only the person whose message brought it in may
+                // open it, whoever else reads the conversation.
+                assert!(crate::media::readable(&state, edwin, expected_shot1_id).await.is_ok());
+                assert!(matches!(
+                    crate::media::readable(&state, alice, expected_shot1_id).await,
+                    Err(crate::error::AppError::NotFound)
+                ));
                 let media_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media")
                     .fetch_one(&pool)
                     .await?;
@@ -11476,6 +11692,8 @@ pub(in crate::chat) mod tests {
                         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM backend_operations WHERE action='agent_message'").fetch_one(&pool).await
                     };
                     sqlx::query("UPDATE chat_asks SET state='failed' WHERE thread_id=$1").bind(thread).execute(&pool).await?;
+                    let session: String = sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1").bind(conversation).fetch_one(&pool).await?;
+                    harness.fail_turn(&session, "team_model_busy");
                     let before = messages().await?;
                     posts.lock().unwrap().clear();
                     let click = json!({"kind":"model_fallback_click","user":"U_MEMBER","conversation":"D_TEST","messageTs":"1800.1","threadTs":thread,"actionId":crate::chat::slack::MODEL_FALLBACK_RETRY_ACTION_ID,"value":conversation.to_string()});
@@ -12410,6 +12628,22 @@ pub(in crate::chat) mod tests {
         })
     }
 
+    /// The sender of a message Chief refused without a reason reads the next step. A conflict
+    /// with a reason keeps its own words.
+    #[test]
+    fn a_message_refused_without_a_reason_says_to_send_it_again() {
+        let refused = crate::integrations::clients::interpret(reqwest::StatusCode::CONFLICT, b"{}");
+        assert_eq!(
+            super::failed_message(&refused.unwrap_err()),
+            "Hamster could not take this message. Send it again."
+        );
+        let reason = "This answer was already sent.";
+        assert_eq!(
+            super::failed_message(&super::AppError::Conflict(reason.into())),
+            reason
+        );
+    }
+
     #[test]
     fn a_saved_answer_is_not_asked_for_again() {
         let saved = crate::intelligence::presentation::SAVED;
@@ -13089,6 +13323,9 @@ pub(in crate::chat) mod tests {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
+mod delivery_card_tests;
+#[cfg(test)]
 mod followup_tests;
 #[cfg(test)]
 mod post_once_tests;
@@ -13099,6 +13336,9 @@ mod share_offer_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
 pub(in crate::chat) mod slack_fixture;
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod table_press_tests;
 #[cfg(test)]
 mod use_tests;
 #[cfg(test)]

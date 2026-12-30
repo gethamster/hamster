@@ -1026,18 +1026,20 @@ async fn maybe_nudge_unlinked_user(state: &AppState, install: &Install, external
 }
 
 /// Builds a compact at-a-glance subtitle for Slack's inline Work Object card (`display_type`),
-/// surfacing a web-matching colored status dot, status label, project, and owner/author directly
+/// surfacing a status mark, status label, project, and owner/author directly
 /// beneath the title while keeping the Hamster logo clean on the left.
 fn work_object_summary(
-    card_state: ThreadCardState,
+    card_state: impl Into<Option<ThreadCardState>>,
     status_label: &str,
     meta_parts: &[&str],
 ) -> String {
     let mut parts = Vec::new();
     let status = status_label.trim();
     if !status.is_empty() {
-        let dot = card_state.descriptor().emoji;
-        parts.push(format!("{dot} {status}"));
+        parts.push(match card_state.into() {
+            Some(state) => state.descriptor().tone.label(status),
+            None => status.to_owned(),
+        });
     }
     for part in meta_parts {
         let trimmed = part.trim();
@@ -1051,7 +1053,7 @@ fn work_object_summary(
 /// Builds a Slack Work Object entity entry for `chat.unfurl` `metadata.entities`.
 ///
 /// Omits a separate `fields.status` / `custom_fields` status row because `display_type`
-/// (from [`work_object_summary`]) already surfaces the colored status dot, status label,
+/// (from [`work_object_summary`]) already surfaces the status mark, status label,
 /// project, and owner directly beneath the title; omitting the redundant field shrinks
 /// the rendered Slack Work Object card. Flexpane details ([`build_flexpane_metadata`])
 /// keep `Status` because their `display_type` is only the plain entity kind.
@@ -1309,11 +1311,7 @@ async fn unfurl_change(
 
     let (status_label, card_state, emphasis) = match raw_state.as_str() {
         "merged" => ("Merged", ThreadCardState::Done, StateEmphasis::Muted),
-        "approved" => (
-            "Approved",
-            ThreadCardState::ChangeReady,
-            StateEmphasis::Active,
-        ),
+        "approved" => ("Approved", ThreadCardState::Done, StateEmphasis::Active),
         "held" => ("Held", ThreadCardState::Held, StateEmphasis::Active),
         "rejected" => (
             "Closed",
@@ -1519,30 +1517,26 @@ async fn unfurl_knowledge(
             let (status_label, card_state, emphasis) = match concept.status {
                 Some(knowledge_files::okf::Status::Accepted) => (
                     format!("{kind} (Accepted)"),
-                    ThreadCardState::Done,
+                    Some(ThreadCardState::Done),
                     StateEmphasis::Active,
                 ),
                 Some(knowledge_files::okf::Status::Proposed) => (
                     format!("{kind} (Proposed)"),
-                    ThreadCardState::InReview,
+                    Some(ThreadCardState::InReview),
                     StateEmphasis::Active,
                 ),
                 Some(knowledge_files::okf::Status::Rejected) => (
                     format!("{kind} (Rejected)"),
-                    ThreadCardState::Closed(None),
+                    Some(ThreadCardState::Closed(None)),
                     StateEmphasis::Muted,
                 ),
-                Some(knowledge_files::okf::Status::Superseded) => (
-                    format!("{kind} (Superseded)"),
-                    ThreadCardState::Closed(None),
-                    StateEmphasis::Muted,
-                ),
-                Some(knowledge_files::okf::Status::Retired) => (
-                    format!("{kind} (Archived)"),
-                    ThreadCardState::Closed(None),
-                    StateEmphasis::Muted,
-                ),
-                None => (kind.clone(), ThreadCardState::Working, StateEmphasis::Muted),
+                Some(knowledge_files::okf::Status::Superseded) => {
+                    (format!("{kind} (Superseded)"), None, StateEmphasis::Muted)
+                }
+                Some(knowledge_files::okf::Status::Retired) => {
+                    (format!("{kind} (Archived)"), None, StateEmphasis::Muted)
+                }
+                None => (kind.clone(), None, StateEmphasis::Muted),
             };
             let title = if concept.title.trim().is_empty() {
                 node.path.clone()
@@ -1556,7 +1550,7 @@ async fn unfurl_knowledge(
             node.path.clone(),
             "Document".to_owned(),
             "Document".to_owned(),
-            ThreadCardState::Working,
+            None,
             StateEmphasis::Muted,
             plain_excerpt(&node.content, EXCERPT_MAX_CHARS),
         ),
@@ -3055,6 +3049,26 @@ struct ThreadFlexpaneContext {
     evidence: ThreadEvidenceCounts,
 }
 
+impl ThreadFlexpaneContext {
+    /// The thread's Flexpane description. A failed delivery's progress can name the Settings
+    /// pages that repair it, which are links to `public_origin`.
+    fn description(&self, title: &str, public_origin: &str, is_terminal: bool) -> Option<String> {
+        let progress = self
+            .progress
+            .as_deref()
+            .map(|text| crate::system_mcp::links::linkify_settings(text, public_origin));
+        pick_thread_flexpane_description(
+            title,
+            self.brief.as_deref(),
+            &self.messages,
+            progress.as_deref(),
+            &self.changes,
+            self.open_question.as_deref(),
+            is_terminal,
+        )
+    }
+}
+
 /// Normalizes text for duplicate detection between a thread's title, brief, updates, and questions:
 /// trims, collapses internal whitespace, lowercases, and strips trailing punctuation or ellipsis.
 fn normalize_for_dedup(s: &str) -> String {
@@ -3504,15 +3518,7 @@ async fn flexpane_thread(
         ThreadCardState::Done | ThreadCardState::Closed(_) | ThreadCardState::Stopped
     );
 
-    let description = pick_thread_flexpane_description(
-        &snapshot.title,
-        ctx.brief.as_deref(),
-        &ctx.messages,
-        ctx.progress.as_deref(),
-        &ctx.changes,
-        ctx.open_question.as_deref(),
-        is_terminal,
-    );
+    let description = ctx.description(&snapshot.title, public_origin, is_terminal);
 
     let mut custom_fields = Vec::new();
     if !is_terminal
@@ -4102,13 +4108,14 @@ fn fit_chars(text: &str, max_chars: usize) -> String {
 fn render_entity_unfurl(
     title: &str,
     canonical_url: &str,
-    card_state: ThreadCardState,
+    card_state: impl Into<Option<ThreadCardState>>,
     status_label: &str,
     emphasis: StateEmphasis,
     meta_parts: &[String],
     optional_line3: Option<&str>,
 ) -> Value {
-    let desc = card_state.descriptor();
+    let state = card_state.into();
+    let desc = state.unwrap_or(ThreadCardState::Working).descriptor();
     let reserve = canonical_url.chars().count() + 5; // *<url|...>*
     let title_room = SLACK_BLOCK_TEXT_MAX.saturating_sub(reserve).max(1);
     let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -4135,7 +4142,12 @@ fn render_entity_unfurl(
             parts.push(thread_list::mrkdwn_escape_text(trimmed));
         }
     }
-    let line2 = format!("{} {}", desc.emoji, parts.join(" · "));
+    let line2 = parts.join(" · ");
+    let line2 = if state.is_some() {
+        desc.tone.label(&line2)
+    } else {
+        line2
+    };
 
     let mut blocks = vec![
         json!({
@@ -4692,7 +4704,7 @@ mod tests {
             blocks[1]["elements"][0]["text"]
                 .as_str()
                 .unwrap()
-                .starts_with("🔵 ")
+                .starts_with("💬 ")
         );
         assert!(
             blocks[1]["elements"][0]["text"]
@@ -5021,6 +5033,26 @@ mod tests {
         .expect("truncated");
         assert!(truncated.chars().count() <= FLEXPANE_DESC_MAX_CHARS);
         assert!(truncated.ends_with('…'));
+    }
+
+    #[test]
+    fn a_thread_without_a_model_links_both_settings_pages_in_its_slack_preview() {
+        let ctx = ThreadFlexpaneContext {
+            progress: Some(format!(
+                "Delivery execution failed: {}",
+                studio_core::error::ModelRefusal::ThreadHasNoModel.sentence()
+            )),
+            ..Default::default()
+        };
+        assert_eq!(
+            ctx.description("Checkout", "https://studio.example", false)
+                .as_deref(),
+            Some(
+                "**Latest update**:\nDelivery execution failed: This thread has no AI model to use. \
+                 Check your keys in [Settings → Personal → Inference → Connections](https://studio.example/#settings/personal-inference?tab=connections), \
+                 or ask an admin to change the Default model in [Settings → Instance → Inference → Models](https://studio.example/#settings/instance-inference?tab=models)."
+            )
+        );
     }
 
     #[test]
@@ -5640,7 +5672,7 @@ mod tests {
                 let blocks = sent[0]["unfurls"][&change_url]["blocks"].as_array().unwrap();
                 assert_eq!(blocks.len(), 3);
                 assert_eq!(blocks[1]["elements"].as_array().unwrap().len(), 1);
-                assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().contains("🔵 *In review*"));
+                assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().contains("💬 *In review*"));
                 assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().contains("oss-system"));
                 assert!(blocks[2]["elements"][0]["text"].as_str().unwrap().contains("2 files · +120 -14"));
 

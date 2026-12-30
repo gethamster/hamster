@@ -121,6 +121,7 @@ export function useVirtualWindow({
   };
 
   const [windowState, setWindowState] = useState<{ start: number; end: number; topPad: number; bottomPad: number }>(initialWindow);
+  // An index, not a message id: a row removed above the target during a jump makes it land one row off.
   const pendingScrollIndexRef = useRef<number | null>(null);
   const [pendingScrollTick, setPendingScrollTick] = useState(0);
 
@@ -158,6 +159,19 @@ export function useVirtualWindow({
     return sum / measuredRef.current.size;
   };
 
+  // Newly measured heights move every row below them, so the old scroll offset would pick other rows. The window
+  // stays around the row a jump is heading for, or the one the reader is held at.
+  const heldOffset = (scrollOffset: number, viewportHeight: number, averageRowHeight?: number) => {
+    // A row past the end of a list that got shorter never mounts, and would hold the window there.
+    if ((pendingScrollIndexRef.current ?? 0) >= count) pendingScrollIndexRef.current = null;
+    const target = pendingScrollIndexRef.current;
+    const anchor = target == null && anchoring && holdsAnchor() ? anchorRef.current : null;
+    if (target == null && !anchor) return scrollOffset;
+    let offset = target == null ? -anchor!.offset : -viewportHeight / 3;
+    for (let i = 0; i < (target ?? anchor!.index); i++) offset += measuredRef.current.get(i) ?? averageRowHeight ?? estimateRowHeight;
+    return offset;
+  };
+
   // Measure rendered rows right after commit so initial scrollHeight reflects real wrapped heights.
   useLayoutEffect(() => {
     if (!active) return;
@@ -187,7 +201,7 @@ export function useVirtualWindow({
       threshold,
       estimateRowHeight,
       overscan,
-      scrollOffset,
+      scrollOffset: heldOffset(scrollOffset, viewportHeight, averageRowHeight),
       viewportHeight,
       measuredHeights: measuredRef.current,
       averageRowHeight,
@@ -246,7 +260,7 @@ export function useVirtualWindow({
         threshold,
         estimateRowHeight,
         overscan,
-        scrollOffset,
+        scrollOffset: heldOffset(scrollOffset, viewportHeight, averageRowHeight),
         viewportHeight,
         measuredHeights: measuredRef.current,
         averageRowHeight,
@@ -310,10 +324,11 @@ export function useVirtualWindow({
     anchorRef.current = null;
 
     // If the target row is already mounted (non-virtualized or within the current window), settle directly.
+    // At once, not smoothly: rows measured on the way would move the target or stop the scroll short of it.
     const existing = container.querySelector<HTMLElement>(`[data-virtual-index="${clamped}"], [data-message-index="${clamped}"]`);
     if (existing) {
       pendingScrollIndexRef.current = null;
-      existing.scrollIntoView({ behavior: "smooth", block: "center" });
+      existing.scrollIntoView({ block: "center" });
       if (active && anchoring) captureAnchor(container);
       return;
     }

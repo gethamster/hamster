@@ -42,11 +42,19 @@
     },
     "conversation_too_long": {
       "reason": "This conversation does not fit in the model's context.",
-      "next": "Start a new conversation with a short message, or select a model with a larger context."
+      "next": "Start a new conversation with a short message, or choose a model with a larger context in Settings.",
+      "settings": {
+        "link": "choose a model with a larger context in Settings",
+        "ask": "ask an administrator to choose a model with a larger context"
+      }
     },
     "model_context_too_small": {
       "reason": "This model's context is too small for Hamster.",
-      "next": "Select a model with a larger context."
+      "next": "Choose a model with a larger context in Settings.",
+      "settings": {
+        "link": "Choose a model with a larger context in Settings",
+        "ask": "Ask an administrator to choose a model with a larger context"
+      }
     },
     "model_configuration_invalid": {
       "reason": "The model settings on this installation are not valid.",
@@ -81,6 +89,27 @@
       "next": "Ask the people who run this Hamster installation to check the interrupted operation before continuing."
     }
   },
+  "refusedKey": {
+    "named": "The model server refused the key of the connection \"{name}\".",
+    "unnamed": "The model server refused the key of this connection.",
+    "replace": "Replace the key in Settings → Instance → Inference → Connections, then send your message again.",
+    "ask": "An admin can replace the key in Settings → Instance → Inference → Connections. Then send your message again.",
+    "own": "Replace the key in Settings → Personal → Inference → Connections, then send your message again.",
+    "member": "The model server refused the key of a member's own connection.",
+    "memberNext": "Only the person who connected it can replace the key, in Settings → Personal → Inference → Connections."
+  },
+  "thread": [
+    ["Send a message to continue from the saved conversation", "Ask Chief to retry this thread"],
+    ["Send a message to continue", "Ask Chief to retry this thread"],
+    ["send a message to continue", "ask Chief to retry this thread"],
+    ["Send a message to try again", "Ask Chief to retry this thread"],
+    ["Send your message again", "Ask Chief to retry this thread"],
+    ["send your message again", "ask Chief to retry this thread"],
+    ["Change the request, then send it again", "Ask Chief to start a new thread with a changed request"],
+    ["Start a new conversation, or select another model", "Ask Chief to start a new thread with a changed request"],
+    ["This conversation does not fit", "This thread does not fit"],
+    ["Start a new conversation with a short message", "Ask Chief to start a new thread with a smaller request"]
+  ],
   "unknown": {
     "code": "turn_failed",
     "reason": "Hamster stopped before it finished.",

@@ -16,6 +16,16 @@ fn exhausted_provider_admission_reports_installation_recovery() {
 }
 
 #[test]
+fn a_provider_name_is_measured_in_characters() {
+    assert!(mutations::valid_name(&"名".repeat(41)).is_ok());
+    assert!(mutations::valid_name(&"名".repeat(120)).is_ok());
+    let Err(AppError::Invalid(message)) = mutations::valid_name(&"名".repeat(121)) else {
+        panic!("a name of 121 characters is refused");
+    };
+    assert_eq!(message, "Enter a provider name.");
+}
+
+#[test]
 fn a_compatible_connection_saved_before_its_api_and_models_fields_takes_a_new_key() {
     let endpoint = "https://models.example/v1";
     let form = std::collections::BTreeMap::from([
@@ -440,6 +450,134 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         revision, 2,
         "reconnect retry preserves the gateway replay identity"
     );
+    Ok(())
+}
+/// A save after which no sandbox could start is refused before anything is stored: an entered
+/// server at a built-in provider's own host, and a second connection to a host that another
+/// one uses with a different rule, in both orders and when a saved connection is chosen again.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_connection_that_would_stop_sandboxes_is_refused() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("provider_host", 12).await?;
+    let result = shared_host(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+async fn shared_host(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    studio_db::migrate(&pool).await?;
+    let _offline = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ]);
+    // This database test runs alone in the repository's existing test runner.
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "provider-fixture");
+        std::env::remove_var("STUDIO_SANDBOX_ACCESS_URL");
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
+        std::env::remove_var("https_proxy");
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::remove_var("no_proxy");
+    }
+    let (state, app, cookie, session) = seed(pool.clone()).await?;
+    let app = app.merge(router().with_state(state));
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let csrf = session["csrfToken"].as_str().unwrap();
+    let connection = async |owner: Option<Uuid>,
+                            library: &str,
+                            method: &str,
+                            public: Value|
+           -> anyhow::Result<Uuid> {
+        let slot = system_provider_library::entry(library).unwrap().slot;
+        let scope = if owner.is_some() {
+            "personal"
+        } else {
+            "instance"
+        };
+        let id = insert(&pool, owner, scope, &format!("My {library}")).await?;
+        sqlx::query("UPDATE provider_connections SET library_id=$2,method=$3,slot=$4,public_config=$5 WHERE id=$1")
+            .bind(id).bind(library).bind(method).bind(slot).bind(public).execute(&pool).await?;
+        Ok(id)
+    };
+    let choose = async |id: Uuid, selected: bool| {
+        sqlx::query("UPDATE provider_connections SET selected=$2 WHERE id=$1")
+            .bind(id)
+            .bind(selected)
+            .execute(&pool)
+            .await
+    };
+    let create = async |library: &str, method: &str, values: Value| -> anyhow::Result<_> {
+        let count = "SELECT count(*) FROM provider_connections";
+        let before: i64 = sqlx::query_scalar(count).fetch_one(&pool).await?;
+        let request = json!({"operationId":Uuid::new_v4(),"libraryId":library,"method":method,"scope":"personal","name":"Second","values":values});
+        let response = http(&app, "/api/v1/providers", request, None, &cookie, csrf).await;
+        let status = response.status();
+        let after: i64 = sqlx::query_scalar(count).fetch_one(&pool).await?;
+        assert_eq!(before, after, "nothing is stored");
+        Ok((status, body(response).await.to_string()))
+    };
+    let compatible = |host: &str| json!({"endpoint":format!("https://{host}/openai/v1"),"apiKey":"synthetic-key","transport":"chat","models":"model-a"});
+    let west = "bedrock-runtime.us-west-2.amazonaws.com";
+    let east = "bedrock-runtime.us-east-1.amazonaws.com";
+
+    let signed = json!({"region":"us-west-2"});
+    let bedrock = connection(None, "bedrock", "aws-credentials", signed).await?;
+    for (host, refused) in [
+        ("openrouter.ai", Some("Choose OpenRouter")),
+        (west, Some("My bedrock")),
+        (east, None),
+    ] {
+        let (status, text) = create("openai-compatible", "api-key", compatible(host)).await?;
+        if let Some(words) = refused {
+            assert!(status.is_client_error(), "{host}: {status}");
+            assert!(text.contains(host) && text.contains(words), "{text}");
+        } else {
+            // Without a gateway in this test, an accepted connection stops at the save.
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{host}: {text}");
+        }
+    }
+
+    let public =
+        json!({"endpoint":format!("https://{west}/openai/v1"),"transport":"chat","models":""});
+    let second = connection(Some(actor), "openai-compatible", "api-key", public).await?;
+    choose(second, false).await?;
+    let select = json!({"action":"select","revision":1});
+    let path = format!("/api/v1/providers/{second}");
+    let response = http(&app, &path, select.clone(), None, &cookie, csrf).await;
+    assert!(response.status().is_client_error());
+    assert!(body(response).await.to_string().contains("My bedrock"));
+    let selected = "SELECT selected FROM provider_connections WHERE id=$1";
+    let chosen: bool = sqlx::query_scalar(selected)
+        .bind(second)
+        .fetch_one(&pool)
+        .await?;
+    assert!(!chosen);
+    choose(bedrock, false).await?;
+    let response = http(&app, &path, select, None, &cookie, csrf).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The other order: the entered server is in use, and Bedrock comes second.
+    let keys = json!({"accessKeyId":"synthetic-id","secretAccessKey":"synthetic-secret","region":"us-west-2"});
+    let (status, text) = create("bedrock", "aws-credentials", keys.clone()).await?;
+    assert!(
+        status.is_client_error() && text.contains("My openai-compatible"),
+        "{status} {text}"
+    );
+
+    // Another person's own connection never enters this person's sandboxes.
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other member')")
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE provider_connections SET owner_user_id=$2 WHERE id=$1")
+        .bind(second)
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    let (status, text) = create("bedrock", "aws-credentials", keys).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
     Ok(())
 }
 async fn insert(

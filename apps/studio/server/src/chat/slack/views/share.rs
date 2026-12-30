@@ -6,6 +6,7 @@
 //! 3. `slack_member_proven` (rejects guests, Slack Connect externals, and deactivated users),
 //! 4. Organization admin kill-switch (`media::share_link::org_sharing_enabled`).
 use super::*;
+use crate::chat::status::Status;
 use crate::media::{self, Kind, State, share_link};
 use chrono::{DateTime, Utc};
 
@@ -214,7 +215,8 @@ fn receipt_blocks(
     let escaped_title = super::super::escaped(title);
     vec![
         mrkdwn_section(&format!(
-            "External share link created for *{escaped_title}*\n{}\nExpires *{expiry}*.",
+            "{} External share link created for *{escaped_title}*\n{}\nExpires *{expiry}*.",
+            Status::Done.icon(),
             link.url
         )),
         json!({
@@ -240,9 +242,9 @@ fn revoked_modal() -> Value {
 }
 
 fn revoked_receipt_blocks() -> Vec<Value> {
-    vec![mrkdwn_section(
+    vec![mrkdwn_section(&Status::Ended.label(
         "*Link revoked* — this external prototype share link is no longer active.",
-    )]
+    ))]
 }
 
 /// The link lifetime choice a `SharePrototype` submission reads: this modal's, and the

@@ -39,9 +39,6 @@ pub const DEFAULT_BEDROCK_MODEL_ID: &str = "us.anthropic.claude-sonnet-4-6";
 pub const OPENROUTER_MODEL_ID: &str = "particle-ai/particle-1";
 const BEDROCK_PROVIDER: &str = "anthropic.messages";
 const OPENROUTER_PROVIDER: &str = "openrouter.chat";
-/// The broker's platform OpenRouter key. It refuses this beside the install key, so in
-/// OpenRouter mode the developer's key is passed under this name alone.
-const PLATFORM_OPENROUTER_KEY: &str = "MODEL_BROKER_OPENROUTER_API_KEY";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BedrockConfig {
@@ -466,12 +463,10 @@ pub fn prepare(
         .env("MODEL_BROKER_BIND_PORT", ports().model_broker.to_string())
         .env("MODEL_BROKER_OUTBOX_DIR", &outbox)
         .env("MODEL_BROKER_ATTRIBUTION_SALT", salt.trim());
+    // Always as the install's own key: the developer pays OpenRouter, so the broker asks no
+    // billing service. Under the platform key's name it would leave the tenant out.
     if let Some(key) = env::var_os(KEY).filter(|value| !value.is_empty()) {
-        let name = match path {
-            ModelPath::Bedrock(_) => KEY,
-            ModelPath::OpenRouter => PLATFORM_OPENROUTER_KEY,
-        };
-        broker.env(name, key);
+        broker.env(KEY, key);
     }
     if let ModelPath::Bedrock(cfg) = path {
         apply_aws_credentials(&mut broker, &dir, &cfg.region)?;
@@ -759,7 +754,8 @@ mod tests {
 
     /// The fallback is the model the Standalone agent starts with: the smoke check that
     /// qualifies a Standalone Mac release requires `chatgpt`, and the agent's own default
-    /// for `chatgpt` names the model. A change to either shows up here.
+    /// for `chatgpt` names the model. A change to either shows up here; `check_scope.py`
+    /// (`SYSTEM_PINNED_AGENT_PATHS`) runs this test for a change to the agent's file.
     #[test]
     fn the_fallback_agent_model_is_the_standalone_one() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -773,9 +769,16 @@ mod tests {
         );
         let execution = fs::read_to_string(root.join("apps/agent/src/execution.rs")).unwrap();
         assert!(
-            execution.contains(&format!(
-                "\"{provider}\" => (ModelProvider::ChatGpt, \"{model}\")"
-            )),
+            execution.contains(&format!("ChatGpt = \"{provider}\"")),
+            "the agent no longer names its ChatGPT provider `{provider}`"
+        );
+        let default = execution
+            .split_once("fn default_model(self)")
+            .and_then(|(_, body)| body.lines().find(|line| line.contains("Self::ChatGpt")))
+            .and_then(|line| line.split('"').nth(1));
+        assert_eq!(
+            default,
+            Some(model),
             "the agent's default `{provider}` model is no longer `{model}`"
         );
     }

@@ -601,6 +601,17 @@ try {
       await page.mouse.move(0,0);
     }
   }
+  // A description may hold a table and an address with nowhere to break: on a phone it still wraps to the screen.
+  change = {...available,state:'pending',id:'submission:region-table',description:'See https://example.com/workspaces/acme/projects/q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved\n\n| Region | Accounts | Share | Notes from the weekly review |\n|---|---|---|---|\n| Vereinigte Arabische Emirate | 12,345,678 | 142% | Benachrichtigungseinstellungen |'};
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(`${base}tests/managed-releases.html?case=region-table#releases?project=project-1`);
+  await firstChange.click();
+  const described = page.locator('.change-description');
+  await described.getByText('Vereinigte Arabische Emirate').waitFor();
+  // The review slides in from the side.
+  await page.waitForFunction(element => element.getBoundingClientRect().right<=innerWidth, await described.elementHandle(), {timeout:3000}).catch(()=>{});
+  const reading = await described.evaluate(element => ({ right:Math.round(element.getBoundingClientRect().right), page:document.documentElement.scrollWidth<=innerWidth }));
+  assert.ok(reading.right<=390&&reading.page,`A description with a table stays on a phone's screen ${JSON.stringify(reading)}`);
   assert.deepEqual(errors,[]);
   console.log('Source settings exclude review; discovered source changes freeze exact revisions and source/import retries preserve approval identity.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally { await browser.close(); await server.close(); }

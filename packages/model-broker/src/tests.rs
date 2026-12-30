@@ -708,10 +708,13 @@ async fn endpoint_models_are_bounded_and_redirects_never_forward_the_key() {
     Mock::given(method("GET"))
         .and(path("/v1/models"))
         .and(header("authorization", "Bearer endpoint-key"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"data":[{"id":"local/model:1"},{"id":"bad model"}]})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[
+            {"id":"local/model:1"},
+            {"id":"bad model"},
+            {"id":"llama","meta":{"n_ctx":40960,"n_ctx_train":131072}},
+            {"id":"vllm","max_model_len":131072},
+            {"id":"absurd","max_model_len":0},
+        ]})))
         .expect(1)
         .mount(&f.upstream)
         .await;
@@ -750,7 +753,12 @@ async fn endpoint_models_are_bounded_and_redirects_never_forward_the_key() {
                     .unwrap();
             assert_eq!(
                 value,
-                json!({"models":[{"id":"local/model:1","name":"local/model:1"}]})
+                json!({"models":[
+                    {"id":"local/model:1","name":"local/model:1"},
+                    {"id":"llama","name":"llama","contextWindowTokens":40960},
+                    {"id":"vllm","name":"vllm","contextWindowTokens":131072},
+                    {"id":"absurd","name":"absurd"},
+                ]})
             );
         }
     }
@@ -1337,6 +1345,43 @@ async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_
         assert!(!body.to_string().contains("private text"), "{case}");
         assert!(f.upstream.received_requests().await.unwrap().is_empty());
         f.studio.verify().await;
+    }
+}
+
+/// A request over the model's context keeps the class an old agent knows and adds the code a
+/// new one reads. The server's own words, which may quote the request, stay here.
+#[tokio::test]
+async fn a_request_over_the_models_context_carries_its_code() {
+    for (message, code) in [
+        (
+            "request (33012 tokens) exceeds the available context size (32768 tokens), try increasing it",
+            Some(contract::CODE_OVER_CONTEXT),
+        ),
+        ("Cannot determine type of 'item'", None),
+    ] {
+        let f = Fixture::new().await;
+        f.claim(f.lease()).await;
+        f.completion().await;
+        Mock::given(path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error":{"code":400,"message":message,"type":"exceed_context_size_error"}
+            })))
+            .mount(&f.upstream)
+            .await;
+        let response = f
+            .broker
+            .clone()
+            .router()
+            .oneshot(f.request())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["type"], "model_broker_error", "{message}");
+        assert_eq!(body["error"]["class"], "other", "{message}");
+        assert_eq!(body["error"]["code"].as_str(), code, "{message}");
+        assert!(!body.to_string().contains(message), "{message}");
     }
 }
 

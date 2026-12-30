@@ -29,6 +29,8 @@ import { toast } from './components/ui/sonner';
 import { failedReadOutcome, userMessage } from './api-errors.mjs';
 import { PRODUCT_NAME } from './product-name.mjs';
 import { runAction } from './run-action';
+import { dateAndTime } from './reader-dates.mjs';
+import { deliveryStatus } from './webhook-status.mjs';
 
 const UPDATES_PROMPT = `Set up ${PRODUCT_NAME} updates so teammates’ messages and work updates reach me.`;
 const DEFAULT_EVENTS: WebhookEvent[] = WEBHOOK_EVENT_KINDS.map(kind => kind.value);
@@ -45,21 +47,6 @@ function formatEventsSummary(events?: WebhookEvent[]) {
   if (!events?.length) return '';
   const labels = events.map(item => EVENT_SHORT_LABELS[item]).filter(Boolean);
   return [...new Set(labels)].join(' · ');
-}
-
-function formatDeliveryTime(at?: string | null) {
-  if (!at) return '';
-  try {
-    return new Date(at).toLocaleString(undefined, {
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-  } catch {
-    return at;
-  }
 }
 
 function targetsUpdatesSection() {
@@ -348,7 +335,7 @@ export function AgentUpdates({
       data-testid="webhooks-notifications-card"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-1">
+        <div className="min-w-0 flex-1 basis-48 space-y-1">
           <div className="flex items-center gap-2">
             <Bell size={16} aria-hidden="true" className="shrink-0 text-muted-foreground" />
             <h3 id={headingId} className="m-0 text-sm font-medium text-foreground">
@@ -466,21 +453,12 @@ export function AgentUpdates({
             const isRemoving = Boolean(connectionId && removingId === connectionId);
             const isTesting = Boolean(connectionId && testingId === connectionId);
             const eventsSummary = formatEventsSummary(destination.events);
-            const deliveredTime = formatDeliveryTime(destination.lastDeliveryAt);
+            const delivery = deliveryStatus(destination, dateAndTime);
+            const problem = delivery && !delivery.ok ? delivery.text : '';
 
-            const isError = feedback
-              ? !feedback.ok
-              : Boolean(destination.failing || destination.lastDeliveryError);
-            const dotLabel = feedback
-              ? feedback.label
-              : isError
-                ? 'Last delivery failed'
-                : 'Active';
-            const dotTitle = feedback
-              ? feedback.text
-              : destination.lastDeliveryError
-                ? `Last delivery failed: ${destination.lastDeliveryError}`
-                : 'Active';
+            const isError = Boolean(problem) || feedback?.ok === false;
+            const dotLabel = problem || feedback?.label || 'Active';
+            const dotTitle = problem || feedback?.text || 'Active';
             const statusDot = (
               <span
                 role="img"
@@ -522,15 +500,11 @@ export function AgentUpdates({
                         {feedback.text}
                       </span>
                     )}
-                    {!feedback && destination.lastDeliveryError && (
-                      <span className="text-destructive">
-                        Last delivery failed: {destination.lastDeliveryError}
-                      </span>
-                    )}
+                    {problem && problem !== feedback?.text && <span className="text-destructive">{problem}</span>}
                     <span>
                       {[
                         eventsSummary,
-                        deliveredTime ? `Last delivered ${deliveredTime}` : 'No events delivered yet',
+                        !delivery ? 'No events delivered yet' : delivery.ok && `Last delivered ${dateAndTime(destination.lastDeliveryAt)}`,
                       ].filter(Boolean).join(' · ')}
                     </span>
                   </span>
@@ -645,7 +619,7 @@ export function AgentUpdates({
                     : destination.failing
                       ? 'The last delivery failed.'
                       : destination.lastDeliveryAt
-                        ? `Last delivered ${formatDeliveryTime(destination.lastDeliveryAt)}.`
+                        ? `Last delivered ${dateAndTime(destination.lastDeliveryAt)}.`
                         : 'Nothing delivered yet.'
               }
             />

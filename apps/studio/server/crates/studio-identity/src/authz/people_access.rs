@@ -43,29 +43,93 @@ pub fn listing_failure(error: AppError) -> AppError {
     error
 }
 
+/// The most resources asked of `authz_permitted_resources` at once. For each resource it reads
+/// the nearest tier grants of all of them (`tier_floor`), so its time grows with the square of
+/// this.
+const ASKED_AT_ONCE: i64 = 500;
+
+/// The resources of organization `$1` that carry a live grant and whose access `$2` manages.
+///
+/// Most of them are conversations and documents that differ in nothing the policy looks at, so
+/// `authz_permitted_resources` is asked for one of each such class (`lead`) and its answer holds
+/// for the class. What it looks at, for a resource other than the organization:
+///   * its parent, and with it all its ancestors, and whether it is private. Its kind matters
+///     only for other actions, and for guests, who manage nothing;
+///   * the reader's live grants on it, their own and their groups', whose role has a tier or
+///     holds `manage_access` (`held`). Other grants neither give this action, nor deny it, nor
+///     replace a farther tier. Of a grant it looks at the subject, role, effect, source and
+///     lineage; only its ID differs within a class.
+///
+/// The ID of a grant matters where a proof comes back to it: a grant does not vouch for itself.
+/// Proofs only visit the organization, the resources that some lineage names as authority, and
+/// their ancestors. Each of those (`visited`) is a class of its own.
+///
+/// This holds only while the policy looks at nothing else. A change to what
+/// `authz_permitted_resources`, or a function that proves a grant for it, reads of a resource or
+/// a grant belongs in the classes here too; `managed_smoke` fails until someone has looked.
+///
+/// Guests and people who are no members manage nothing. The last condition is the function's own
+/// rule for them. It names no row, so Postgres checks it first and builds no class for them.
+pub(super) const MANAGED: &str = "WITH held AS MATERIALIZED (\
+   SELECT h.resource_id,array_agg(h.what ORDER BY h.what) AS grants FROM (\
+     SELECT g.resource_id,ROW(g.subject_type,g.subject_id,g.role_id,g.effect,g.source,l.org_id,l.issuer_id,l.authority_resource_id,l.required_actions,l.require_delegable,l.require_manage_access)::text COLLATE \"C\" AS what \
+     FROM authz_grants g \
+     JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id AND (r.tier IS NOT NULL OR 'manage_access'=ANY(r.actions)) \
+     LEFT JOIN authz_grant_lineage l ON l.grant_id=g.id \
+     WHERE g.org_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now()) \
+     AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND g.subject_id IN (SELECT gm.group_id FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2))\
+   ) h GROUP BY h.resource_id\
+ ), visited AS MATERIALIZED (\
+   SELECT $1::uuid AS id \
+   UNION SELECT parent_id FROM resources WHERE org_id=$1 AND parent_id IS NOT NULL \
+   UNION SELECT authority_resource_id FROM authz_grant_lineage WHERE org_id=$1\
+ ), classed AS MATERIALIZED (\
+   SELECT r.id,first_value(r.id) OVER (PARTITION BY r.parent_id,r.private,held.grants,visited.id ORDER BY r.id) AS lead \
+   FROM resources r LEFT JOIN held ON held.resource_id=r.id LEFT JOIN visited ON visited.id=r.id \
+   WHERE r.org_id=$1 AND r.id IN (SELECT resource_id FROM authz_grants WHERE org_id=$1 AND (expires_at IS NULL OR expires_at>now()))\
+ ), asked AS MATERIALIZED (\
+   SELECT array_agg(n.id) AS ids FROM (SELECT id,(row_number() OVER (ORDER BY id)-1)/$3 AS part FROM classed WHERE id=lead) n GROUP BY n.part\
+ ), allowed AS MATERIALIZED (\
+   SELECT p.id FROM asked CROSS JOIN LATERAL authz_permitted_resources($1,$2,asked.ids,'manage_access') p(id)\
+ ) SELECT c.id FROM classed c JOIN allowed a ON a.id=c.lead \
+ WHERE authz_member_valid($1,$2) AND NOT EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=$1 AND m.user_id=$2 AND m.kind='guest')";
+
 /// The resources of organization `org` that carry a live grant and whose access `reader`
-/// manages, checked as one set (`authz_permitted_resources`) rather than once per grant.
+/// manages, checked as sets (`authz_permitted_resources`) rather than once per grant.
 pub async fn managed_resources(
     conn: &mut PgConnection,
     org: Uuid,
     reader: Uuid,
 ) -> AppResult<Vec<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT resource_id FROM authz_grants WHERE org_id=$1 AND (expires_at IS NULL OR expires_at>now())),'manage_access') id",
-    )
-    .bind(org)
-    .bind(reader)
-    .fetch_all(&mut *conn)
-    .await?)
+    managed_in_parts(conn, org, reader, ASKED_AT_ONCE).await
 }
 
-/// Live grants of organization `$1` on the resources in `$2`, each as `read members` lists it.
+/// [`managed_resources`], asked `size` classes at a time.
+pub(super) async fn managed_in_parts(
+    conn: &mut PgConnection,
+    org: Uuid,
+    reader: Uuid,
+    size: i64,
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(MANAGED)
+        .bind(org)
+        .bind(reader)
+        .bind(size)
+        .fetch_all(&mut *conn)
+        .await?)
+}
+
+/// Live grants of organization `$1` on the managed resources in `$2`. Skip building JSON for
+/// automatic owner grants on conversations and threads, but keep each row for the count,
+/// including through groups. Other owner grants remain individually reviewable.
 const VISIBLE: &str = concat!(
-    "WITH visible AS MATERIALIZED (SELECT g.id,g.subject_type,g.subject_id,r.name AS role,",
+    "WITH visible AS (SELECT g.id,g.subject_type,g.subject_id,r.name AS role,",
+    "CASE WHEN res.kind IN ('conversation','thread') ",
+    "AND g.source IN ('owner_delegate','owner_cap','owner_authored') THEN NULL ELSE ",
     "jsonb_build_object('grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,",
     "'expiresAt',g.expires_at,'via',grp.name,'resource',jsonb_build_object(",
     "'id',res.id,'kind',res.kind,",
-    "'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) AS item ",
+    "'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) END AS item ",
     "FROM authz_grants g ",
     "JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id ",
     "JOIN resources res ON res.org_id=g.org_id AND res.id=g.resource_id ",
@@ -77,7 +141,14 @@ const VISIBLE: &str = concat!(
     "WHERE g.org_id=$1 AND g.resource_id=ANY($2) AND (g.expires_at IS NULL OR g.expires_at>now())) "
 );
 
-/// Members and groups as `read members` lists them.
+const GRANT_SUMMARY: &str = concat!(
+    "jsonb_agg(item ORDER BY role,id) FILTER (WHERE item IS NOT NULL) AS grants,",
+    "count(*) FILTER (WHERE item IS NULL) AS omitted"
+);
+
+/// Members and groups as `read members` lists them. Each has `omittedOwnerGrantCount` for
+/// automatic grants from owning conversations and threads left out of `grants`. Both cover
+/// only resources whose access the reader manages.
 pub struct MemberListing {
     /// Each member with `memberId`, `name`, `email`, `kind`, `active`, `access`
     /// (`MEMBER_ACCESS`), `groups`, and `grants`: those reaching them directly or through a
@@ -99,10 +170,10 @@ pub async fn member_listing(
     // Each member's grants: their own, and their groups', each grant once.
     let members_sql = format!(
         "{VISIBLE}, held AS (SELECT v.subject_id AS user_id,v.* FROM visible v WHERE v.subject_type='user' UNION ALL SELECT gm.user_id,v.* FROM visible v JOIN authz_group_members gm ON gm.org_id=$1 AND gm.group_id=v.subject_id WHERE v.subject_type='group'), \
-         member_grants AS (SELECT user_id,jsonb_agg(item ORDER BY role,id) AS grants FROM held GROUP BY user_id) \
+         member_grants AS (SELECT user_id,{GRANT_SUMMARY} FROM held GROUP BY user_id) \
          SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',{MEMBER_ACCESS},\
          'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),\
-         'grants',COALESCE(mg.grants,'[]'::jsonb)) \
+         'grants',COALESCE(mg.grants,'[]'::jsonb),'omittedOwnerGrantCount',COALESCE(mg.omitted,0)) \
          FROM users u JOIN memberships m ON m.user_id=u.id LEFT JOIN member_grants mg ON mg.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name,u.id LIMIT $3"
     );
     let members = sqlx::query_scalar(&members_sql)
@@ -112,8 +183,8 @@ pub async fn member_listing(
         .fetch_all(&mut *conn)
         .await?;
     let groups_sql = format!(
-        "{VISIBLE}, group_grants AS (SELECT subject_id,jsonb_agg(item ORDER BY role,id) AS grants FROM visible WHERE subject_type='group' GROUP BY subject_id) \
-         SELECT jsonb_build_object('groupId',ag.id,'name',ag.name,'grants',COALESCE(gg.grants,'[]'::jsonb)) FROM authz_groups ag LEFT JOIN group_grants gg ON gg.subject_id=ag.id WHERE ag.org_id=$1 ORDER BY ag.name,ag.id"
+        "{VISIBLE}, group_grants AS (SELECT subject_id,{GRANT_SUMMARY} FROM visible WHERE subject_type='group' GROUP BY subject_id) \
+         SELECT jsonb_build_object('groupId',ag.id,'name',ag.name,'grants',COALESCE(gg.grants,'[]'::jsonb),'omittedOwnerGrantCount',COALESCE(gg.omitted,0)) FROM authz_groups ag LEFT JOIN group_grants gg ON gg.subject_id=ag.id WHERE ag.org_id=$1 ORDER BY ag.name,ag.id"
     );
     let groups = sqlx::query_scalar(&groups_sql)
         .bind(org)

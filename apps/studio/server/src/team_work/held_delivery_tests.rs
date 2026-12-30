@@ -17,13 +17,31 @@ fn member_words(prompt: &str) -> String {
     prompt[start..end].to_lowercase()
 }
 
+/// The text the prompt fences as `source`.
+fn fenced<'a>(prompt: &'a str, source: &str) -> Option<&'a str> {
+    let (_, rest) = prompt.split_once(&format!("source=\"{source}\""))?;
+    Some(rest.split_once("<<<end-untrusted-data")?.0)
+}
+
+/// Whether the member's last words, or their answer after them, only ask, tell or decline.
+fn nothing_asked(prompt: &str) -> bool {
+    let last = fenced(prompt, "member answer")
+        .or_else(|| fenced(prompt, "member words"))
+        .unwrap_or_default()
+        .to_lowercase();
+    last.contains('?') || last.contains("we decided") || last.contains("no, not now")
+}
+
 /// A loopback decision model that decides by the member's words. "local agent" (or "2" after an
 /// offer) builds elsewhere; "deploy" is risky; "build it in the cloud", "build it there", or a
 /// "1. yes" after an offer shown in the prompt is explicit, as is "[go]" in the brief, and "[risky]"
-/// in the brief is risky (for a chat with no readable member words). The work needs oss-system unless the
-/// brief says "[unsure]", and the project check fails when it says "[down]". With `overlap`, the first two gate calls wait for each other, then the
+/// in the brief is risky (for a chat with no readable member words). A question mark, "we decided" or the answer
+/// "no, not now" asks for nothing; the answer "yes, do it" is explicit. The work needs oss-system unless the
+/// brief says "[unsure]", the project check scores everything 0.5 when it says "[vague]" and the member's own words do not name oss-system, and it fails when it says "[down]". With `overlap`, the first two gate calls wait for each other, then the
 /// first is held and the second delivers.
-async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
+pub(super) async fn broker(
+    overlap: bool,
+) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
     use axum::{Json, Router, routing::post};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
@@ -56,12 +74,14 @@ async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task:
                 let answer = |key: &str, instruction: &str| match key {
                     "elsewhere" if overlap => order == 0,
                     "explicit" | "risky" if overlap => false,
+                    "nothing_asked" => nothing_asked(&prompt),
                     "elsewhere" => {
                         said.contains("local agent") || (offered && said.contains("\n2\n"))
                     }
                     "explicit" => {
                         said.contains("build it in the cloud")
                             || said.contains("build it there")
+                            || said.contains("yes, do it")
                             || (offered && said.contains("1. yes"))
                             || prompt.contains("[go]")
                     }
@@ -79,7 +99,11 @@ async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task:
                     .map(|(key, question)| {
                         let yes =
                             answer(key, question["instructions"].as_str().unwrap_or_default());
-                        (key.clone(), json!({"noul": if yes { 1.0 } else { 0.0 }}))
+                        let named = fenced(&prompt, "member request")
+                            .is_some_and(|words| words.contains("gethamster/oss-system"));
+                        let vague = !gate && !named && prompt.contains("[vague]");
+                        let score = if vague { 0.5 } else { f64::from(u8::from(yes)) };
+                        (key.clone(), json!({"noul": score}))
                     })
                     .collect();
                 (
@@ -99,7 +123,11 @@ async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task:
 }
 
 /// A new Chief conversation of the same member.
-async fn chat(state: &AppState, chief: &Member, key: &str) -> anyhow::Result<ExecutionContext> {
+pub(super) async fn chat(
+    state: &AppState,
+    chief: &Member,
+    key: &str,
+) -> anyhow::Result<ExecutionContext> {
     let mut context = chief.context.clone();
     context.conversation_id = Some(
         conversations::ensure_isolated(
@@ -116,7 +144,7 @@ async fn chat(state: &AppState, chief: &Member, key: &str) -> anyhow::Result<Exe
 }
 
 /// The member types `text` in that conversation, `age` seconds ago (as its last change).
-async fn says(
+pub(super) async fn says(
     pool: &PgPool,
     context: &ExecutionContext,
     text: &str,
@@ -134,7 +162,7 @@ async fn says(
     Ok(())
 }
 
-fn thread_of(receipt: &Value) -> Uuid {
+pub(super) fn thread_of(receipt: &Value) -> Uuid {
     receipt["threadId"]
         .as_str()
         .expect("thread id")
@@ -398,11 +426,8 @@ async fn order(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(context.conversation_id)
         .execute(&pool)
         .await?;
-    let words = delivery_gate::member_words(&state, &context).await;
-    assert_eq!(
-        words.map(|(_, text)| text).as_deref(),
-        Some("Newer message.")
-    );
+    let said = delivery_gate::said(&state, &context).await;
+    assert_eq!(said.words.as_deref(), Some("Newer message."));
     server.abort();
     Ok(())
 }

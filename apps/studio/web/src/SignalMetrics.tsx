@@ -7,7 +7,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from ".
 import { SignalResults, SignalRowTitle } from "./SignalResults";
 import { SignalTime } from "./SignalList";
 import { SignalInvestigate } from "./SignalInvestigate";
-import { metricKey, metricSegments, signalQuery } from "./signals.mjs";
+import { metricKey, metricSegments, signalQuery, unitLabel } from "./signals.mjs";
 import { useWindowedSignalRead } from "./signals-requests";
 import type { MetricDescriptor, MetricResponse, SignalInvestigation, SignalWindow } from "./signals-types";
 
@@ -31,7 +31,7 @@ export function SignalMetrics({ items, selected, onOpen }: {
       return <TableRow key={key} data-state={key === selected ? "selected" : undefined} onClick={() => onOpen(metric)}>
         <TableCell><SignalRowTitle title={metric.name} detail={metric.description} selected={key === selected} onOpen={() => onOpen(metric)} /></TableCell>
         <TableCell>{types[metric.type]}</TableCell>
-        <TableCell className="wrap-anywhere">{metric.unit || "—"}</TableCell>
+        <TableCell className="wrap-anywhere">{unitLabel(metric.unit) || "—"}</TableCell>
       </TableRow>;
     })}</TableBody>
   </Table>;
@@ -76,7 +76,7 @@ export function SignalMetricDetail({ base, metric, window, hours, service, initi
       actions={<PanelActions ariaLabel="Metric actions" items={[
         { label: "Close metric", icon: X, onClick: onClose },
       ]} />} />
-    <p className="signal-context">{[types[metric.type], metric.unit].filter(Boolean).join(" · ")}</p>
+    <p className="signal-context">{[types[metric.type], unitLabel(metric.unit)].filter(Boolean).join(" · ")}</p>
     {metric.description && <p>{metric.description}</p>}
     <div className="signal-metric-controls">
       <PillPicker ariaLabel="Aggregation" value={aggregation} options={aggregates} onChange={setAggregation} />
@@ -114,7 +114,7 @@ function MetricChart({ result, window, unit, perSecond }: { result: MetricRespon
   const x = (time: number) => 3 + (time - start) / Math.max(1, end - start) * 394;
   const y = (value: number) => max === min ? 77 : 147 - (value - min) / (max - min) * 140;
   const format = (value: number) => Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 }).format(value);
-  const valueUnit = perSecond ? (unit ? `${unit}/s` : "per second") : unit;
+  const valueUnit = unitLabel(unit, perSecond);
   const showSeries = series.some(line => line.label);
 
   return <>

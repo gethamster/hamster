@@ -1391,7 +1391,7 @@ pub(in crate::source) async fn merged_onto(
 
 #[cfg(test)]
 #[path = "our_git_tests.rs"]
-mod integration_tests;
+pub(crate) mod integration_tests;
 
 #[cfg(test)]
 #[path = "our_git_follow_tests.rs"]

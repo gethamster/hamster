@@ -177,6 +177,11 @@ const SOMETIMES: &[(&str, &str, &str)] = &[
         "noChange with a reason, or operations",
     ),
     (
+        "memory_dream_snapshot",
+        "facts",
+        "Only when the snapshot has `moreFacts`",
+    ),
+    (
         "vocabulary_dream_snapshot",
         "terms",
         "Only when the snapshot has `moreTerms`",

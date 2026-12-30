@@ -10,24 +10,27 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { handleListboxKey } from "../components/listbox-keys";
+import { displayTitle } from "../display-title.mjs";
 import { knowledgeTypeLabel } from "../knowledge.mjs";
 import { markdownLinkLabels } from "../markdown.mjs";
 import { knowledgeUrl, navigate } from "../navigation.mjs";
 import { knowledgeIcon } from "../knowledge-icon";
 import type { ThreadSummary } from "../thread-shapes";
 import { loadChanges, type ReleaseChange } from "../release-changes";
-import { groupResults, relativeTime, scoreSearchMatch, starterLabel } from "../chief-search.mjs";
+import { groupResults, scoreSearchMatch, starterLabel } from "../chief-search.mjs";
+import { dateAndTime, relativeTime } from "../reader-dates.mjs";
 import { searchSettings, type SettingsSearchEntry } from "../settings-search.mjs";
 import { useChiefConversations, type ChiefConversation } from "./chief-conversations";
 import type { IntelligencePresentation } from "../agent-intelligence";
 import { IntelligenceInbox } from "../IntelligenceInbox";
+import { wakeForProject } from "../chief-wake";
 import { PRODUCT_NAME } from "../product-name.mjs";
 import { intelligencePresentationKey, knowledgeSearchKey, releasesChangesKey } from "../workspace-query-keys.mjs";
 
 const EMPTY_KNOWLEDGE: Knowledge[] = [];
 const EMPTY_CHANGES: ReleaseChange[] = [];
 
-type Knowledge = { id: string; title: string; type?: string; snippet?: string; standing?: string };
+type Knowledge = { id: string; title: string; path?: string; type?: string; snippet?: string; standing?: string };
 type Result =
   | { kind: "conversation"; id: string; title: string; waiting: number; score?: number; item: ChiefConversation }
   | { kind: "thread"; id: string; title: string; score?: number; item: ThreadSummary }
@@ -62,7 +65,7 @@ function trailing(result: Result): { text: string; attention?: boolean } {
 }
 
 function meta(result: Result): string {
-  if (result.kind === "conversation") return `${starterLabel(result.item.startedBy, result.item.client)} · ${relativeTime(result.item.createdAt)}`;
+  if (result.kind === "conversation") return `${starterLabel(result.item.startedBy, result.item.client)} · ${dateAndTime(result.item.createdAt)}`;
   if (result.kind === "thread") return ["Thread", result.item.stage].filter(Boolean).join(" · ");
   if (result.kind === "knowledge") return [knowledgeTypeLabel(result.item.type), result.item.standing].filter(Boolean).join(" · ");
   if (result.kind === "settings") return result.item.scopeLabel;
@@ -137,7 +140,7 @@ function WaitingQuestion({ orgId, projectId, conversation, onAnswered }: { orgId
     },
   });
   if (!query.data) return <p className="m-0 text-sm font-medium">{markdownLinkLabels(conversation.question?.question)}</p>;
-  return <IntelligenceInbox conversationId={conversation.id} inputs={query.data.inputs.filter(input => input.kind === "question")} onReplied={() => {
+  return <IntelligenceInbox conversationId={conversation.id} inputs={query.data.inputs.filter(input => input.kind === "question")} onWriting={projectId ? () => wakeForProject(projectId) : undefined} onReplied={() => {
     void queryClient.invalidateQueries({ queryKey });
     onAnswered();
   }} />;
@@ -203,12 +206,13 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
     }
     const knowledgeResults: Result[] = [];
     for (const item of knowledge.items) {
-      const matchScore = trimmedQuery ? scoreSearchMatch(trimmedQuery, item.title, [item.snippet ?? "", knowledgeTypeLabel(item.type)]) : 1;
+      const title = displayTitle(item);
+      const matchScore = trimmedQuery ? scoreSearchMatch(trimmedQuery, title, [item.snippet ?? "", knowledgeTypeLabel(item.type)]) : 1;
       if (trimmedQuery && knowledge.isStale && matchScore === 0) continue;
       knowledgeResults.push({
         kind: "knowledge",
         id: item.id,
-        title: item.title,
+        title,
         score: trimmedQuery ? Math.max(1, matchScore) : 1,
         item,
       });

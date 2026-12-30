@@ -42,6 +42,7 @@ export function MessageBubble({
   return (
     <article
       id={id}
+      tabIndex={id ? -1 : undefined}
       data-message-id={id}
       data-message-index={messageIndex}
       data-highlighted={highlighted ? "true" : undefined}

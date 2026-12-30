@@ -5,11 +5,12 @@ use super::*;
 use crate::integrations::conversations::fake_harness::{Environment, Harness};
 use sqlx::PgPool;
 
-struct Fixture {
-    state: AppState,
-    pool: PgPool,
-    org: Uuid,
-    thread: Uuid,
+#[derive(Clone)]
+pub(super) struct Fixture {
+    pub(super) state: AppState,
+    pub(super) pool: PgPool,
+    pub(super) org: Uuid,
+    pub(super) thread: Uuid,
 }
 
 impl Fixture {
@@ -148,7 +149,7 @@ impl Fixture {
 
 /// Runs `body` against a running thread whose delivery reaches a faked harness, so a
 /// delivery sent or refused here is the real dispatch decision.
-async fn scenario<F, Fut>(prefix: &'static str, body: F) -> anyhow::Result<()>
+pub(super) async fn scenario<F, Fut>(prefix: &'static str, body: F) -> anyhow::Result<()>
 where
     F: FnOnce(Fixture, Harness) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = anyhow::Result<()>> + Send,

@@ -67,8 +67,8 @@ pub(crate) struct Candidate {
     pub owner: Option<(Uuid, String)>,
     pub state: String,
     pub sessions: Vec<Session>,
-    /// Titles of decisions proposed or accepted on the thread recently.
-    pub decisions: Vec<String>,
+    /// The decisions proposed or accepted on the thread recently: each document and its title.
+    pub decisions: Vec<(Uuid, String)>,
     /// The thread's work is finished ([`FINISHED`]): a match with it is related work, not an overlap.
     pub finished: bool,
 }
@@ -78,7 +78,7 @@ impl Candidate {
     pub(crate) fn text(&self) -> String {
         let mut parts = vec![self.title.clone(), self.brief.clone()];
         parts.extend(self.sessions.iter().filter_map(|s| s.note.clone()));
-        parts.extend(self.decisions.iter().cloned());
+        parts.extend(self.decisions.iter().map(|(_, title)| title.clone()));
         parts.join("\n")
     }
 }
@@ -269,7 +269,7 @@ pub(crate) fn overlap_json(
         "owner": candidate.owner.as_ref().map(|(id, name)| json!({"id": id, "name": name})),
         "state": candidate.state,
         "sessions": candidate.sessions.iter().map(|s| json!({"memberId": s.member, "name": s.name, "branch": s.branch, "note": s.note})).collect::<Vec<_>>(),
-        "decisions": candidate.decisions,
+        "decisions": candidate.decisions.iter().map(|(_, title)| title).collect::<Vec<_>>(),
         "finished": candidate.finished,
         "matchedBy": matched.as_str(),
         "p": p,
@@ -433,11 +433,19 @@ pub(crate) async fn candidates(
             note: data["note"].as_str().map(str::to_owned),
         });
     }
-    let mut decisions: HashMap<Uuid, Vec<String>> = HashMap::new();
-    for row in sqlx::query("SELECT DISTINCT ON (thread_id,subject_id) thread_id,data->>'title' AS title FROM thread_activity WHERE org_id=$1 AND thread_id=ANY($2) AND kind IN ('proposal','decision') AND coalesce(data->>'action','accept')<>'reject' AND data->>'title' IS NOT NULL AND created_at>now()-make_interval(days=>$3) ORDER BY thread_id,subject_id,created_at DESC")
+    let mut decisions: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
+    for row in sqlx::query("SELECT DISTINCT ON (thread_id,subject_id) thread_id,subject_id,data->>'title' AS title FROM thread_activity WHERE org_id=$1 AND thread_id=ANY($2) AND kind IN ('proposal','decision') AND coalesce(data->>'action','accept')<>'reject' AND data->>'title' IS NOT NULL AND created_at>now()-make_interval(days=>$3) ORDER BY thread_id,subject_id,created_at DESC")
         .bind(org).bind(&ids).bind(DECISION_DAYS).fetch_all(pool).await?
     {
-        decisions.entry(row.get("thread_id")).or_default().push(row.get("title"));
+        if let Some(document) = row
+            .get::<Option<&str>, _>("subject_id")
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            decisions
+                .entry(row.get("thread_id"))
+                .or_default()
+                .push((document, row.get("title")));
+        }
     }
     Ok(rows
         .iter()
@@ -665,7 +673,55 @@ pub(crate) async fn check(
         .into_iter()
         .filter(|candidate| visible.contains(&candidate.thread))
         .collect();
+    let readable = with_readable_decisions(state, actor, org, project, readable).await;
     judge(state, org, project, idea, readable).await
+}
+
+/// `candidates` with only the decisions `actor` may read: the check compares and shows titles.
+async fn with_readable_decisions(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    candidates: Vec<Candidate>,
+) -> Vec<Candidate> {
+    let mut ids: Vec<Uuid> = candidates
+        .iter()
+        .flat_map(|candidate| candidate.decisions.iter().map(|(id, _)| *id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return candidates;
+    }
+    let allowed = match state.pool.acquire().await {
+        Ok(mut conn) => {
+            crate::thread_conversation::readers::readable(
+                &state.authz,
+                &mut conn,
+                actor,
+                org,
+                Some(project),
+                &ids,
+            )
+            .await
+        }
+        Err(error) => {
+            tracing::warn!(%org, %project, %error, "overlap check left decisions out");
+            Default::default()
+        }
+    };
+    candidates
+        .into_iter()
+        .map(|candidate| Candidate {
+            decisions: candidate
+                .decisions
+                .into_iter()
+                .filter(|(id, _)| allowed.contains(id))
+                .collect(),
+            ..candidate
+        })
+        .collect()
 }
 
 /// The idea a thread stands for: its title, brief and the sessions' notes on it.
@@ -844,7 +900,7 @@ mod tests {
                 branch: Some("maxtuzz/knowledge-doc-thread".into()),
                 note: Some("Max's local session builds the document-to-thread links: the MCP document read, decision events, Slack decision cards and the Studio document page.".into()),
             }],
-            decisions: vec!["A knowledge document names the threads that contributed it, read from the records that already link them".into()],
+            decisions: vec![(Uuid::new_v4(), "A knowledge document names the threads that contributed it, read from the records that already link them".into())],
             ..thread("Every knowledge document links to the thread it came from")
         }
     }

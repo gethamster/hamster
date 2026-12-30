@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { linkifySettingsPaths, markdownDocument, safeMarkdownImageSrc, sameOriginSettingsHash, splitFrontmatter } from "./markdown.mjs";
+import { linkifySettingsPaths, markdownDocument, readOutsideCode, safeMarkdownImageSrc, sameOriginSettingsHash, settingsParts, splitFrontmatter } from "./markdown.mjs";
 
 // Same pipeline MarkdownView uses (the .tsx itself needs a JSX build to import).
 const safeImg = ({ src, alt }) => {
@@ -274,4 +274,48 @@ test("linkifySettingsPaths hyperlinks canonical Settings breadcrumbs and respect
   // Idempotent
   const once = linkifySettingsPaths("In Settings → Instance Inference → Models a local endpoint is configured.");
   assert.equal(linkifySettingsPaths(once), once);
+});
+
+test("settingsParts gives a plain line's Settings pages as links and keeps every word", () => {
+  assert.deepEqual(settingsParts("Open Settings → Personal → Agents, then Settings → Instance → Web search."), [
+    { text: "Open " },
+    { text: "Settings → Personal → Agents", href: "#settings/agents" },
+    { text: ", then " },
+    { text: "Settings → Instance → Web search", href: "#settings/web-search" },
+    { text: "." },
+  ]);
+  for (const plain of ["Delivery failed: the disk is full", "**Not** Markdown [here](https://example.com)", "Settings → Project → Source"])
+    assert.deepEqual(settingsParts(plain), [{ text: plain }]);
+  assert.deepEqual(settingsParts(undefined), []);
+});
+
+test("what stands between code ticks is not read as Markdown", () => {
+  const read = text => readOutsideCode(text, prose => prose.replace(/[`*_]/g, ""));
+  assert.equal(read("Sort by `_id`, then **bold**"), "Sort by _id, then bold");
+  assert.equal(read("`__init__` and `**kwargs` and `*.log`"), "__init__ and **kwargs and *.log");
+  assert.equal(read("``a ` _b``"), "a ` _b");
+  assert.equal(read("```\n_id\n```"), "\n_id\n");
+  assert.equal(read("One stray ` tick.\n\nThen *bold* and `_id`"), "One stray  tick.\n\nThen bold and _id");
+  assert.equal(read("Cut off at `_i"), "Cut off at i");
+});
+
+test("a tick behind a backslash opens no code, and a doubled backslash hides none", () => {
+  const read = text => readOutsideCode(text, prose => prose.replace(/[`*_]/g, ""));
+  assert.equal(read("\\` then **bold** and `_id`"), "\\ then bold and _id");
+  assert.equal(read("\\\\`_id` and **bold**"), "\\\\_id and bold");
+  assert.equal(read("\\``_id` and **bold**"), "\\_id and bold");
+  assert.equal(read("`C:\\` and **bold** and `_id`"), "C:\\ and bold and _id");
+  assert.equal(read("Two ``ticks, then `_id` and **bold**"), "Two ticks, then _id and bold");
+});
+
+test("text that looks like the mark for a code's place stays text", () => {
+  const read = text => readOutsideCode(text, prose => prose.replace(/[`*_]/g, ""));
+  assert.equal(read("\uE00012\uE000"), "\uE00012\uE000");
+  assert.equal(read("`x` + \uE0000\uE000"), "x + \uE0000\uE000");
+  assert.equal(read("`_id` + \uE0000\uE000 + `\uE0001\uE000`"), "_id + \uE0000\uE000 + \uE0001\uE000");
+  assert.equal(read("`icon-\uE000-end`"), "icon-\uE000-end");
+  assert.equal(read("`a\uE000b` vs `ab`"), "a\uE000b vs ab");
+  assert.equal(read("`\uE000`"), "\uE000");
+  assert.equal(read("\\\uE0000\uE000 and `_id`"), "\\\uE0000\uE000 and _id");
+  assert.equal(readOutsideCode("`a` and `b`", prose => prose.slice(prose.indexOf("and"))), "and b");
 });

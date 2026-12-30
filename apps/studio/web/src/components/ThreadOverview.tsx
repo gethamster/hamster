@@ -14,11 +14,12 @@ import { Button } from "@/components/ui/button";
 import { HtmlFrame } from "./HtmlFrame";
 import { ImageLightbox, useStudioTheme } from "./ImageLightbox";
 import { PreviewVideo } from "./PreviewVideo";
+import { SettingsText } from "./SettingsText";
 import { AboutPill } from "./MessageAbout";
 import { milestoneDotClass } from "./MilestoneBadge";
 import { MarkdownView } from "../MarkdownView";
 import type { MediaTileImage } from "../media-card.mjs";
-import { type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
+import { milestoneActionLabel, type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
 import { shortDate } from "../reader-dates.mjs";
 import { eventTime } from "../thread-timeline.mjs";
 import {
@@ -48,12 +49,6 @@ function statusToneDotClass(tone: WhereWereAtTone): string {
   if (tone === "ended") return "bg-muted-foreground/60";
   if (tone === "wait") return "bg-warning";
   return "bg-info";
-}
-
-function milestoneActionLabel(item: ThreadMilestone): string {
-  if (item.kind === "change") return item.status === "done" || item.waitsForChecks ? "Open" : "Review";
-  if (item.status !== "done" && item.kind === "question") return "Answer";
-  return "View";
 }
 
 function SingleAidCard({
@@ -368,7 +363,7 @@ function AsBuiltGalleryCard({
         data-visual-card-header="asbuilt"
         className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-panel px-3 py-2 sm:flex-nowrap"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-auto items-center gap-1.5 sm:flex-1">
           <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
           <span className="shrink-0 text-xs font-semibold tracking-tight text-foreground">
             {aid.label}
@@ -1086,7 +1081,7 @@ export function ThreadOverview({
             aria-hidden="true"
           />
           <p data-overview-status className="m-0 text-sm leading-snug font-medium text-foreground">
-            {whereWereAt.sentence}
+            <SettingsText text={whereWereAt.sentence} />
           </p>
         </div>
 

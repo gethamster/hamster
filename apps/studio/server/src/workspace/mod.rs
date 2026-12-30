@@ -25,15 +25,22 @@ mod list;
 mod list_smoke;
 #[cfg(test)]
 mod message_stored_smoke;
+#[cfg(test)]
+mod open_page_smoke;
 mod projection;
 #[cfg(test)]
 mod projection_perf_smoke;
 mod reviews;
+#[cfg(test)]
+mod stored_reply_smoke;
 pub use titles::end_cut_titles_at_a_word;
 mod titles;
 #[cfg(test)]
 mod undelivered_message_smoke;
 mod visibility;
+mod wake;
+#[cfg(test)]
+mod wake_smoke;
 
 use crate::{
     AppState,
@@ -56,6 +63,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
 use uuid::Uuid;
 pub(crate) use visibility::source_access;
 
@@ -70,6 +81,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/threads/{id}/events", get(events))
         .route("/api/v1/artifacts/{id}", get(artifact))
         .merge(attachments::routes())
+        .merge(wake::routes())
 }
 
 /// Read-only view of a linked OKF artifact at its bound exact revision.
@@ -160,22 +172,67 @@ async fn thread(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> AppResult<Response> {
-    if let Some((org, stamp_etag)) = projection::thread_fast_stamp(&state, user.user_id, id).await?
-    {
-        let fresh = headers
+    let stamp = projection::thread_fast_stamp(&state, user.user_id, id).await?;
+    if let Some(stamp) = &stamp
+        && let Some(tag) = known_tag(user.user_id, id, &stamp.key)
+        && headers
             .get(header::IF_NONE_MATCH)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| etag_matches(value, &stamp_etag));
-        if fresh {
-            state.authz.check(user.user_id, org, id, "read").await?;
-            return Ok(not_modified_response(stamp_etag));
-        }
-        let body = project_thread(&state, user.user_id, id).await?;
-        return Ok(ok_json_with_etag(body, stamp_etag));
+            .is_some_and(|value| etag_matches(value, &tag))
+    {
+        state
+            .authz
+            .check(user.user_id, stamp.org, id, "read")
+            .await?;
+        return Ok(not_modified_response(tag));
     }
     let body = project_thread(&state, user.user_id, id).await?;
-    let etag = thread_etag(&body)?;
+    let etag = match stamp {
+        Some(stamp) => {
+            let tag = stamped_etag(user.user_id, stamp.own_writes, &body)?;
+            remember_tag(user.user_id, id, stamp.key, tag.clone());
+            tag
+        }
+        None => thread_etag(&body)?,
+    };
     Ok(conditional_json_response(&headers, body, etag))
+}
+
+/// The tag of the last detail each viewer got of a thread, with the private key it was
+/// projected under. The key covers everything on the thread, also what the viewer can't see, so
+/// it never leaves the server: when it moves, the detail is projected again, and the tag moves
+/// only when what the viewer sees did. Losing an entry (a restart, another server, a full map)
+/// costs one projection, which gives an unchanged thread the same tag again.
+static KNOWN_TAGS: LazyLock<Mutex<HashMap<(Uuid, Uuid), ([u8; 32], String)>>> =
+    LazyLock::new(Mutex::default);
+/// One entry per viewer and thread, under 200 bytes each.
+const MAX_KNOWN_TAGS: usize = 4096;
+
+fn known_tag(viewer: Uuid, thread: Uuid, key: &[u8; 32]) -> Option<String> {
+    let tags = KNOWN_TAGS.lock().unwrap();
+    let (known, tag) = tags.get(&(viewer, thread))?;
+    (known == key).then(|| tag.clone())
+}
+
+fn remember_tag(viewer: Uuid, thread: Uuid, key: [u8; 32], tag: String) {
+    let mut tags = KNOWN_TAGS.lock().unwrap();
+    if tags.len() >= MAX_KNOWN_TAGS && !tags.contains_key(&(viewer, thread)) {
+        tags.clear();
+    }
+    tags.insert((viewer, thread), (key, tag));
+}
+
+/// The tag of a detail as one viewer sees it, with how many changes and decisions of their own
+/// are on the thread, so their own write is never answered with `304 Not Modified`.
+///
+/// Raise the number (`s2`) when the same detail has to be fetched again by a browser that
+/// already holds it: `s1` pages could lack the conversation of a sleeping workspace.
+fn stamped_etag(viewer: Uuid, own_writes: i64, body: &Value) -> AppResult<String> {
+    let mut hasher = Sha256::new();
+    hasher.update(viewer.as_bytes());
+    hasher.update(own_writes.to_be_bytes());
+    hasher.update(thread_etag(body)?);
+    Ok(format!("W/\"s2:{:x}\"", hasher.finalize()))
 }
 
 fn attach_conditional_headers(response: &mut Response, etag: &str) {

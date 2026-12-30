@@ -62,6 +62,8 @@ pub(crate) use spend::instance_settings_page;
 mod start_image;
 pub(crate) mod usage;
 mod validation;
+#[cfg(test)]
+pub(crate) use validation::tests::check_refresh_completion;
 mod verdict_refresh;
 pub(crate) use verdict_refresh::check_has_no_sandbox;
 pub use verdict_refresh::settle_checks_without_sandbox;
@@ -629,7 +631,8 @@ pub(crate) async fn status_with(
             .await?;
         let projections = {
             let mut conn = state.pool.acquire().await?;
-            attention::projections_in_tx(&mut conn, &[thread], actor).await?
+            attention::projections_for_reader_in_tx(&mut conn, &state.authz, &[thread], actor)
+                .await?
         };
         Ok::<_, AppError>((results, knowledge, respondents, projections))
     });
@@ -971,7 +974,8 @@ async fn refresh_attention(
     let Ok(mut conn) = state.pool.acquire().await else {
         return;
     };
-    let Ok((mut attentions, _)) = attention::projections_in_tx(&mut conn, &[thread], actor).await
+    let Ok((mut attentions, _)) =
+        attention::projections_for_reader_in_tx(&mut conn, &state.authz, &[thread], actor).await
     else {
         return;
     };
@@ -1229,16 +1233,13 @@ async fn admit_external(
                 &status["sourceChanges"],
                 &status["knowledge"],
             );
-            let limit = 20;
-            let entries =
-                crate::thread_conversation::thread_entries(&mut conn, thread, None, limit).await?;
             // Older entries exist when the newest page came back full, as the conversation
             // path pages them (`thread_conversation::operations`).
-            status["earlier"] = json!(
-                (entries.len() as i64 == limit)
-                    .then(|| entries.first().map(|entry| entry["at"].clone()))
-                    .flatten()
-            );
+            let (entries, earlier) = crate::thread_conversation::readers::page(
+                state, &mut conn, grant, thread, None, 20,
+            )
+            .await?;
+            status["earlier"] = json!(earlier);
             let quiet = crate::thread_conversation::quiet::quieter(entries, &results);
             status["milestones"] = json!(crate::thread_conversation::quiet::milestones(
                 &quiet,
@@ -2307,15 +2308,30 @@ pub(crate) async fn native(
                 "execute",
             )
             .await?;
-        let active: Option<Uuid> = sqlx::query_scalar("SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase='active' FOR SHARE OF b,e")
-            .bind(binding.id).fetch_optional(&mut *tx).await?;
+        // A message being sent holds the environment row until its agent answers, and its
+        // send needs the organization row this transaction holds. So never wait for the
+        // environment here: while it is held there is no job, and the sandbox asks again.
+        let serving = "SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase='active'";
+        let active: Option<Uuid> =
+            sqlx::query_scalar(&format!("{serving} FOR SHARE OF b,e SKIP LOCKED"))
+                .bind(binding.id)
+                .fetch_optional(&mut *tx)
+                .await?;
         if active.is_none() {
-            return Err(AppError::Forbidden);
+            // A sandbox asks as soon as its agent serves, a moment before its owner says so
+            // (`ready`). It is given no job yet, not refused.
+            let current: Option<Uuid> = sqlx::query_scalar("SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active')")
+                .bind(binding.id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            return current
+                .map(|_| json!({"job":null}))
+                .ok_or(AppError::Forbidden);
         }
         // A previous generation cannot safely replay an interrupted check. Keep its
         // failure visible; if the head moved, only the newer target remains eligible.
-        sqlx::query("UPDATE verdict_refresh_jobs j SET failure=CASE WHEN j.desired_head=j.running_head AND j.freeze_id=j.running_freeze_id THEN 'The Verdict check was interrupted. Try again.' ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() FROM source_submissions s WHERE s.id=j.submission_id AND s.thread_id=$1 AND j.running_binding IS NOT NULL AND j.running_binding<>$2 AND NOT EXISTS(SELECT 1 FROM team_delivery_bindings old WHERE old.id=j.running_binding AND old.state='active')")
-            .bind(thread).bind(binding.id).execute(&mut *tx).await?;
+        crate::source::changes::verdict_refresh::fail_interrupted(&mut tx, thread, binding.id)
+            .await?;
         let prior: Option<(Uuid, String, String, Uuid)> = sqlx::query_as("SELECT j.submission_id,j.running_head,j.running_freeze_id,j.running_attempt FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=$1 AND j.running_binding=$2 ORDER BY j.updated_at LIMIT 1 FOR UPDATE OF j")
             .bind(thread).bind(binding.id).fetch_optional(&mut *tx).await?;
         let mut claimed = prior.map(|(submission, head, freeze, attempt)| json!({"submissionId":submission,"head":head,"freeze":freeze,"attemptId":attempt,"replay":true}));
@@ -3201,9 +3217,9 @@ pub(crate) async fn delegate(
     {
         return Err(project_move::closed(state, thread));
     }
-    let member = delivery_gate::member_words(state, context).await;
-    let asked = member.as_ref().map(|(operation, _)| operation.clone());
-    // On a record thread, only a newer message from the member decides again. A retry or a
+    let said = delivery_gate::said(state, context).await;
+    let asked = said.asked.clone();
+    // On a record thread, only a newer message or answer of the member decides again. A retry or a
     // re-delivered event of the same message keeps the recorded hold, so a second model
     // sample cannot start work the first one held.
     // Without a typed message to compare (a chat whose words are not readable), every call
@@ -3241,20 +3257,36 @@ pub(crate) async fn delegate(
             .is_some_and(|project| !project.is_null());
     let offered = before.recorded.as_ref().and_then(delivery_gate::offer);
     // Whether delivery starts is the decision model's call on the member's own words, not
-    // Chief's flag (delivery_gate). Every thread, a record included, goes to the project that
+    // Chief's flag (delivery_gate). Only a no for an ask from the member's own agent stands as it
+    // is, so the model is not asked. Every thread, a record included, goes to the project that
     // holds its code: answering in a channel's default project does not choose that. Both
     // model calls run at once, before overlap, scope publication or thread creation.
+    let declined = fresh && !chief_delivers && delivery_gate::from_agent(state, context).await?;
     let (intent, routed) = if fresh {
+        let held = held.filter(|_| !renamed);
         tokio::join!(
-            Box::pin(delivery_gate::ask(
-                state,
-                context,
-                args,
-                member.as_ref().map(|(_, text)| text.as_str()),
-                held.filter(|_| !renamed),
-                offered.as_deref(),
+            Box::pin(async {
+                if declined {
+                    tracing::info!(
+                        conversation = ?context.conversation_id,
+                        "delivery gate: the member's agent asked for no delivery; the thread holds"
+                    );
+                    return delivery_gate::declined(held);
+                }
+                delivery_gate::ask(
+                    state,
+                    context,
+                    args,
+                    &said,
+                    held,
+                    offered.as_deref(),
+                    renamed,
+                )
+                .await
+            }),
+            Box::pin(project_routing::resolve_with(
+                state, context, args, &said, renamed
             )),
-            Box::pin(project_routing::resolve_with(state, context, args, renamed)),
         )
     } else {
         (
@@ -3263,7 +3295,10 @@ pub(crate) async fn delegate(
             } else {
                 delivery_gate::Intent::Hold(Hold::Requested)
             },
-            Box::pin(project_routing::resolve(state, context, args)).await,
+            Box::pin(project_routing::resolve_with(
+                state, context, args, &said, false,
+            ))
+            .await,
         )
     };
     let mut deliver = intent.delivers(chief_delivers);
@@ -3273,7 +3308,17 @@ pub(crate) async fn delegate(
     // delivery; a record the member builds elsewhere then stays in the home project, with no
     // build offered from it.
     let (routed_state, routed_context, offer, alternates) = match routed {
-        Ok(project_routing::Resolution::Ready(state, context)) => {
+        Ok(project_routing::Resolution::Ready {
+            state,
+            context,
+            assumed,
+        }) => {
+            // Chief chose a record, and only the lack of another repository chose the project:
+            // the thread opens there and offers the build.
+            if deliver && assumed && !chief_delivers {
+                deliver = false;
+                hold = Some(Hold::Requested);
+            }
             (state, context, true, Vec::new())
         }
         Ok(project_routing::Resolution::Unsure {
@@ -4742,9 +4787,9 @@ pub(crate) async fn record_delivery(pool: &sqlx::PgPool, thread: Uuid) -> AppRes
 }
 
 /// What Chief tells the person about a record thread. It must never say work is underway.
-const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.fix is present, give it in your reply unchanged, keeping its link. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent.";
+const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For unconfirmed, say Hamster starts once they say to build it. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.fix is present, give it in your reply unchanged, keeping its link. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent. When they later ask to build it in the cloud, call this tool again with startDelivery true.";
 /// What Chief tells the person when the decision model could not answer.
-const ASK_RISK_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link. Ask exactly: Does this work touch sign-in, billing, the database schema or infrastructure? Reply yes or no. Do not offer to build it in the cloud or hand it to a local agent until they answer.";
+const ASK_RISK_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link. Ask exactly: Does this work touch sign-in, billing, the database schema or infrastructure? Reply yes or no. Do not offer to build it in the cloud or hand it to a local agent until they answer. When they answer, call this tool again with startDelivery true, whichever answer it is.";
 /// What Chief tells a member who may not approve: the plan waits for an approver. The words
 /// follow it, so the reply cannot imply a build started or drop the link.
 const APPROVAL_NOTE: &str = "No build started on this thread, and none starts until someone with approve accepts the plan. Reply to the person with the words below, unchanged, keeping the link. Do not offer to build it in the cloud or hand it to a local agent.";
@@ -4817,7 +4862,23 @@ async fn receipt(
         receipt["attachedMediaIds"] = json!(attached_media_ids);
     }
     let lead = if receipt["startDelivery"] == true {
-        DELIVERY_NOTE.to_owned()
+        if capacity::budgeted()
+            && let Ok(mut conn) = state.pool.acquire().await
+            && let Ok(queue) = capacity::queued(&mut conn).await
+            && queue.threads.contains(&thread)
+        {
+            let count = queue.threads.len();
+            let waiting = if count == 1 {
+                "1 thread is".into()
+            } else {
+                format!("{count} threads are")
+            };
+            format!(
+                "Delivery is queued. {waiting} waiting for a sandbox in this workspace, including this one. It may take a long time to start. Tell the person and give them the thread link."
+            )
+        } else {
+            DELIVERY_NOTE.to_owned()
+        }
     } else if receipt["delivery"]["reason"] == delivery_gate::Hold::AskRisk.as_str() {
         ASK_RISK_NOTE.to_owned()
     } else if receipt["delivery"]["reason"] == delivery_gate::Hold::AwaitingApproval.as_str()
@@ -4892,18 +4953,41 @@ fn required_action(row: &sqlx::postgres::PgRow) -> &'static str {
     }
 }
 
+/// The longest one dispatch holds its delivery and its thread's environment while it sends.
+/// Longer than one agent request (`Clients`, 75 seconds) after a full wait for a starting
+/// agent, so a slow agent still gets its message on the first try.
+const SEND_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// `work`, or an unavailable agent once `deadline` passes.
+async fn within<T>(
+    deadline: tokio::time::Instant,
+    work: impl Future<Output = AppResult<T>>,
+) -> AppResult<T> {
+    tokio::time::timeout_at(deadline, work)
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppError::Unavailable(
+                "The message was not sent in time. System sends it again.".into(),
+            ))
+        })
+}
+
 /// Replay-safe dispatch uses the owning conversation's persisted delivery IDs.
 /// A worker holds a database lock across admission; a crash releases it for exact replay.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     let started = std::time::Instant::now();
-    let result = dispatch_one_observed(state).await;
+    let result = dispatch_one_within(state, SEND_LIMIT).await;
     if !matches!(&result, Ok(false)) {
         crate::platform_telemetry::result("delivery", "dispatch_one", started.elapsed(), &result);
     }
     result
 }
 
-async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
+/// One dispatch whose send takes at most `limit`. The row locks stay held through the send:
+/// they keep a stop or a wake from passing between admission and delivery. Past the limit
+/// the send is dropped like one whose answer was lost: the delivery is queued again under
+/// the same ID, which the agent accepts once.
+async fn dispatch_one_within(state: &AppState, limit: std::time::Duration) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
     // Recover continuations withdrawn before their transport receipt settled.
     // Keep the original message and operation ID: the normal send path reconciles
@@ -4945,6 +5029,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         crate::chat::comment_receipt::acknowledge(state, accepted).await;
         return Ok(false);
     }
+    let deadline = tokio::time::Instant::now() + limit;
     // A member's Studio message has no client grant: the authority they wrote it under is
     // checked again here, as `required_action` reads it from the row. One revoked since it
     // was queued is withdrawn, never delivered, and the messages after it and the thread
@@ -4952,10 +5037,13 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     if row.get::<Option<Uuid>, _>("origin_grant_id").is_none()
         && let Some(origin) = row.get::<Option<Uuid>, _>("origin_actor_id")
     {
-        match state
-            .authz
-            .check(origin, row.get("org_id"), thread, required_action(&row))
-            .await
+        match within(
+            deadline,
+            state
+                .authz
+                .check(origin, row.get("org_id"), thread, required_action(&row)),
+        )
+        .await
         {
             Ok(_) => {}
             Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => {
@@ -4987,7 +5075,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             .to_std()
             .unwrap_or_default(),
     );
-    let result = async {
+    let send = async {
         let grant_id = row.get("grant_id");
         let guard = agent_access::operation_guard(state, grant_id).await?;
         let grant = agent_access::active_grant(state, grant_id, row.get("project_id")).await?;
@@ -5033,8 +5121,8 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         }
         guard.commit().await?;
         result
-    }
-    .await;
+    };
+    let result = within(deadline, Box::pin(send)).await;
     if result.is_ok() {
         sqlx::query("UPDATE team_deliveries SET state='delivered',attempts=attempts+1,failure_code=NULL WHERE id=$1")
             .bind(delivery)
@@ -5486,9 +5574,11 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                         usize::try_from(delivered).unwrap_or(usize::MAX),
                     )
                     .await?;
-                    let failure = (lifecycle == "failed")
-                        .then(|| observed_failure(&history))
-                        .flatten();
+                    let failure = if lifecycle == "failed" {
+                        failure_line(state, row.get("conversation_id"), &history).await
+                    } else {
+                        None
+                    };
                     // The history says `running` for as long as a turn has not ended,
                     // also when it hangs. A turn with no sign of work is recovered.
                     // A check that fails is tried again on a later pass; it must not
@@ -5664,20 +5754,47 @@ fn lifecycle(history: &Value, delivered: usize, received: Option<usize>) -> &'st
 /// Keep the latest execution failure distinct from older agent progress or
 /// environment recovery notices. A later turn boundary makes an old error stale.
 /// The agent writes the event, and its `message` may be a provider's upstream text, so the
-/// line is the failure's typed sentence (`TurnFailure`), never that text.
+/// line is the failure's typed sentence (`TurnFailure`), never that text. Every member of the
+/// thread reads the line, so a refused key says that an admin can replace it. A failed thread
+/// takes no message, so a next step that sends one becomes the retry.
+pub(crate) async fn failure_line(
+    state: &AppState,
+    conversation: Uuid,
+    history: &Value,
+) -> Option<String> {
+    let mut failed = last_failure(history)?;
+    if let Some(failed) = &mut failed {
+        crate::provider_models::refused_key::name(state, None, conversation, failed).await;
+    }
+    Some(execution_failed(failed))
+}
+
+/// The line without a look at the installation's connections.
+#[cfg(test)]
 pub(crate) fn observed_failure(history: &Value) -> Option<String> {
+    last_failure(history).map(execution_failed)
+}
+
+fn execution_failed(failed: Option<studio_core::turn_failure::TurnFailure>) -> String {
+    match failed {
+        Some(mut failed) => {
+            failed.on_thread();
+            format!("Delivery execution failed: {}", failed.sentence_with_id())
+        }
+        None => "Delivery execution failed.".into(),
+    }
+}
+
+/// The failure the history ends on; `Some(None)` for one that says nothing Studio can read.
+fn last_failure(history: &Value) -> Option<Option<studio_core::turn_failure::TurnFailure>> {
     let events = history["events"].as_array()?;
     for (index, event) in events.iter().enumerate().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
                 // A session that failed after its turn: the turn's event says why.
-                let failed = studio_core::turn_failure::TurnFailure::latest(&events[..=index]);
-                return Some(match failed {
-                    Some(failed) => {
-                        format!("Delivery execution failed: {}", failed.sentence_with_id())
-                    }
-                    None => "Delivery execution failed.".into(),
-                });
+                return Some(studio_core::turn_failure::TurnFailure::latest(
+                    &events[..=index],
+                ));
             }
             Some("turn.started" | "turn.completed" | "session.completed") => return None,
             _ => {}
@@ -5978,8 +6095,8 @@ mod tests {
         };
         let line = |sentence: &str| Some(format!("Delivery execution failed: {sentence}"));
         let fixed =
-            line("A model call failed. The work before it stands. Send a message to continue.");
-        let unknown = line("Hamster stopped before it finished. Send a message to continue.");
+            line("A model call failed. The work before it stands. Ask Chief to retry this thread.");
+        let unknown = line("Hamster stopped before it finished. Ask Chief to retry this thread.");
         // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
             failed(
@@ -6062,7 +6179,7 @@ mod tests {
         assert_eq!(
             failed("credential_unavailable").as_deref(),
             Some(
-                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Hamster installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Ask Chief to retry this thread. If it fails again, ask the people who run this Hamster installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
             )
         );
         // Only the code itself: text around it is the agent's and reads as a failed call.
@@ -6073,7 +6190,7 @@ mod tests {
             assert_eq!(
                 failed(message).as_deref(),
                 Some(
-                    "Delivery execution failed: A model call failed. The work before it stands. Send a message to continue. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                    "Delivery execution failed: A model call failed. The work before it stands. Ask Chief to retry this thread. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
                 ),
                 "{message}"
             );
@@ -6393,7 +6510,11 @@ mod tests {
 }
 
 #[cfg(test)]
+mod agent_ask_tests;
+#[cfg(test)]
 mod browser_message_tests;
+#[cfg(test)]
+mod comment_across_projects_tests;
 #[cfg(test)]
 mod continuation_link_tests;
 #[cfg(test)]
@@ -6413,9 +6534,15 @@ mod merge_race_tests;
 pub mod minion;
 pub mod oauth_vault;
 #[cfg(test)]
+mod own_words_tests;
+#[cfg(test)]
 mod owner_lapse_tests;
 #[cfg(test)]
+mod readable_proposals_tests;
+#[cfg(test)]
 mod record_thread_tests;
+#[cfg(test)]
+mod send_lock_tests;
 pub mod workspace;
 
 /// The project's own names for what this work touches, for the delegation message:

@@ -20,6 +20,13 @@ struct Receipt {
 #[cfg(test)]
 thread_local! { static DECODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
+thread_local! { static VERIFIED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) }; }
+/// The checksum of each package this thread compared since the last call, in order.
+#[cfg(test)]
+pub(crate) fn take_verified() -> Vec<String> {
+    VERIFIED.with(std::cell::RefCell::take)
+}
+#[cfg(test)]
 pub(super) fn reset_decodes() {
     DECODES.with(|value| value.set(0));
 }
@@ -469,6 +476,8 @@ fn entries(
     Ok(files)
 }
 pub(super) fn verify(root: &Path, artifact: &Artifact) -> Result<()> {
+    #[cfg(test)]
+    VERIFIED.with(|value| value.borrow_mut().push(artifact.sha256.clone()));
     ensure!(
         root.is_dir() && !fs::symlink_metadata(root)?.file_type().is_symlink(),
         "prepare this native archive first"

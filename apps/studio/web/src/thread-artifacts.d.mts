@@ -6,6 +6,8 @@ export type ArtifactTone = 'waiting' | 'done' | 'attention' | 'ended';
 
 export type KnowledgeStanding = 'proposed' | 'accepted' | 'rejected' | 'superseded' | 'retired' | 'reference';
 
+export const STANDING_TONES: Record<string, ArtifactTone>;
+
 export type ChangeOrigin =
   | { from: 'sandbox'; branch: null; raisedBy: null; words: string }
   | { from: 'branch'; branch: string; raisedBy: string | null; words: string };

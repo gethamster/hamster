@@ -6,7 +6,7 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeRows, changeStep, proseParts, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
+  changeAct, changeRows, changeStep, hostLink, proseParts, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
   captureStudioUrl, settleChangeOutcome, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
   connectCall, connectContext, connectOutcome,
   messageReplyPath, questionCard, questionAnswerPath, questionAnswerOutcome, incidentCard,
@@ -1330,4 +1330,27 @@ test("a question keeps Studio's own links as links and leaves others as written"
     { text: ", or read [this](https://evil.example/x)." },
   ]);
   assert.deepEqual(proseParts("No links.", ""), [{ text: "No links." }]);
+});
+
+test("a card links the Settings pages a waiting thread names, on this Studio", () => {
+  const waiting = "Check your keys in Settings → Personal → Inference → Connections, or ask an admin to change the Default model in Settings → Instance → Inference → Models.";
+  assert.deepEqual(proseParts(waiting, "https://acme.example/threads/t1"), [
+    { text: "Check your keys in " },
+    { text: "Settings → Personal → Inference → Connections", href: "https://acme.example/#settings/personal-inference?tab=connections" },
+    { text: ", or ask an admin to change the Default model in " },
+    { text: "Settings → Instance → Inference → Models", href: "https://acme.example/#settings/instance-inference?tab=models" },
+    { text: "." },
+  ]);
+  // Without this Studio's address there is nothing to open.
+  assert.deepEqual(proseParts(waiting, ""), [{ text: waiting }]);
+});
+
+test("a click on a card's link opens Studio's own pages through the host and never moves the card", () => {
+  const origin = "https://acme.example";
+  assert.equal(hostLink("#settings/instance-inference?tab=models", origin), "https://acme.example/#settings/instance-inference?tab=models");
+  assert.equal(hostLink("/#settings/instance-inference?tab=models", origin), "https://acme.example/#settings/instance-inference?tab=models");
+  assert.equal(hostLink("#thread=t1", origin), "https://acme.example/#thread=t1");
+  assert.equal(hostLink("https://github.example/pull/1", origin), "https://github.example/pull/1");
+  assert.equal(hostLink("/#settings/agents", ""), "");
+  for (const inPlace of ["#user-content-fn-1", "", null, undefined]) assert.equal(hostLink(inPlace, origin), null);
 });

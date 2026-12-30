@@ -1756,6 +1756,7 @@ CREATE TABLE public.delivery_sandbox_offer (
     id boolean DEFAULT true NOT NULL,
     sizes text[] NOT NULL,
     reported_at timestamp with time zone DEFAULT now() NOT NULL,
+    sandbox_capacity jsonb,
     CONSTRAINT delivery_sandbox_offer_id_check CHECK (id)
 );
 
@@ -3178,6 +3179,7 @@ CREATE TABLE public.memory_dream_runs (
     error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    snapshot_given_at timestamp with time zone,
     CONSTRAINT memory_dream_runs_state_check CHECK ((state = ANY (ARRAY['proposing'::text, 'applied'::text, 'no_change'::text, 'rejected'::text, 'stale'::text, 'expired'::text, 'failed'::text])))
 );
 
@@ -4473,6 +4475,8 @@ CREATE TABLE public.team_delivery_environments (
     stop_requested_at timestamp with time zone,
     machine_wait_at timestamp with time zone,
     machine_wait_kind text,
+    sandbox_wait text,
+    sandbox_wait_at timestamp with time zone,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
@@ -5041,6 +5045,9 @@ CREATE TABLE public.verdict_refresh_jobs (
     running_binding uuid,
     failure text,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    repeated_failure text,
+    repeated_count bigint DEFAULT 0 NOT NULL,
+    repeated_at timestamp with time zone,
     CONSTRAINT verdict_refresh_jobs_check CHECK (((running_head IS NULL) = (running_freeze_id IS NULL))),
     CONSTRAINT verdict_refresh_jobs_check1 CHECK (((running_head IS NULL) = (running_attempt IS NULL))),
     CONSTRAINT verdict_refresh_jobs_check2 CHECK (((running_head IS NULL) = (running_binding IS NULL)))

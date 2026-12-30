@@ -31,10 +31,11 @@ let failForceSync=false;
 const forceSyncCalls=[];
 const branchCalls=[];
 const repository={installationId:1,id:2,fullName:'example/repo',defaultBranch:'main'};
+let githubRepositories=[repository];
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],projects:[{id:'project-1',orgId:'org-1',name:'First project'}]}));
 await page.route('**/api/v1/admin/organizations/org-1/{,projects/*/}github',async route=>{
   await slow();
-  return reply(route,{configured:true,appSlug:'fixture-app',installUrl:null,installations:[{id:1,account:'example',accountType:'Organization'}],repositories:[repository],projects:[{id:'project-1',name:'First project'}],projectRepositories:selections});
+  return reply(route,{configured:true,appSlug:'fixture-app',installUrl:null,installations:[{id:1,account:'example',accountType:'Organization'}],repositories:githubRepositories,projects:[{id:'project-1',name:'First project'}],projectRepositories:selections});
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source',async route=>{
   await slow();
@@ -184,6 +185,8 @@ try{
   // Guided diverged recovery: two-step confirmation, inline protected-branch error, then successful force-sync.
   sourceExports=[{repositoryId:'our-1',kind:'gitlab',remote:'https://gitlab.com/example/first.git',state:'diverged',pushedSha:'a'.repeat(40),detail:'The branch on the other Git host has commits that Our Git does not have. Force-sync from Hamster in Settings to overwrite the remote branch, or remove those commits on the remote host.',updatedAt:'2026-11-26T12:01:00Z'}];
   await page.reload();
+  await remoteRow.getByRole('button',{name:'Force-sync from Hamster',exact:true}).waitFor();
+  await capture('source-diverged');
   await remoteRow.getByRole('button',{name:'Force-sync from Hamster',exact:true}).click();
   const forcePanel=remoteRow.getByRole('region',{name:'Force-sync example/first',exact:true});
   await forcePanel.getByText('Overwrite the base branch of example/first on GitLab',{exact:false}).waitFor();
@@ -231,9 +234,45 @@ try{
   await page.reload();
   await repositories.getByText('No repositories selected',{exact:true}).waitFor();
   await capture('source-empty');
+  // More than eight repositories, from two accounts: the search narrows them without saving, and choosing from the other account says what it replaces.
+  githubRepositories=[repository,...Array.from({length:9},(_,i)=>({installationId:2,id:10+i,fullName:`northwind/customer-onboarding-and-billing-platform-${i+1}`,defaultBranch:'main'}))];
+  await page.reload();
+  await page.getByRole('tab',{name:/^GitHub/}).click();
+  await page.getByRole('button',{name:'Select repositories',exact:true}).click();
+  const filter=page.getByRole('searchbox',{name:'Filter repositories',exact:true});
+  await filter.waitFor();
+  await page.getByRole('checkbox',{name:'example/repo',exact:true}).check();
+  await page.getByRole('checkbox',{name:/platform-3$/}).check();
+  await page.getByRole('status').filter({hasText:'replaces example/repo.'}).waitFor();
+  await filter.fill('platform-3');
+  await filter.press('Enter');
+  await capture('source-search');
+  assert.equal(await page.getByRole('checkbox').count(),1,'the search leaves the matching repository, and Enter does not save');
+  await page.getByRole('button',{name:'Clear search',exact:true}).click();
+  assert.equal(await page.getByRole('checkbox').count(),10,'clearing the search brings every repository back');
+  assert.equal(await filter.evaluate(input=>input===document.activeElement),true);
+  await filter.fill('platform-3');
+  await filter.press('Escape');
+  assert.deepEqual(await page.evaluate(()=>window.openChanges),[],'Escape with text does not ask Settings to close');
+  assert.equal(await filter.inputValue(),'','Escape empties the search');
+  assert.equal(await page.getByRole('checkbox').count(),10);
+  assert.equal(await page.getByRole('checkbox',{name:/platform-3$/}).isChecked(),true,'with the unsaved choice kept');
+  // A save takes the picker's controls with it: the search keeps its text until the save ends.
+  await filter.fill('platform-3');
+  readDelay=1500;
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  assert.equal(await filter.isDisabled(),true);
+  assert.equal(await page.getByRole('button',{name:'Clear search',exact:true}).isDisabled(),true,'the search cannot be cleared while its box is disabled');
+  await filter.waitFor({state:'detached'});
+  readDelay=0;
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
   if(process.env.SOURCE_BRANCH_SCREENSHOT)await page.screenshot({path:process.env.SOURCE_BRANCH_SCREENSHOT});
+  // With nothing to empty, Escape closes Settings.
+  await page.getByRole('button',{name:'Select repositories',exact:true}).click();
+  await filter.press('Escape');
+  assert.deepEqual(await page.evaluate(()=>window.openChanges),[false],'an empty search leaves Escape to Settings');
+  await page.getByRole('dialog',{name:'Settings',exact:true}).waitFor({state:'detached'});
   assert.deepEqual(errors,[]);
   console.log('GitHub base branch selection and multi-repository Our Git settings passed.');
 }finally{await browser.close();await server.close();}

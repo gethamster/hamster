@@ -563,7 +563,7 @@ async fn lock_parent_write(
 
 /// How long a sync link or a backfill card waits for another Studio's card lock. One Slack
 /// call with 429 retries can take longer; the wait then fails and the caller tries later.
-const CARD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const CARD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn card_lock_busy() -> AppError {
     AppError::Unavailable(
@@ -1375,6 +1375,7 @@ const PHASE_WORDS: &[&str] = &[
 /// Live metadata shown on line 2 of the channel's root card (`chat.postMessage` / `chat.update`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ParentMeta {
+    pub sandbox_wait: Option<String>,
     pub project_name: Option<String>,
     pub starter: Option<String>,
     pub state: Option<String>,
@@ -2741,6 +2742,7 @@ pub(crate) async fn load_thread_snapshot(
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
+                (SELECT e.sandbox_wait FROM team_delivery_environments e WHERE e.thread_id=r.id AND (e.phase='requested' OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL))) AS sandbox_wait, \
                 COALESCE(k.state = 'closed', false) AS is_closed, \
                 k.reason AS closed_as \
          FROM resources r \
@@ -2787,6 +2789,7 @@ pub(crate) async fn load_thread_snapshot(
     .await;
     let closed = is_closed || phase == "closed";
     let meta = ParentMeta {
+        sandbox_wait: record.get("sandbox_wait"),
         project_name: multi_project.then_some(project_name).flatten(),
         starter: creator_name,
         state: work_state,
@@ -2862,7 +2865,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
 /// Redraws a thread's Slack cards in the background, for a change that no thread event reports.
 pub(crate) fn refresh_soon(state: &AppState, thread: Uuid) {
     let state = state.clone();
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("Slack card refresh", async move {
         // A bare `thread.updated` names no change, so cards are redrawn and nothing is posted.
         let event = json!({"name": "thread.updated", "data": {"threadId": thread}}).to_string();
         let mut cache = SweepCache {
@@ -2914,6 +2917,7 @@ pub(crate) async fn project_with_cache(
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
+                (SELECT e.sandbox_wait FROM team_delivery_environments e WHERE e.thread_id=r.id AND (e.phase='requested' OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL))) AS sandbox_wait, \
                 COALESCE(k.state = 'closed', false) AS is_closed, \
                 k.reason AS closed_as, \
                 EXISTS( \
@@ -2989,6 +2993,7 @@ pub(crate) async fn project_with_cache(
     )
     .await;
     let meta = ParentMeta {
+        sandbox_wait: record.get("sandbox_wait"),
         project_name: multi_project.then_some(project_name).flatten(),
         starter: creator_name,
         state: event_state,
@@ -3249,8 +3254,19 @@ fn build_activity_reply_with_videos(
     let raw_fallback_line = transcript_line(&event["data"])?;
     let raw_inline_line = inline_transcript_line(&event["data"], &images)
         .unwrap_or_else(|| raw_fallback_line.clone());
-    let inline_line = fit_slack(&slack_safe(&raw_inline_line), SLACK_FIT);
-    let fallback_line = fit_slack(&slack_safe(&raw_fallback_line), SLACK_FIT);
+    // Why a delivery ended can name the Settings pages that repair it. `slack_safe` breaks every
+    // link, so ours are added after it.
+    let ended = event["data"]["change"] == "outcome";
+    let line = |raw: &str| {
+        let safe = fit_slack(&slack_safe(raw), SLACK_FIT);
+        if ended {
+            crate::system_mcp::links::linkify_settings(&safe, public)
+        } else {
+            safe
+        }
+    };
+    let inline_line = line(&raw_inline_line);
+    let fallback_line = line(&raw_fallback_line);
     // Inline images render as Slack image blocks with their caption in `image.title`
     // directly above the image preview (not repeated in the section body); `fallback_text`
     // keeps permanent links if Slack refuses the blocks or text is too long.
@@ -3487,6 +3503,11 @@ async fn show_in_list_with_cache(
     let public = super::public_origin(state);
     let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
+        if !super::audience::may_copy_entry(state, install, list_channel, thread_id, &event["data"])
+            .await
+        {
+            return Ok(());
+        }
         let key = activity_key(event);
         let already: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM slack_thread_list_events \
@@ -7322,7 +7343,7 @@ pub(crate) mod tests {
                 let elems = blocks[1]["elements"].as_array().unwrap();
                 assert_eq!(elems.len(), 1);
                 assert_eq!(elems[0]["type"], "mrkdwn");
-                assert_eq!(elems[0]["text"], "⚪ *Working* · Started by Max Tuzzolino");
+                assert_eq!(elems[0]["text"], "● *Working* · Started by Max Tuzzolino");
                 assert_eq!(posted[1].0, "chat.postMessage");
                 assert_eq!(posted[1].1.get("thread_ts").map(String::as_str), Some("1.1"));
                 assert_eq!(
@@ -7404,7 +7425,7 @@ pub(crate) mod tests {
                 let elems = blocks[1]["elements"].as_array().unwrap();
                 assert_eq!(elems.len(), 1);
                 assert_eq!(elems[0]["type"], "mrkdwn");
-                assert_eq!(elems[0]["text"], "🟢 Done · Started by Max Tuzzolino");
+                assert_eq!(elems[0]["text"], "✓ Done · Started by Max Tuzzolino");
             }
 
             // Two linked members, only one can read: the real parent.
@@ -8853,6 +8874,53 @@ pub(crate) mod tests {
                 "This thread overlaps “Retry twice”: the people on both threads were told, so they can work together or drop one"
             )
         );
+    }
+
+    #[test]
+    fn a_thread_without_a_model_links_both_settings_pages_in_its_slack_thread() {
+        let reason = studio_core::error::ModelRefusal::ThreadHasNoModel.sentence();
+        let event = |change: &str| {
+            json!({
+                "eventId": "evt-outcome-1",
+                "name": "thread.activity",
+                "data": {
+                    "entryId": "entry-outcome-1",
+                    "threadId": Uuid::new_v4().to_string(),
+                    "change": change,
+                    "by": null,
+                    "about": null,
+                    "body": null,
+                    "data": {"state": "failed", "reason": reason},
+                    "line": format!("Delivery failed: {}", reason.trim_end_matches('.')),
+                    "media": [],
+                },
+            })
+        };
+        let linked = "Delivery failed: This thread has no AI model to use. Check your keys in \
+             [Settings → Personal → Inference → Connections](https://studio.example/#settings/personal-inference?tab=connections), \
+             or ask an admin to change the Default model in \
+             [Settings → Instance → Inference → Models](https://studio.example/#settings/instance-inference?tab=models)";
+        let reply = build_activity_reply(
+            &event("outcome"),
+            "https://studio.example",
+            None,
+            Vec::new(),
+            "",
+        )
+        .expect("an outcome builds a reply");
+        assert_eq!(reply.kind, ReplyKind::Standard);
+        assert_eq!(reply.text, linked);
+        assert_eq!(reply.fallback_text, linked);
+        // Only why the work ended is Hamster's own text; other lines stay as they are.
+        let other = build_activity_reply(
+            &event("shared"),
+            "https://studio.example",
+            None,
+            Vec::new(),
+            "",
+        )
+        .expect("another line builds a reply");
+        assert!(!other.text.contains("]("), "{}", other.text);
     }
 
     #[test]

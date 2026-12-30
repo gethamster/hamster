@@ -76,6 +76,7 @@ pub mod setup;
 pub mod slack;
 #[cfg(test)]
 mod slack_qa_tier1;
+mod status;
 pub mod surface;
 pub(crate) mod telemetry_guess;
 pub mod thread_card;
@@ -1190,6 +1191,9 @@ pub fn router() -> axum::Router<AppState> {
 /// text without the marks Studio itself writes around the count on the first line and the "Stop
 /// these" line. Every other line, and any other note, stays as written.
 fn note_notice(text: &str) -> String {
+    if text == prompts::caught_up() {
+        return prompts::CAUGHT_UP.to_owned();
+    }
     let count = |line: &str| {
         let bare = line.strip_prefix("**")?.strip_suffix("**")?;
         (bare.ends_with(" waits for you") || bare.ends_with(" wait for you"))
@@ -1293,6 +1297,10 @@ mod tests {
             assert_eq!(call["text"], other);
         }
         assert!(super::note_notice("**1 question waits for you**").starts_with("1 question"));
+        assert_eq!(
+            super::note_notice(&super::prompts::caught_up()),
+            "All caught up"
+        );
     }
 
     /// The summary comes from `prompts` itself, so a change to its copy that `note_notice` does

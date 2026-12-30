@@ -23,6 +23,20 @@ export function splitFrontmatter(content) {
   return { meta, body: rest };
 }
 
+/** Code ticks and emphasis marks, for reading Markdown as plain text. An underscore inside a word (`NODE_ENV`) and a
+ * lone tilde (`~40`) are the author's own characters. */
+export const EMPHASIS_MARKS = /[`*]+|~{2,}|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}_])/gu;
+
+/** Reads Markdown as plain text with `read`, and leaves what stands between code ticks as written, so `_id` keeps its
+ * underscore. A tick with no partner before the next blank line opens no code, nor does one behind a backslash.
+ * While `read` runs, a number between two U+E000 marks each code's place, and the place of a U+E000 the text already had. */
+export function readOutsideCode(text, read) {
+  const kept = [];
+  const held = text.replace(/\\[^\uE000]|(`+)(?!`)((?:(?!\n\s*\n)[^])*?[^`])\1(?!`)|`+|\uE000/g,
+    (match, ticks, inside) => ticks || match === "\uE000" ? `\uE000${kept.push(inside ?? match) - 1}\uE000` : match);
+  return read(held).replace(/\uE000(\d+)\uE000/g, (_, index) => kept[index]);
+}
+
 /** A YAML scalar as its text: a single-quoted one doubles `'` to escape it, a double-quoted
  * one escapes with a backslash. Left as written when it cannot be read. */
 export function unquote(value) {
@@ -287,16 +301,25 @@ function findAutolinkEnd(text, start) {
   return -1;
 }
 
+/** Plain `text` in parts: each canonical `Settings → ...` path it names with the `href` of its
+ * page, and the words around them. For a line that is shown as written, not as Markdown. */
+export function settingsParts(text) {
+  const plain = String(text ?? "");
+  const parts = [];
+  let last = 0;
+  for (const match of plain.matchAll(SETTINGS_PATH_RE)) {
+    const route = SETTINGS_LINK_ROUTES.find((_, index) => match[index + 1] !== undefined);
+    if (!route) continue;
+    if (match.index > last) parts.push({ text: plain.slice(last, match.index) });
+    parts.push({ text: match[0], href: route[1] });
+    last = match.index + match[0].length;
+  }
+  if (last < plain.length) parts.push({ text: plain.slice(last) });
+  return parts;
+}
+
 function linkifyPlainSettings(plain) {
-  SETTINGS_PATH_RE.lastIndex = 0;
-  return plain.replace(SETTINGS_PATH_RE, (full, ...args) => {
-    for (let i = 0; i < SETTINGS_LINK_ROUTES.length; i += 1) {
-      if (args[i] !== undefined) {
-        return `[${full}](/${SETTINGS_LINK_ROUTES[i][1]})`;
-      }
-    }
-    return full;
-  });
+  return settingsParts(plain).map((part) => part.href ? `[${part.text}](/${part.href})` : part.text).join("");
 }
 
 function linkifyInlineMarkdown(chunk) {

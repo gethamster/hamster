@@ -1276,6 +1276,140 @@ async fn a_session_that_outlasts_the_call_is_continued_by_the_same_call_and_neve
 }
 
 #[tokio::test]
+async fn memory_stop_continues_the_same_session_once_without_switching_agents() {
+    for harness in [Harness::Claude, Harness::Codex, Harness::Native] {
+        let fake = Fake {
+            offered: one_repository(),
+            subscriptions: Some(vec![harness, Harness::Native]),
+            ..Fake::default()
+        }
+        .with_sessions(&["failed", "failed"]);
+        for session in fake.sessions.lock().unwrap().iter_mut() {
+            session["exitSignal"] = json!(libc::SIGKILL);
+            session["memoryStop"] = json!(crate::coding::memory::notice(Some(16 << 30), ""));
+        }
+        let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "failed");
+        assert_eq!(fake.count("start:"), 1);
+        assert_eq!(fake.count("steer:"), 1);
+        assert_eq!(
+            fake.count("say:The sandbox ran out of memory and stopped the coding agent"),
+            1
+        );
+        assert!(fake.calls().iter().any(|call| call.starts_with("steer:")
+            && call.contains("16 GiB")
+            && call.contains("CARGO_BUILD_JOBS=1")));
+        assert_eq!(fake.count("validate:"), 0);
+    }
+}
+
+#[tokio::test]
+async fn memory_stop_at_idle_keeps_the_finished_report_with_or_without_a_retry_left() {
+    // In the second case an unrelated crash has already used the one retry.
+    for states in [&["idle"][..], &["failed", "idle"][..]] {
+        let fake = Fake {
+            offered: one_repository(),
+            ..Fake::default()
+        }
+        .with_sessions(states)
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+        fake.sessions.lock().unwrap().back_mut().unwrap()["memoryStop"] =
+            json!(crate::coding::memory::notice(Some(16 << 30), ""));
+        let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "completed", "{result}");
+        assert_eq!(fake.count("start:"), 1);
+        assert_eq!(fake.count("steer:"), states.len() - 1);
+        assert_eq!(fake.count("validate:"), 1);
+        assert_eq!(fake.completions.lock().unwrap().len(), 1);
+    }
+}
+
+fn stopped_check() -> Value {
+    json!({
+        "passed": false,
+        "exitCode": null,
+        "environment": {
+            "memoryStop": crate::coding::memory::notice(Some(16 << 30), ""),
+            "commandExitCode": 0
+        }
+    })
+}
+
+#[tokio::test]
+async fn memory_stop_allows_the_same_check_again_and_only_cites_a_clean_run() {
+    // Lowering the job count in the checkout leaves directory and argv unchanged.
+    // An ordinary failure on the retry still gets the remaining repair round.
+    for retry_passes in [true, false] {
+        let fake = Fake {
+            offered: one_repository(),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"; 3])
+        .with_reports(vec![delivered(), delivered(), delivered()])
+        .with_checks(&[false, retry_passes, true]);
+        fake.validations.lock().unwrap()[0] = stopped_check();
+        let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        let attempts = if retry_passes { 2 } else { 3 };
+        assert_eq!(result["state"], "completed", "{result}");
+        assert_eq!(fake.count("validate:"), attempts);
+        assert_eq!(fake.count("steer:"), attempts - 1);
+        assert_eq!(
+            result["validationRuns"],
+            json!([format!("memory:check:{attempts}:0")])
+        );
+        assert!(fake.calls().iter().any(|call| call.starts_with("steer:")
+            && call.contains("16 GiB")
+            && call.contains("retry this check once")));
+    }
+}
+
+#[tokio::test]
+async fn a_second_memory_stop_ends_delivery_only_for_the_same_check() {
+    // Leave a passing third run queued to catch an unbounded retry.
+    for same_check in [true, false] {
+        let mut second = delivered().unwrap();
+        if !same_check {
+            second.checks[0].argv.push("--small".into());
+        }
+        let fake = Fake {
+            offered: one_repository(),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"; 3])
+        .with_reports(vec![delivered(), Ok(second), delivered()])
+        .with_checks(&[false, false, true]);
+        fake.validations.lock().unwrap()[0] = stopped_check();
+        fake.validations.lock().unwrap()[1] = stopped_check();
+        let result = run(&fake, &input("memory", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        if same_check {
+            assert_eq!(result["state"], "failed", "{result}");
+            assert!(
+                result["what"]
+                    .as_str()
+                    .unwrap()
+                    .contains("out of memory twice")
+            );
+            assert_eq!(fake.count("validate:"), 2);
+            assert_eq!(fake.count("steer:"), 1);
+            assert!(fake.completions.lock().unwrap().is_empty());
+        } else {
+            assert_eq!(result["state"], "completed", "{result}");
+            assert_eq!(fake.count("validate:"), 3);
+            assert_eq!(result["validationRuns"], json!(["memory:check:3:0"]));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_session_whose_process_stops_is_continued_once_then_reported() {
     let fake = Fake {
         offered: one_repository(),

@@ -3,7 +3,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::PgPool;
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
 use studio::{AppState, authz::Authorization, config::Config};
 use uuid::Uuid;
@@ -72,11 +72,7 @@ async fn serve() -> anyhow::Result<()> {
     // The same pool limits and long-transaction watcher as `studio serve`.
     let connect =
         studio::db_watch::connect_options(&url)?.options([("search_path", schema.as_str())]);
-    let pool = PgPoolOptions::new()
-        .max_connections(16)
-        .acquire_timeout(studio::db_watch::ACQUIRE_TIMEOUT)
-        .test_before_acquire(false)
-        .before_acquire(|conn, _| Box::pin(studio::db_watch::outside_transaction(conn)))
+    let pool = studio::db_watch::pool_options(16)
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);
@@ -85,8 +81,12 @@ async fn serve() -> anyhow::Result<()> {
     )
     .connect_with(connect.clone())
     .await?;
-    studio::db_watch::start(connect, pool.clone());
-    studio_db::migrate(&pool).await?;
+    studio::db_watch::start(connect.clone(), pool.clone());
+    let startup = studio::db_watch::startup_pool_options()
+        .connect_with(connect)
+        .await?;
+    studio_db::migrate(&startup).await?;
+    startup.close().await;
     // The same start step as `studio` serve: earlier Slack `/hamster project` choices.
     if let Err(error) = studio::chat::command::carry_over_dm_projects(&pool).await {
         eprintln!("Carrying earlier Slack /hamster project choices pending: {error}");
@@ -235,16 +235,21 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     });
+    let background_state = AppState {
+        authz: Arc::new(state.authz.on_pool(background.clone())),
+        pool: background.clone(),
+        config: state.config.clone(),
+    };
     let knowledge = tokio::spawn(studio::knowledge_files::run_maintenance(
-        AppState {
-            authz: Arc::new(state.authz.on_pool(background.clone())),
-            pool: background.clone(),
-            config: state.config.clone(),
-        },
-        pool.clone(),
+        background_state.clone(),
+        state.clone(),
     ));
-    // As `studio serve`: private memory dreaming runs on its own loop.
-    let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
+    // As `studio serve`: memory and vocabulary dreaming claim work on the background pool, so a
+    // step that needs more than that pool has shows here too.
+    let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(
+        background_state,
+        state.clone(),
+    ));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
     // As `studio serve`: Studio's own OTLP export, when the OTEL_* variables configure it.

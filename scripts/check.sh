@@ -28,9 +28,11 @@ python3 scripts/portable-native-release-test.py
 python3 scripts/native_signals_test.py
 python3 scripts/native-local-darwin-build-test.py
 python3 scripts/managed-studio-test.py
+python3 scripts/managed-agent-test.py
 python3 scripts/native-local-darwin-release-test.py
 python3 scripts/track_catalog_test.py
 python3 scripts/package-kubernetes-track-test.py
+python3 scripts/public_release_mirror_test.py
 python3 scripts/native-local-darwin-smoke-test.py
 python3 scripts/openshell-telemetry-check.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)

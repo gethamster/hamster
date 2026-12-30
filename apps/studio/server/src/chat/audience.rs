@@ -611,6 +611,94 @@ pub(crate) async fn private_linked_actors_verified_closed(
     Ok(linked_actors_from_people(people))
 }
 
+/// Whether everyone who reads `conversation` may read `documents` and the thread they show on,
+/// when they show on one.
+/// `user` is the other person of a direct message. Anyone who is not a linked member, and any
+/// conversation whose readers cannot be told, answers `false`.
+pub(crate) async fn reads_document(
+    state: &AppState,
+    install: &Install,
+    conversation: &str,
+    kind: super::slack::UnfurlChannel,
+    user: &str,
+    (org, project, thread): (Uuid, Uuid, Option<Uuid>),
+    documents: Vec<Uuid>,
+) -> AppResult<bool> {
+    let actors = match kind {
+        super::slack::UnfurlChannel::DirectIm => linked_actor(state, install.id, user)
+            .await?
+            .map(|actor| vec![actor]),
+        super::slack::UnfurlChannel::ClosedPrivate => {
+            private_linked_actors_verified_closed(state, install, conversation).await?
+        }
+        _ => None,
+    };
+    let Some(actors) = actors.filter(|actors| !actors.is_empty()) else {
+        return Ok(false);
+    };
+    for actor in &actors {
+        if !reads_all(state, *actor, org, project, thread.as_slice()).await? {
+            return Ok(false);
+        }
+    }
+    let asked = documents.len();
+    let readable =
+        crate::knowledge_files::readable_by_all(state, org, project, &actors, documents).await?;
+    Ok(readable.len() == asked)
+}
+
+/// Whether a thread's entry may be copied into `conversation`. An entry about a document whose
+/// access is narrower than its thread's is copied only where everyone may read that document;
+/// every other entry follows the thread. Anything that cannot be checked is not copied.
+pub(crate) async fn may_copy_entry(
+    state: &AppState,
+    install: &Install,
+    conversation: &str,
+    thread: Uuid,
+    entry: &serde_json::Value,
+) -> bool {
+    match copies_entry(state, install, conversation, thread, entry).await {
+        Ok(copies) => copies,
+        Err(error) => {
+            tracing::info!(%error, install = %install.id, "thread entry kept out of chat: readers unknown");
+            false
+        }
+    }
+}
+
+async fn copies_entry(
+    state: &AppState,
+    install: &Install,
+    conversation: &str,
+    thread: Uuid,
+    entry: &serde_json::Value,
+) -> AppResult<bool> {
+    use crate::thread_conversation::readers;
+    let documents = readers::documents(std::slice::from_ref(entry));
+    if !readers::narrowed(&state.pool, &documents).await? {
+        return Ok(true);
+    }
+    let place: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT org_id,project_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((org, Some(project))) = place else {
+        return Ok(false);
+    };
+    let info = super::slack::api::call(
+        &install.token,
+        "conversations.info",
+        serde_json::json!({"channel": conversation}),
+    )
+    .await?;
+    let channel = &info["channel"];
+    let user = channel["user"].as_str().unwrap_or_default();
+    let kind = super::slack::unfurl_channel_kind(channel, user);
+    let place = (org, project, Some(thread));
+    reads_document(state, install, conversation, kind, user, place, documents).await
+}
+
 /// Whether `actor` has project-level `read` permission on `(org_id, project_id)`.
 pub(crate) async fn actor_reads_project(
     state: &AppState,
@@ -850,6 +938,107 @@ mod tests {
     }
 
     use super::{Member, everyone_reads};
+
+    /// A thread's entry is copied into a channel as before, except one about a document whose
+    /// access is narrower than its thread's: that needs a channel where everyone may read it.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_channel_gets_an_entry_only_when_its_readers_may_read_the_document()
+    -> anyhow::Result<()> {
+        use crate::{
+            chat::{Install, Provider},
+            system_mcp::events::{roleplay_eval::teammate, tests as events},
+            thread_conversation::readers::fixture,
+        };
+        use axum::{Json, Router, extract::Path, routing::post};
+        use serde_json::json;
+        use uuid::Uuid;
+
+        let stub = Router::new().route(
+            "/{method}",
+            post(|Path(method): Path<String>, body: String| async move {
+                Json(match method.as_str() {
+                    "conversations.info" => json!({"ok": true, "channel": {
+                        "is_channel": true, "is_private": !body.contains("CPUBLIC"), "is_member": true}}),
+                    "conversations.members" => json!({"ok": true, "members": if body.contains("CREADERS") {
+                        vec!["UBOT", "UANA"]
+                    } else if body.contains("CSTRANGER") {
+                        vec!["UBOT", "UANA", "USTRANGER"]
+                    } else {
+                        vec!["UBOT", "UANA", "UBOB"]
+                    }}),
+                    "users.info" => json!({"ok": true, "user": {"is_bot": false}}),
+                    _ => json!({"ok": false, "error": "unknown_method"}),
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        // SAFETY: isolated database tests run in a separate process.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_SLACK_API_URL",
+                format!("http://{}", listener.local_addr()?),
+            )
+        };
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        studio_db::test_util::isolated("channel_entry_readers", |pool| async move {
+            let state = events::state_for(pool.clone()).await?;
+            let ana = events::member(&state, "Ana").await?;
+            let bob = teammate(&state, &ana, "Bob").await?;
+            let install = Install {
+                id: Uuid::new_v4(),
+                provider: Provider::Slack,
+                token: "xoxb-test".into(),
+                app_user_id: "UBOT".into(),
+                app_version: crate::chat::slack::MANIFEST_VERSION,
+                managed: true,
+            };
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id,app_version) VALUES($1,$2,'slack','T1','UBOT','tok',$3,$4)")
+                .bind(install.id).bind(ana.org_id).bind(ana.project_id).bind(install.app_version).execute(&pool).await?;
+            for (user, to) in [("UANA", &ana), ("UBOB", &bob)] {
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+                    .bind(Uuid::new_v4()).bind(install.id).bind(user).bind(to.actor_id).bind(to.id).execute(&pool).await?;
+            }
+            let thread: Uuid = crate::workspace::create_thread_as(
+                &state,
+                ana.actor_id,
+                crate::workspace::CreateThread {
+                    org_id: ana.org_id,
+                    project_id: Some(ana.project_id),
+                    idea: "Checkout".into(),
+                    operation_id: "start".into(),
+                    attachment_ids: Vec::new(),
+                },
+            )
+            .await?["id"]
+                .as_str()
+                .expect("thread id")
+                .parse()?;
+            let open = fixture::document(&state, &ana, thread).await?;
+            let refused = fixture::document(&state, &ana, thread).await?;
+            fixture::deny(&state, &bob, refused).await?;
+            let kept = fixture::document(&state, &ana, thread).await?;
+            fixture::keep_to(&state, &ana, kept).await?;
+            for channel in ["CREADERS", "CSTRANGER", "CBOTH", "CPUBLIC"] {
+                for (entry, narrow) in [
+                    (json!({"about": null, "data": {}}), false),
+                    (json!({"about": {"kind": "document", "id": open}, "data": {}}), false),
+                    (json!({"about": {"kind": "document", "id": refused}, "data": {}}), true),
+                    (json!({"about": {"kind": "document", "id": kept}, "data": {}}), true),
+                    (json!({"about": null, "data": {"documentId": refused}}), true),
+                ] {
+                    let copied = super::may_copy_entry(&state, &install, channel, thread, &entry).await;
+                    assert_eq!(copied, !narrow || channel == "CREADERS", "{channel}: {entry}");
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        server.abort();
+        Ok(())
+    }
 
     #[test]
     fn only_an_audience_of_readers_gets_inline_media() {

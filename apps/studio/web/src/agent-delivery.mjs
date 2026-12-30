@@ -2,6 +2,7 @@
 // only with `type: "json"`; the bundler accepts it as well.
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
+import { settingsParts } from "./markdown.mjs";
 
 /** Studio's sentence for each model refusal a person can act on, by its code. Studio's tests
  * check that it matches Studio's own refusals and the agent's allow-list. */
@@ -130,10 +131,25 @@ function turnModel(events, before, turnId) {
   return undefined;
 }
 
+/** The failures a refused key can have, by their code. */
+const KEY_FAILURES = ["model_configuration_invalid", "model_call_rejected"];
+
+/** Whether the model server refused the key of the failed call. Studio decides it from the
+ * server's answer (`failed_event::key_refused`) and sends the page only the decision. */
+const keyRefused = data => data?.details?.keyRefused === true;
+
 /** A turn's failure, its rate limit naming the model the turn asked by its id; `model` is that
- * model's reference, for a reader that looks up its display name (`namedModel`). */
+ * model's reference, for a reader that looks up its display name (`namedModel`). `refusedKey`
+ * says that the model server refused the key: the provider it was for, and when, for a reader
+ * that asks Studio for the connection (`namedConnection`). */
 function failureOfTurn(events, index) {
   const failure = turnFailure(events[index]);
+  if (KEY_FAILURES.includes(failure?.code) && keyRefused(events[index].data)) {
+    const reference = turnModel(events, index, events[index].data?.turnId);
+    if (!reference?.includes("/")) return failure;
+    const at = events[index].meta?.at;
+    return { ...failure, refusedKey: { provider: reference.slice(0, reference.indexOf("/")), ...(typeof at === "string" && { at }) } };
+  }
   if (failure?.code !== "model_provider_rate_limited") return failure;
   const model = turnModel(events, index, events[index].data?.turnId);
   return model ? { ...failure, reason: failure.reason.replace(SELECTED_MODEL, modelId(model)), model } : failure;
@@ -149,22 +165,57 @@ export function namedModel(sentence, reference, name) {
   return sentence.replace(modelId(reference), shown);
 }
 
+/** `sentence` with Studio's words for the refused key (`{ reason, next }`) in place of the
+ * failure's own. The error id stays. Without an answer from Studio the sentence stays. */
+export function namedConnection(sentence, answer) {
+  if (typeof answer?.reason !== "string" || typeof answer.next !== "string") return sentence;
+  const own = KEY_FAILURES.map(code => `${READER_SENTENCES[code].reason} ${READER_SENTENCES[code].next}`)
+    .find(text => sentence.startsWith(text));
+  return own ? `${answer.reason} ${answer.next}${sentence.slice(own.length)}` : sentence;
+}
+
+/** The sentence for a failed thread: such a thread takes no message, so a step that sends one, or
+ * starts a conversation, becomes what a person asks Chief for, as Studio's
+ * `TurnFailure::on_thread` says it. */
+export function onFailedThread(sentence) {
+  return turnFailures.thread.reduce((said, [conversation, thread]) => said.replace(conversation, thread), sentence);
+}
+
 /** The words of a rate limit's sentence that link to the model choice in Settings. */
-export const SETTINGS_LINK_TEXT = "choose another model in Settings";
+const SETTINGS_LINK_TEXT = "choose another model in Settings";
+/** Every step that links to the model choice: its words in a sentence (`link`), and what a person
+ * who cannot change the model reads in their place (`ask`). */
+const SETTINGS_STEPS = [{ link: SETTINGS_LINK_TEXT, ask: "" },
+  ...Object.values(READER_SENTENCES).flatMap(sentence => "settings" in sentence ? [sentence.settings] : [])];
+const settingsStep = sentence => SETTINGS_STEPS.find(step => sentence.includes(step.link));
+
+/** Whether the sentence names the model choice in Settings. */
+export function offersSettings(sentence) {
+  return Boolean(settingsStep(sentence));
+}
+
+/** The sentence for a person who cannot change the model: it names an administrator in place of
+ * the Settings step. A rate limit has no such words and stays as it is. */
+export function askAdministrator(sentence) {
+  const step = settingsStep(sentence);
+  return step?.ask ? sentence.replace(step.link, step.ask) : sentence;
+}
+
 /** The model choice a member's link opens; an administrator's opens the instance's (Studio
  * answers which with the model's name). */
 export const PERSONAL_MODELS = "#settings/personal-inference?tab=models";
 
-/** A failure sentence in parts, each a plain `text` or a link with its `href`: a rate limit's
- * Settings step links to `href`, the person's model choice. */
+/** A failure sentence in parts, each a plain `text` or a link with its `href`: its Settings step
+ * links to `href`, the person's model choice, and a Settings page another failure names links to
+ * that page. */
 export function failureParts(sentence, href = PERSONAL_MODELS) {
-  const link = sentence.includes(SETTINGS_LINK_TEXT) ? { text: SETTINGS_LINK_TEXT, href } : undefined;
-  if (!link) return [{ text: sentence }];
-  const at = sentence.indexOf(link.text);
+  const link = settingsStep(sentence)?.link;
+  if (!link) return settingsParts(sentence);
+  const at = sentence.indexOf(link);
   return [
     { text: sentence.slice(0, at) },
-    { text: link.text, href: link.href },
-    { text: sentence.slice(at + link.text.length) },
+    { text: link, href },
+    { text: sentence.slice(at + link.length) },
   ].filter(part => part.text);
 }
 

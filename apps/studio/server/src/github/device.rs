@@ -195,7 +195,10 @@ async fn run_with_tick(state: AppState, lease: Duration, renew: Duration, tick: 
         match device_store::claim_due_for(&state.pool, Some(&[]), lease).await {
             Ok(expired) => {
                 for code in expired {
-                    tokio::spawn(poll(state.clone(), code, lease, renew));
+                    studio_core::db_pool::spawn(
+                        "GitHub device codes",
+                        poll(state.clone(), code, lease, renew),
+                    );
                 }
             }
             Err(error) => tracing::warn!(%error, "GitHub device expiry sweep pending"),
@@ -208,7 +211,10 @@ async fn run_with_tick(state: AppState, lease: Duration, renew: Duration, tick: 
         match device_store::claim_due_for(&state.pool, handles.as_deref(), lease).await {
             Ok(due) => {
                 for code in due {
-                    tokio::spawn(poll(state.clone(), code, lease, renew));
+                    studio_core::db_pool::spawn(
+                        "GitHub device codes",
+                        poll(state.clone(), code, lease, renew),
+                    );
                 }
             }
             Err(error) => tracing::warn!(%error, "GitHub device codes pending"),

@@ -119,10 +119,47 @@ async fn thread_work(
 /// on another member's personal provider. Admission checked the sender may take the turn.
 async fn personal_chief(
     conn: &mut sqlx::PgConnection,
-    context: &ExecutionContext,
+    conversation: Option<Uuid>,
+    organization: Uuid,
 ) -> AppResult<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent' AND c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id))")
-        .bind(context.conversation_id).bind(context.organization_id).fetch_one(&mut *conn).await?)
+        .bind(conversation).bind(organization).fetch_one(&mut *conn).await?)
+}
+
+/// Whether `actor`'s own model choice serves their next turn in `conversation`, by the rule
+/// [`work_scope`] applies to a call: their thread's delivery, and their Chief where calls go
+/// through the hosted transport. Everything else runs on the instance's choice.
+pub(super) async fn own_choice_serves(
+    pool: &sqlx::PgPool,
+    conversation: Uuid,
+    actor: Uuid,
+) -> AppResult<bool> {
+    let mut conn = pool.acquire().await?;
+    let delivery: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_work w
+                       JOIN team_delivery_environments e ON e.thread_id=w.thread_id
+                       WHERE w.conversation_id=$1 AND w.actor_id=$2)",
+    )
+    .bind(conversation)
+    .bind(actor)
+    .fetch_one(&mut *conn)
+    .await?;
+    if delivery || !hosted_transport()? {
+        return Ok(delivery);
+    }
+    let organization: Option<Uuid> = sqlx::query_scalar(
+        "SELECT c.org_id FROM agent_conversations c
+         JOIN memberships m ON m.org_id=c.org_id AND m.user_id=$2 AND m.active
+         WHERE c.id=$1",
+    )
+    .bind(conversation)
+    .bind(actor)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match organization {
+        Some(organization) => personal_chief(&mut conn, Some(conversation), organization).await,
+        None => Ok(false),
+    }
 }
 
 /// Whether model calls go through the hosted transport (the broker) instead of credentials
@@ -272,7 +309,9 @@ async fn work_scope(
     // which resolves its credential per call. Without it, Chief runs in the project's
     // shared workspace, which never carries personal credentials, so the choice could
     // never run there: use the instance default instead.
-    let private = delivery || (hosted_transport()? && personal_chief(conn, context).await?);
+    let private = delivery
+        || (hosted_transport()?
+            && personal_chief(conn, context.conversation_id, context.organization_id).await?);
     // System has two agents, Chief and a thread's delivery agent.
     let role = if delivery {
         "delivery"
@@ -366,28 +405,108 @@ pub(super) async fn for_scope(
         private.then_some(context.actor_id),
     )
     .await?;
+    let brokered = hosted_transport()?;
     // Saved rows are not updated when their provider is disconnected, replaced or
     // deselected. A removed or changed provider never blocks the work: an unusable row
     // gives way to the next choice (the person's, then the instance's; this work's, then
-    // Default's), and with none left the installation default serves.
-    let Some(row) = rows.into_iter().find(|row| {
-        let name: String = row.get("provider_name");
-        let usable = row.get::<String, _>("tenant_id") == tenant
+    // Default's), and with none left the installation default serves. A thread without one
+    // is refused (`native`).
+    for row in rows {
+        let saved = row.get::<String, _>("tenant_id") == tenant
             && row.get::<String, _>("state") == "active"
             && row.get::<bool, _>("selected")
-            && allowed.get(&row.get::<String, _>("slot")) == Some(&name)
             && model_for_library(
                 &row.get::<String, _>("library_id"),
                 &row.get::<String, _>("model_id"),
             );
-        if !usable {
-            tracing::info!(connection_id = %row.get::<Uuid, _>("connection_id"), role = %row.get::<String, _>("role"), "saved model choice unavailable; using the next choice");
+        // The broker calls the chosen connection itself, so there the row's own connection
+        // must be the one in effect. A sandbox calls with the key it holds.
+        let usable = saved
+            && if brokered {
+                allowed.get(&row.get::<String, _>("slot"))
+                    == Some(&row.get::<String, _>("provider_name"))
+            } else {
+                sandbox_serves(&mut *conn, &allowed, &row).await?
+            };
+        if usable {
+            return from_row(&row).map(Some);
         }
-        usable
-    }) else {
-        return Ok(None);
+        tracing::info!(connection_id = %row.get::<Uuid, _>("connection_id"), role = %row.get::<String, _>("role"), "saved model choice unavailable; using the next choice");
+    }
+    Ok(None)
+}
+
+/// The keys a sandbox holds, by slot: the connection's provider name
+/// (`crate::providers::selected_on`).
+pub(super) type Held = std::collections::BTreeMap<String, String>;
+
+/// Without the hosted transport a thread's sandbox holds one key per provider, and a member's
+/// own takes the place of the team's. The same provider still serves the model a row names, on
+/// the key the sandbox holds. An endpoint of the member's own does not, and neither does a key
+/// for another provider that shares the slot (`openai` and `openai-compatible`).
+pub(super) async fn sandbox_serves(
+    conn: &mut sqlx::PgConnection,
+    held: &Held,
+    row: &PgRow,
+) -> AppResult<bool> {
+    let slot: String = row.get("slot");
+    if held.get(&slot) == Some(&row.get::<String, _>("provider_name")) {
+        return Ok(true);
+    }
+    let library: String = row.get("library_id");
+    Ok(library != "openai-compatible" && holds(conn, held, &slot, &library).await?)
+}
+
+/// Whether the key a sandbox holds in `slot` is for the provider `library`.
+async fn holds(
+    conn: &mut sqlx::PgConnection,
+    held: &Held,
+    slot: &str,
+    library: &str,
+) -> AppResult<bool> {
+    let Some(name) = held.get(slot) else {
+        return Ok(false);
     };
-    from_row(&row).map(Some)
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE tenant_id=$1 AND provider_name=$2 AND library_id=$3)")
+        .bind(tenant()?).bind(name).bind(library).fetch_one(&mut *conn).await?)
+}
+
+/// Whether a delivery with no chosen model may run the model its agent was packaged with.
+/// With the hosted transport or an installation model, that model has its access. Without them
+/// the installation can give the sandbox a key of its own, which only the agent sees, so the
+/// agent says whether it has none (`packagedKeyMissing`). An older agent says nothing and is
+/// never refused.
+async fn packaged_serves(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<bool> {
+    let Some(missing) = args["packagedKeyMissing"].as_bool() else {
+        return Ok(true);
+    };
+    if hosted_transport()? || installation_default()?.is_some() {
+        return Ok(true);
+    }
+    let mut conn = state.pool.acquire().await?;
+    if !registry(&mut conn).await? {
+        return Ok(true);
+    }
+    // The slot and the library of these connections have the same name. A packaged ChatGPT
+    // model signs in with a file of the host, never with a sign-in the sandbox holds.
+    let library = match args["model"]["provider"].as_str() {
+        Some(name @ ("openrouter" | "tuara" | "openai" | "anthropic" | "bedrock")) => name,
+        Some("vertex") => "gcp",
+        _ => return Ok(!missing),
+    };
+    let held =
+        crate::providers::selected_on(&mut conn, context.organization_id, Some(context.actor_id))
+            .await?;
+    // A connection in the slot takes the place of the installation's own key there
+    // (`installation_model_provider` of the sandbox owner), so it alone decides.
+    if held.contains_key(library) {
+        return holds(&mut conn, &held, library, library).await;
+    }
+    Ok(!missing)
 }
 
 /// The model a saved choice names, from its row joined with its connection.
@@ -440,6 +559,18 @@ pub(super) fn from_row(row: &PgRow) -> AppResult<Selection> {
         reasoning_effort: None,
         max_output_tokens: None,
     })
+}
+/// The context window of a chosen model: what its own server states for a compatible one, else
+/// what the model list advertises.
+pub(super) async fn window(
+    state: &AppState,
+    user: Uuid,
+    selection: &Selection,
+) -> super::catalog::Window {
+    if selection.provider == ModelProvider::OpenAiCompatible {
+        return endpoints::window(state, user, selection).await;
+    }
+    super::catalog::advertised_window(selection.provider.as_str(), &selection.model_id).await
 }
 async fn resolve_reasoning(
     state: &AppState,
@@ -515,8 +646,7 @@ pub(crate) async fn native(
             }
             endpoints::require().await?;
         }
-        let window =
-            super::catalog::advertised_window(selected.provider.as_str(), &selected.model_id).await;
+        let window = window(state, context.actor_id, selected).await;
         selected.context_window_tokens = window.tokens();
         selected.context_window_unavailable = window.unreadable();
         let applied = resolve_reasoning(
@@ -556,6 +686,9 @@ pub(crate) async fn native(
     // An agent names its packaged model so the window (and reasoning when opt-in) follows
     // what that model advertises when no Settings choice applies.
     let packaged = &args["model"];
+    if selection.is_none() && work == "delivery" && !packaged_serves(state, context, args).await? {
+        return Err(ModelRefusal::ThreadHasNoModel.into());
+    }
     if selection.is_none()
         && let (Some(provider), Some(model)) =
             (packaged["provider"].as_str(), packaged["modelId"].as_str())

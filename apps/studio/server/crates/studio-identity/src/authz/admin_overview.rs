@@ -249,6 +249,12 @@ mod tests {
     async fn postgres_overview_and_access_options_bound_resource_scans_and_preserve_authz()
     -> anyhow::Result<()> {
         studio_db::test_util::isolated("overview_scale_bench", |pool| async move {
+            // As on the connections of Studio's own pools.
+            let options = pool.connect_options().as_ref().clone();
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(10)
+                .connect_with(options.options([("jit", "off")]))
+                .await?;
             let s = crate::auth::identity_tests::state(pool.clone()).await?;
             let admin = Uuid::new_v4();
             let member = Uuid::new_v4();

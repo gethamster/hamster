@@ -29,32 +29,9 @@ impl Proposal {
         kind: slack::UnfurlChannel,
         user: &str,
     ) -> AppResult<bool> {
-        let actors = match kind {
-            slack::UnfurlChannel::DirectIm => audience::linked_actor(state, install.id, user)
-                .await?
-                .map(|actor| vec![actor]),
-            slack::UnfurlChannel::ClosedPrivate => {
-                audience::private_linked_actors_verified_closed(state, install, channel).await?
-            }
-            _ => None,
-        };
-        let Some(actors) = actors.filter(|actors| !actors.is_empty()) else {
-            return Ok(false);
-        };
-        for actor in &actors {
-            if !audience::reads_all(state, *actor, self.org, self.project, &[self.thread]).await? {
-                return Ok(false);
-            }
-        }
-        Ok(knowledge_files::readable_by_all(
-            state,
-            self.org,
-            self.project,
-            &actors,
-            vec![self.document],
-        )
-        .await?
-        .contains(&self.document))
+        let place = (self.org, self.project, Some(self.thread));
+        let documents = vec![self.document];
+        audience::reads_document(state, install, channel, kind, user, place, documents).await
     }
 
     // A pending replacement's revision is filed against the accepted document but

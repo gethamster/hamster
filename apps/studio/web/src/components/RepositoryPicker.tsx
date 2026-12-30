@@ -5,6 +5,8 @@ import { repositoryLabel, repositoryShortLabel } from '../repository-label.mjs';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Field, formClass } from '../admin/AdminControls';
+import { SearchInput } from './SearchInput';
+import { Alert } from './ui/alert';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 
@@ -404,6 +406,15 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
       return repository ? [{ key, branch: branch(repository).trim() || repository.defaultBranch }] : [];
     }));
   }
+  const filter = <SearchInput label="Filter repositories" value={query} onChange={setQuery} inputProps={{
+    role: 'searchbox', disabled: busy, onKeyDown: event => {
+      if (event.key === 'Enter') event.preventDefault();
+      if (event.key === 'Escape' && query && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        setQuery('');
+      }
+    },
+  }} />;
   if (embedded) {
     const renderEmbeddedRepository = (repository: PickerRepository) => {
       const isSelected = chosen.includes(repository.key);
@@ -435,9 +446,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
     };
     return <form className="grid min-w-0 border-t border-border text-sm" onSubmit={event => { event.preventDefault(); submit(); }}>
       {repositories.length > 8 && <div className="px-3.5 pt-2.5">
-        <Input type="search" aria-label="Filter repositories" placeholder="Filter repositories…" disabled={busy}
-          value={query} onChange={event => setQuery(event.target.value)}
-          onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
+        {filter}
       </div>}
       <fieldset className="m-0 grid max-h-64 min-w-0 gap-0.5 overflow-auto border-0 px-2 py-2">
         <legend className="sr-only">{legend}</legend>
@@ -451,7 +460,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
             : visible.map(renderEmbeddedRepository)}
       </fieldset>
       {replaceNotice && <div className="px-3.5 pb-2">
-        <p role="status" className="m-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300">{replaceNotice}</p>
+        <Alert role="status" variant="warning">{replaceNotice}</Alert>
       </div>}
       {notes && <div className="px-3.5 pb-2">{notes}</div>}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3.5 py-2.5">
@@ -484,9 +493,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
     </Field>}
   </div>;
   return <form className={formClass} onSubmit={event => { event.preventDefault(); submit(); }}>
-    {repositories.length > 8 && <Input type="search" aria-label="Filter repositories" placeholder="Filter repositories…" disabled={busy}
-      value={query} onChange={event => setQuery(event.target.value)}
-      onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />}
+    {repositories.length > 8 && filter}
     <fieldset className="grid gap-1 max-h-64 overflow-auto">
       <legend className="sr-only">{legend}</legend>
       {trimmedQuery && visible.length === 0
@@ -498,7 +505,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
             </div>)
           : visible.map(renderRepository)}
     </fieldset>
-    {replaceNotice && <p role="status" className="m-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300">{replaceNotice}</p>}
+    {replaceNotice && <Alert role="status" variant="warning">{replaceNotice}</Alert>}
     {notes}
     <SettingsActions>
       <Button size="sm" type="submit" disabled={busy}>Save</Button>

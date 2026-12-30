@@ -3,13 +3,14 @@ import { cn } from 'cn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { NativeSelect } from '@/components/ui/native-select';
+import { PillPicker } from '@/components/PillPicker';
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { SettingsStatus } from '@/components/SettingsSection';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { accessSummary, filterGrants, groupGrants, isExpired, roleLabel, roleOptions } from './access-grants.mjs';
 import type { Grant } from './admin-types';
+import { shortDate } from '../reader-dates.mjs';
 
 type Subject = { name: string; email: string; isGroup: boolean };
 
@@ -41,10 +42,8 @@ export function AccessGrants({ grants, name, email, scope, busy, onRevoke }: {
         <Switch id={switchId} size="sm" checked={showInherited} onCheckedChange={setShowInherited} />
         <Label htmlFor={switchId} className="text-sm font-normal">Show inherited</Label>
       </div>
-      <NativeSelect size="sm" aria-label="Filter by role" value={activeRole} onChange={event => setRole(event.target.value)}>
-        <option value="">All roles</option>
-        {roles.map(item => <option key={item} value={item}>{item}</option>)}
-      </NativeSelect>
+      <PillPicker variant="filter" ariaLabel="Filter by role" label="Role" value={activeRole} onChange={setRole}
+        options={[{ value: '', label: 'All roles' }, ...roles.map(item => ({ value: item, label: item }))]} />
     </div>
     {/* The same card as the Settings rows above it: hairline border, panel radius, subtle fill, rows inset from its edge. */}
     <div className="card-surface overflow-hidden rounded-panel border bg-surface-subtle">
@@ -104,7 +103,7 @@ function ExpiresCell({ value }: { value?: string | null }) {
   if (!value) return <><span aria-hidden="true" className="text-muted-foreground group-data-[responsive=stacked]/table:@max-xl/table:hidden">—</span><span className={cn('sr-only text-muted-foreground', stacked)}>No expiry</span></>;
   const expired = isExpired({ expires_at: value });
   return <time dateTime={value} title={new Date(value).toLocaleString()} className={cn(expired && 'text-destructive')}>
-    <span className={cn('sr-only', stacked)}>{expired ? 'Expired ' : 'Expires '}</span>{new Date(value).toLocaleDateString()}
+    <span className={cn('sr-only', stacked)}>{expired ? 'Expired ' : 'Expires '}</span>{shortDate(value)}
   </time>;
 }
 

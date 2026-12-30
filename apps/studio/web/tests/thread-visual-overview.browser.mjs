@@ -184,6 +184,7 @@ function makeActiveThread() {
       { id: EVIDENCE_ID, kind: 'html', mediaType: 'text/html', caption: 'evidence.html — verification report', by: 'Jordan Lee', byId: 'u-jordan', at: t(22) },
       { id: REVIEW_SHOT_ID, kind: 'image', mediaType: 'image/svg+xml', caption: 'Dark theme contrast check', by: 'Max Tuzzolino', byId: 'u-max', at: t(25), width: 1440, height: 900 },
     ],
+    holds: [{ hold_id: 'hold-1', state: 'in_force', holds: 'the release', expires_at: null, holder: { name: 'Max Tuzzolino' } }],
     teamWork: {
       state: 'completed',
       progress: 'Ready for review',
@@ -237,6 +238,7 @@ function makeHeavySettledThread() {
   }));
   return {
     ...base,
+    holds: [],
     version: 10,
     title: 'Multi-change virtualized thread timeline & media strip',
     executionBrief: 'Eliminate scroll jank on long-running threads by keeping Overview compact and promoting only the latest verified visuals.',
@@ -343,7 +345,7 @@ const server = createServer(async (req, res) => {
       user: { id: 'u-max', name: 'Max Tuzzolino' },
       csrfToken: 'fixture',
       organizations: [{ id: 'org-1', name: 'Hamster' }],
-      projects: [{ id: 'proj-sys', orgId: 'org-1', name: 'System' }],
+      projects: [{ id: 'proj-sys', orgId: 'org-1', name: projectName }],
     });
   }
   if (path === '/api/v1/intelligence/presentation') return json({});
@@ -418,6 +420,7 @@ const base = `http://127.0.0.1:${port}`;
 
 let browser;
 const consoleErrors = [];
+let projectName = 'System';
 const pageErrors = [];
 
 async function setTheme(page, theme) {
@@ -805,6 +808,8 @@ try {
 
   // Non-change Remaining row (question) still jumps to Full timeline cleanly.
   const questionRow = overview.locator('button[data-overview-milestone="question"][data-overview-group="remaining"]').first();
+  await questionRow.getByText('Answer', { exact: true }).waitFor();
+  await overview.locator('[data-overview-milestone-key="hold:hold-1"]').getByText('View', { exact: true }).waitFor();
   await questionRow.click();
   await page.locator('[data-timeline-bar]').waitFor();
   assert.equal(await page.locator('[data-thread-view-tab="timeline"]').getAttribute('aria-selected'), 'true');
@@ -872,6 +877,30 @@ try {
   await setTheme(page, 'dark');
   await capture(page, 'overview-active-narrow-dark.png');
   await setTheme(page, 'light');
+  // A project name can be 200 characters: on a phone it takes two lines, on a wider screen one, and it ends in an ellipsis instead of widening the page.
+  // Only light pictures here, so the before-and-after card has one switch and not two.
+  projectName = 'Customer onboarding & Benachrichtigungseinstellungen (EMEA) 2026, with the billing move, the new sign-in, the invoices of the old storefront and the accounts of every partner in the region';
+  currentThread = { ...currentThread, media: currentThread.media.filter(item => !/dark/i.test(item.pair ?? '')) };
+  await page.goto('about:blank');
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  const longChip = page.locator('[data-thread-project-chip]');
+  await longChip.waitFor();
+  assert.equal(await longChip.getAttribute('title'), projectName, 'A cut project name can still be read in full');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'A long project name does not widen the page at 390px');
+  assert.ok(await longChip.evaluate(chip => chip.getBoundingClientRect().right <= window.innerWidth), 'A long project name stays on the page at 390px');
+  const chipLines = () => longChip.evaluate(chip => { const style = getComputedStyle(chip); return Math.round((chip.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight)); });
+  assert.equal(await chipLines(), 2, 'A long project name takes two lines at 390px, where nothing can hover to read the rest');
+  await page.setViewportSize({ width: 800, height: 844 });
+  assert.equal(await chipLines(), 1, 'A long project name keeps one line at 800px, where a hover reads the rest');
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The card says the whole of what was built, with its view switch under it.
+  const builtLabel = await asBuiltCard.locator('[data-visual-card-header="asbuilt"]').evaluate(header => {
+    const label = header.querySelector('.font-semibold').getBoundingClientRect();
+    const view = header.lastElementChild.getBoundingClientRect();
+    return { label: [label.left, label.right, label.bottom].map(Math.round), view: [view.left, view.top].map(Math.round) };
+  });
+  assert.ok(builtLabel.view[1] >= builtLabel.label[2] || builtLabel.view[0] >= builtLabel.label[1], `The view switch does not cover what was built (${JSON.stringify(builtLabel)})`);
+  projectName = 'System';
   await page.setViewportSize({ width: 1440, height: 1000 });
 
   // 2. Heavy settled scenario — Needs attention collapses completely when remaining === 0, >6 Completed overflow, >6 Discussion earlier disclosure.

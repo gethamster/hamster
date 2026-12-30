@@ -37,6 +37,8 @@ pub(crate) use our_git::backfill::keep_change_counts;
 #[cfg(test)]
 pub(crate) use our_git::heads::keep as keep_branch_head;
 pub(crate) use our_git::heads::{keep_branch_heads, unraised};
+#[cfg(test)]
+pub(crate) use our_git::integration_tests as git_fixture;
 mod rejection;
 pub(super) use rejection::reject;
 
@@ -1561,6 +1563,10 @@ pub(super) async fn refresh_verdict(
         .authz
         .check_in_tx(&mut tx, user.user_id, org, thread, "execute")
         .await?;
+    // Completed work takes no message, but Studio can start it again for a conflict with its
+    // base just after this read. A message then being sent holds the environment and needs the
+    // organization row held here, so the wait for the environment is bounded.
+    crate::team_work::bound_waits(&mut tx).await?;
     if status != "pending" {
         return Err(AppError::Conflict(
             "This change is no longer in review.".into(),
@@ -1571,7 +1577,9 @@ pub(super) async fn refresh_verdict(
             "The change has a newer revision. Refresh and try again.".into(),
         ));
     }
-    let queued = verdict_refresh::queue_current(&mut tx, submission, true).await?;
+    let queued = verdict_refresh::queue_current(&mut tx, submission, true)
+        .await
+        .map_err(|error| crate::team_work::busy(error.into()))?;
     // Also when the check cannot run: the change then shows why.
     tx.commit().await?;
     match queued {
@@ -1579,7 +1587,8 @@ pub(super) async fn refresh_verdict(
         verdict_refresh::Queued::NoSandbox => {
             Err(AppError::Conflict(verdict_refresh::NO_SANDBOX.into()))
         }
-        verdict_refresh::Queued::Refused => Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into())),
+        // A person's own request never rests.
+        verdict_refresh::Queued::Refused | verdict_refresh::Queued::Rests => Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into())),
     }
 }
 

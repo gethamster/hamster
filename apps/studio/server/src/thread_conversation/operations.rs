@@ -98,11 +98,9 @@ async fn conversation(state: &AppState, grant: &Grant, input: Conversation) -> A
     .await?;
     let limit = input.limit.unwrap_or(super::PAGE).clamp(1, super::PAGE);
     let mut conn = state.pool.acquire().await?;
-    let mut entries = super::thread_entries(&mut conn, thread, input.before, limit).await?;
+    let (mut entries, earlier) =
+        super::readers::page(state, &mut conn, grant, thread, input.before, limit).await?;
     with_reader_media(state, grant, &mut entries).await?;
-    let earlier = (entries.len() as i64 == limit)
-        .then(|| entries.first().map(|e| e["at"].clone()))
-        .flatten();
     // Told as the thread's timeline tells it (`quiet`): one entry per change, joins merged into
     // the person's first action, long runs of system entries folded with every entry kept.
     let entries = super::quiet::quieter(entries, &std::collections::HashMap::new());
@@ -586,6 +584,10 @@ struct NativeComment {
 /// `threads.comment`, Chief's native tool: the same comment `create threads/<threadId>/comments`
 /// posts, by the member Chief acts for. It is how Chief posts on a record thread, which has no
 /// delivery to message; it starts and steers no work. It needs `comment` on the thread.
+///
+/// A thread of another project follows the rule of Chief's message (`team.message`): only one
+/// this conversation opened, which everyone in the conversation may read, in a project the
+/// connection covers. A thread the member may not see answers as one that does not exist.
 pub(crate) async fn native_comment(
     state: &AppState,
     context: &crate::intelligence::ExecutionContext,
@@ -593,19 +595,33 @@ pub(crate) async fn native_comment(
 ) -> AppResult<Value> {
     let input: NativeComment = parse(args)?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
-    let thread: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread' AND ($3::uuid IS NULL OR project_id=$3))",
+    let project: Option<Uuid> = sqlx::query_scalar(
+        "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread'",
     )
     .bind(input.thread_id)
     .bind(context.organization_id)
-    .bind(context.project_id)
-    .fetch_one(&state.pool)
-    .await?;
-    if !thread {
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let state = if context.project_id.is_none() || context.project_id == project {
+        state.clone()
+    } else if project.is_some() {
+        Box::pin(opened_elsewhere(state, context, input.thread_id)).await?
+    } else {
         return Err(AppError::NotFound);
-    }
+    };
+    state
+        .authz
+        .check(
+            context.actor_id,
+            context.organization_id,
+            input.thread_id,
+            "read",
+        )
+        .await
+        .map_err(hidden)?;
     Box::pin(crate::workspace::execute_command(
-        state,
+        &state,
         context.actor_id,
         input.thread_id,
         crate::workspace::Command {
@@ -631,6 +647,31 @@ pub(crate) async fn native_comment(
         "entryId": entry,
         "guidance": "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, use message_thread.",
     }))
+}
+
+/// The state scoped to the project of a thread this conversation opened there, after the checks
+/// Chief's message makes: `comment` for the member, `read` for everyone in the conversation.
+async fn opened_elsewhere(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    thread: Uuid,
+) -> AppResult<AppState> {
+    let (state, context) = crate::team_work::project_routing::for_thread(state, context, thread)
+        .await
+        .map_err(hidden)?;
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(&state, &mut tx, &context, thread, "comment", true)
+        .await?;
+    tx.commit().await?;
+    Ok(state)
+}
+
+/// A refusal to show a thread reads as if it did not exist.
+fn hidden(error: AppError) -> AppError {
+    match error {
+        AppError::Forbidden => AppError::NotFound,
+        error => error,
+    }
 }
 
 #[derive(Deserialize)]
@@ -701,7 +742,8 @@ struct EntryRead {
 }
 
 /// One entry, read under the member's access to the thread it is on (or, for an entry about a
-/// document on no thread, the project the document is in).
+/// document on no thread, the project the document is in) and to every document it names. Each
+/// live event, webhook and direct message about an entry is read here first.
 async fn entry(state: &AppState, grant: &Grant, input: EntryRead) -> AppResult<Value> {
     let mut conn = state.pool.acquire().await?;
     let (entry, thread, project) = super::entry(&mut conn, grant.org_id, input.entry_id)
@@ -722,6 +764,9 @@ async fn entry(state: &AppState, grant: &Grant, input: EntryRead) -> AppResult<V
             .await
             .map_err(|_| AppError::NotFound)?,
         None => return Err(AppError::NotFound),
+    }
+    if !super::readers::shows(state, &mut conn, grant, &entry).await? {
+        return Err(AppError::NotFound);
     }
     let mut entry = entry;
     // Images and videos it shows, with links issued to this reader.

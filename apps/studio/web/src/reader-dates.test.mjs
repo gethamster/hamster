@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { timestampBefore } from "./chat-timestamp.mjs";
-import { clockTime, dateAndTime, shortDate } from "./reader-dates.mjs";
+import { clockTime, dateAndTime, relativeTime, shortDate } from "./reader-dates.mjs";
 import { eventTime } from "./thread-timeline.mjs";
 import { foldSummary } from "./timeline-fold.mjs";
 
@@ -36,4 +36,13 @@ test("a timeline line shows the clock today and the date with it on another day"
   assert.equal(eventTime(today, now), clockTime(today));
   assert.equal(eventTime(at, now), dateAndTime(at, undefined, now));
   assert.ok(foldSummary([{ kind: "sandbox", at }, { kind: "sandbox", at: today }], now).endsWith(`${eventTime(at, now)} – ${eventTime(today, now)}`));
+});
+
+test("a list says how long ago in whole minutes, hours and days, then the date", () => {
+  const ago = minutes => relativeTime(new Date(now.getTime() - minutes * 60_000).toISOString(), now.getTime());
+  assert.deepEqual([0.9, 1, 59.9, 60, 100, 60 * 23.9, 60 * 24, 60 * 24 * 29.9].map(ago), ["Just now", "1m ago", "59m ago", "1h ago", "1h ago", "23h ago", "1d ago", "29d ago"]);
+  const old = new Date(2026, 10, 5, 12), older = new Date(2025, 10, 5, 12);
+  assert.equal(relativeTime(old.toISOString(), now.getTime()), shortDate(old, undefined, now));
+  assert.equal(relativeTime(older.toISOString(), now.getTime()), shortDate(older, undefined, now));
+  assert.deepEqual([undefined, null, "not a date"].map(at => relativeTime(at)), ["", "", ""]);
 });

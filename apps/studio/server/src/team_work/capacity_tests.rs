@@ -34,7 +34,7 @@ fn each_project_workspace_after_the_first_takes_a_thread_slot() {
     assert_eq!(left((9, 9)), (0, 0));
     // With no slot left, a start is queued, not sent to a quota that would refuse it.
     let slots = [slot("requested", "run", false, 5)];
-    let admission = admit_slots(BUDGET.beside((3, 3)), &slots);
+    let admission = admit_slots(BUDGET.beside((3, 3)), &slots, false);
     assert_eq!(admission.queued, HashSet::from([slots[0].thread]));
     assert!(!admission.evict);
 }
@@ -47,7 +47,7 @@ fn a_full_running_budget_queues_every_start_without_evicting() {
         slot("requested", "run", false, 30),
         slot("suspended", "run", true, 20),
     ];
-    let admission = admit_slots(BUDGET, &slots);
+    let admission = admit_slots(BUDGET, &slots, false);
     assert_eq!(
         admission.queued,
         HashSet::from([slots[2].thread, slots[3].thread])
@@ -62,7 +62,7 @@ fn starts_take_free_running_slots_earliest_first() {
         slot("requested", "run", false, 10),
         slot("suspended", "run", true, 20),
     ];
-    let admission = admit_slots(BUDGET, &slots);
+    let admission = admit_slots(BUDGET, &slots, false);
     assert_eq!(admission.queued, HashSet::from([slots[1].thread]));
     assert!(!admission.evict);
 }
@@ -75,7 +75,7 @@ fn a_new_environment_waits_for_a_retained_slot_while_a_wake_runs() {
         slot("requested", "run", false, 30),
         slot("suspended", "run", true, 20),
     ];
-    let admission = admit_slots(BUDGET, &slots);
+    let admission = admit_slots(BUDGET, &slots, false);
     assert_eq!(admission.queued, HashSet::from([slots[2].thread]));
     assert!(admission.evict, "only a retirement frees its slot");
 
@@ -86,9 +86,83 @@ fn a_new_environment_waits_for_a_retained_slot_while_a_wake_runs() {
         slot("suspended", "stop", true, 70),
         slot("requested", "run", false, 30),
     ];
-    let admission = admit_slots(BUDGET, &slots);
+    let admission = admit_slots(BUDGET, &slots, false);
     assert_eq!(admission.queued, HashSet::from([slots[3].thread]));
     assert!(!admission.evict);
+}
+
+#[test]
+fn full_workspace_counts_paused_predecessors_and_admits_wakes() {
+    let budget = Budget {
+        running: 3,
+        retained: 8,
+    };
+    let mut usage = Usage {
+        running: 1,
+        kept: 4,
+        allocated: 4,
+        paused: 3,
+        ..Default::default()
+    };
+    let mut slots: Vec<_> = (0..5)
+        .map(|_| slot("suspended", "stop", true, 90))
+        .collect();
+    slots.extend((0..47).map(|age| slot("requested", "run", false, age)));
+    let queue = waiting(budget, &usage, &slots);
+    assert_eq!(queue.threads.len(), 47);
+    for slot in &slots[5..] {
+        let message = queue.message(slot.thread, true).unwrap();
+        assert!(message.contains("All 9 sandbox places are taken. 8 are paused."));
+        assert!(message.contains("Close a paused thread"));
+        assert!(!message.contains("minutes"));
+    }
+    slots[0].want = "run".into();
+    let queue = waiting(budget, &usage, &slots);
+    assert!(!queue.threads.contains(&slots[0].thread));
+    assert_eq!(queue.threads.len(), 47);
+
+    // One fewer predecessor only frees a retained place. Oldest request first.
+    usage.kept -= 1;
+    usage.allocated -= 1;
+    usage.paused -= 1;
+    let queue = waiting(budget, &usage, &slots);
+    assert_eq!(queue.threads.len(), 46);
+    assert!(!queue.threads.contains(&slots.last().unwrap().thread));
+    // More disk room never raises the running limit.
+    let more = waiting(
+        Budget {
+            retained: 80,
+            ..budget
+        },
+        &usage,
+        &slots,
+    );
+    assert_eq!(more.threads.len(), 45);
+}
+
+#[test]
+fn disk_refusal_holds_only_creates_even_when_studio_sees_free_places() {
+    let usage = Usage {
+        refused: true,
+        cooling: true,
+        ..Default::default()
+    };
+    let slots = [
+        slot("requested", "run", false, 30),
+        slot("requested", "run", false, 40),
+        slot("suspended", "run", true, 10),
+    ];
+    let admission = admit_slots(BUDGET, &slots, usage.cooling);
+    assert_eq!(
+        admission.queued,
+        HashSet::from([slots[0].thread, slots[1].thread])
+    );
+    assert!(!admission.evict);
+    let message = waiting(BUDGET, &usage, &slots)
+        .message(slots[0].thread, true)
+        .unwrap();
+    assert!(message.contains("No sandbox space is free"));
+    assert!(!message.contains("2 minutes"));
 }
 
 #[tokio::test]
@@ -256,7 +330,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         waiting["waitingFor"]["message"]
             .as_str()
             .unwrap()
-            .starts_with("Queued:"),
+            .contains("in line"),
         "{waiting}"
     );
 
@@ -282,7 +356,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         !waiting["waitingFor"]["message"]
             .as_str()
             .unwrap()
-            .starts_with("Queued:"),
+            .contains("in line"),
         "{waiting}"
     );
 
@@ -313,7 +387,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "a wake queued for hours keeps its sandbox"
     );
     let waits = queued(&mut *pool.acquire().await?).await?;
-    assert!(waits.contains(&finished));
+    assert!(waits.threads.contains(&finished));
     // The owner was already deleting the sandbox of another one when its wake was queued. The
     // report frees that place, and the thread's next message asks for a new sandbox.
     let deleted = thread(&pool, scope, "completed", "suspended", Some(24 * 60)).await?;
@@ -471,7 +545,12 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .bind(Uuid::new_v4()).bind(org).bind(name).execute(&pool).await?;
     }
     assert_eq!(want(&state, second).await?, "stop");
-    assert!(queued(&mut *pool.acquire().await?).await?.contains(&second));
+    assert!(
+        queued(&mut *pool.acquire().await?)
+            .await?
+            .threads
+            .contains(&second)
+    );
     // A sleeping workspace keeps its sandbox, so the budget keeps room for those two as well.
     unsafe { std::env::set_var(RETAINED_VAR, "6") };
     sqlx::query("UPDATE team_workspaces SET phase='suspended' WHERE sandbox_id IN ('two','three')")
@@ -547,6 +626,24 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .await?;
     }
     sqlx::query("UPDATE team_workspaces SET wake_requested_at=NULL WHERE phase='suspended'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "run");
+
+    // A current workspace also appears in the report while a handover settles.
+    // Count it once, and never count historical IDs that were not confirmed.
+    let report = json!({"paused":["one","old","old"],"full":true,"cooling":true});
+    let desired = minion::lifecycle_action(
+        &state,
+        &json!({"action":"desired","sizes":["standard"],"sandboxCapacity":report}),
+    )
+    .await?;
+    assert_eq!(desired["sandboxBudget"], true);
+    let usage = workspaces(&pool).await?;
+    assert_eq!((usage.running, usage.kept, usage.paused), (1, 4, 3));
+    assert!(usage.cooling && usage.refused);
+    assert_eq!(want(&state, second).await?, "stop");
+    sqlx::query("UPDATE delivery_sandbox_offer SET reported_at=now()-interval '3 minutes'")
         .execute(&pool)
         .await?;
     assert_eq!(want(&state, second).await?, "run");

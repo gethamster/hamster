@@ -1,7 +1,7 @@
 // The thread page reads like a chat: a long conversation opens at its latest, a reader who scrolls
 // up gets a "Jump to latest" button, activity arriving while they read further up does not move
 // them (the button says "New activity"), and activity arriving while they are at the bottom keeps
-// them there. Its scroller reaches the pane's edge, so the scrollbar runs along it, while the
+// them there. Answer on the Overview shows the message it is about. Its scroller reaches the pane's edge, so the scrollbar runs along it, while the
 // content keeps the composer's column. Light, dark and phone-width screenshots with `--evidence-dir=<dir>`.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
@@ -105,6 +105,75 @@ try {
   const composer = await chat.locator('.chat-composer').first().boundingBox();
   assert.ok(button.y + button.height <= composer.y, `The jump button sits above the composer: ${JSON.stringify({ button, composer })}`);
   await capture('phone-jump-to-latest');
+
+  // Answer on the Overview lands on the message that waits.
+  const asked = 'Can someone confirm the retry limit before this ships?';
+  const desktop = { width: 1440, height: 1000 };
+  const phone = { width: 390, height: 844 };
+  for (const [viewport, count, waiting, fromKeyEvents] of [
+    [desktop, 40, 12], [phone, 40, 12],
+    // Over 50 messages, only the rows near the reader are on the page, and their heights are guessed until they show.
+    [phone, 60, 55], [phone, 120, 110], [desktop, 200, 175], [phone, 200, 175],
+    // The filter was on Key events, so Answer changes it back to All on the way to the message.
+    [desktop, 60, 5, true], [phone, 200, 12, true], [desktop, 40, 12, true], [phone, 40, 12, true],
+  ]) {
+    const { messages, ...rest } = thread(count);
+    fixture.set({ ...rest, messages: [], conversation: messages.map((item, index) => ({
+      kind: 'comment', entryId: item.id, at: item.at, by: { memberId: item.authorId, name: item.author },
+      body: index + 1 === waiting ? asked : item.text,
+      ...(index + 1 === waiting ? { help: { state: 'waiting' } } : {}),
+    })) });
+    await page.setViewportSize(viewport);
+    await page.goto('about:blank');
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    const answer = chat.locator(`[data-overview-milestone-key="help:message-${waiting}"]`).filter({ hasText: 'Answer' }).last();
+    if (fromKeyEvents) {
+      await answer.waitFor();
+      await page.locator('[data-thread-view-tab="timeline"]').first().click();
+      await chat.locator('[data-filter-mode="key"]').click();
+      await chat.locator('[data-filter-mode="key"][aria-pressed="true"], [data-filter-mode="key"][aria-checked="true"], [data-filter-mode="key"][data-state="on"]').first().waitFor();
+      await chat.locator('[data-back-to-overview]').click();
+    }
+    await answer.click();
+    await page.waitForFunction(element => element.clientHeight, await scroller.elementHandle());
+    // Past the scroll and the row measurements that follow it.
+    await page.waitForTimeout(1200);
+    const landed = await scroller.evaluate((pane, id) => {
+      const bubble = document.getElementById(id)?.getBoundingClientRect();
+      const box = pane.getBoundingClientRect();
+      return { bubble: bubble ? [Math.round(bubble.top), Math.round(bubble.bottom)] : null, pane: [Math.round(box.top), Math.round(box.bottom)] };
+    }, `entry:message-${waiting}`);
+    assert.ok(landed.bubble && landed.bubble[0] >= landed.pane[0] && landed.bubble[1] <= landed.pane[1],
+      `Answer shows message ${waiting} of ${count} at ${viewport.width}px${fromKeyEvents ? ' after Key events' : ''}: ${JSON.stringify(landed)}`);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), `entry:message-${waiting}`, `Focus is on message ${waiting} of ${count} at ${viewport.width}px`);
+    await capture(`answer-${waiting}-of-${count}-${viewport.width}${fromKeyEvents ? '-after-key-events' : ''}`);
+  }
+  // Answer, back to the Overview and Answer again, while the message is still marked from the first time.
+  await page.setViewportSize(desktop);
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${threadId}`);
+  const again = chat.locator('[data-overview-milestone-key^="help:message-"]').filter({ hasText: 'Answer' }).last();
+  await again.click();
+  const target = await chat.locator('.chat-message[data-highlighted]').getAttribute('id');
+  const focused = id => document.activeElement?.id === id;
+  await page.waitForFunction(focused, target);
+  await chat.locator('[data-back-to-overview]').click();
+  await again.waitFor();
+  assert.notEqual(await page.evaluate(() => document.activeElement?.id), target, 'The Overview does not keep the message in focus');
+  await again.click();
+  await page.waitForFunction(focused, target, { timeout: 5000 });
+  // A person who is typing when the message shows keeps their field.
+  await page.setViewportSize(desktop);
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${threadId}`);
+  const answer = chat.locator('[data-overview-milestone-key^="help:message-"]').filter({ hasText: 'Answer' }).last();
+  await answer.waitFor();
+  const field = chat.locator('.chat-composer textarea');
+  await field.focus();
+  await answer.evaluate(button => button.click());
+  await chat.locator('.chat-message[data-highlighted]').waitFor();
+  await page.keyboard.type('One retry');
+  assert.equal(await field.inputValue(), 'One retry', 'A jump does not take the field from a person who is typing');
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

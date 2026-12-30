@@ -14,8 +14,11 @@ use selection::{Selection, from_row, hosted_provider_unusable_reason};
 /// The work a coding selection serves, and the name of it in `model.selection` (`job`). It is not
 /// a setting.
 pub(crate) const ROLE: &str = "coding";
-/// The smallest context the coding loop works in: its history is trimmed to 128 KiB at the
-/// least (about 44,000 tokens of code), and each call asks for 16,384 tokens of output.
+/// The smallest context the coding loop works in without shortening its history to it: the
+/// history is trimmed to 128 KiB at the least (about 44,000 tokens of code), and each call asks
+/// for 16,384 tokens of output. A model from the list below this is refused. A team's own
+/// server is not: small tasks fit in it, and an agent that says `smallContextCapable` shortens
+/// the history to the size the server states.
 const MIN_CONTEXT_TOKENS: u64 = 64_000;
 
 // Each page is named by its full path, which becomes a link where the thread shows the sentence
@@ -92,7 +95,7 @@ async fn choice(conn: &mut sqlx::PgConnection, context: &ExecutionContext) -> Ap
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
         return Ok(unusable(reason.message()));
     }
-    if !hosted_transport()? && !sandbox_holds(conn, context, &row, &library).await? {
+    if !hosted_transport()? && !sandbox_holds(conn, context, &row).await? {
         return Ok(Choice::Unusable(REPLACED.into()));
     }
     match from_row(&row) {
@@ -108,27 +111,17 @@ async fn choice(conn: &mut sqlx::PgConnection, context: &ExecutionContext) -> Ap
     }
 }
 
-/// Without the hosted transport a thread's sandbox holds one key per provider, and a member's
-/// own takes the place of the team's. The same provider still serves the team's model; an
-/// endpoint of the member's own does not.
+/// Whether the key this thread's sandbox holds serves the team's Default, by the rule a thread's
+/// own model follows (`selection::sandbox_serves`).
 async fn sandbox_holds(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
     row: &PgRow,
-    library: &str,
 ) -> AppResult<bool> {
     let held =
         crate::providers::selected_on(&mut *conn, context.organization_id, Some(context.actor_id))
             .await?;
-    let Some(name) = held.get(&row.get::<String, _>("slot")) else {
-        return Ok(false);
-    };
-    if *name == row.get::<String, _>("provider_name") {
-        return Ok(true);
-    }
-    Ok(library != "openai-compatible"
-        && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE tenant_id=$1 AND provider_name=$2 AND library_id=$3)")
-            .bind(tenant()?).bind(name).bind(library).fetch_one(&mut *conn).await?)
+    selection::sandbox_serves(conn, &held, row).await
 }
 
 /// The current choice when it can be used, for an admission check that names one already.
@@ -144,15 +137,25 @@ pub(super) async fn selected_on(
 
 /// Why a model cannot write code here, from what the model index says about it. A model the
 /// index does not list is allowed: the provider then answers for it.
-async fn unsuitable(provider: ModelProvider, model: &str) -> Option<String> {
-    let provider = provider.as_str();
-    if catalog::advertised_tools(provider, model).await == Some(false) {
+async fn unsuitable(
+    provider: ModelProvider,
+    model: &str,
+    window: catalog::Window,
+) -> Option<String> {
+    if catalog::advertised_tools(provider.as_str(), model).await == Some(false) {
         return Some(format!(
             "The model {model} cannot call tools, so it cannot write code. {CHOOSE}"
         ));
     }
-    let window = catalog::advertised_window(provider, model).await.tokens()?;
-    (window < MIN_CONTEXT_TOKENS).then(|| {
+    too_small(provider, model, window)
+}
+
+/// Why a model reads too little to write code here. A team's own server is never too small.
+fn too_small(provider: ModelProvider, model: &str, window: catalog::Window) -> Option<String> {
+    let window = window
+        .tokens()
+        .filter(|window| *window < MIN_CONTEXT_TOKENS)?;
+    (provider != ModelProvider::OpenAiCompatible).then(|| {
         format!(
             "The model {model} reads {window} tokens at once, and built-in coding needs {MIN_CONTEXT_TOKENS}. {CHOOSE}"
         )
@@ -172,7 +175,10 @@ pub(super) async fn answer(
     let mut answer = match choice {
         Choice::Installation => installation().await?,
         Choice::Unusable(why) => json!({ "refusal": why }),
-        Choice::Selected(selection) => chosen(selection).await?,
+        Choice::Selected(selection) => {
+            let window = selection::window(state, context.actor_id, &selection).await;
+            chosen(selection, window, args).await?
+        }
     };
     answer["job"] = json!(ROLE);
     if args["webSearchCapable"] == true {
@@ -181,16 +187,27 @@ pub(super) async fn answer(
     Ok(answer)
 }
 
-async fn chosen(selection: Selection) -> AppResult<Value> {
+/// The size a coding session is told. An agent from before `smallContextCapable` would refuse
+/// its own calls under a small one, so it is told none and works as it did.
+fn told(window: catalog::Window, args: &Value) -> catalog::Window {
+    match window.tokens() {
+        Some(tokens) if tokens < MIN_CONTEXT_TOKENS && args["smallContextCapable"] != true => {
+            catalog::Window::Unlisted
+        }
+        _ => window,
+    }
+}
+
+async fn chosen(selection: Selection, window: catalog::Window, args: &Value) -> AppResult<Value> {
     if selection.provider == ModelProvider::OpenAiCompatible
         && let Err(AppError::Invalid(why)) = endpoints::require().await
     {
         return Ok(json!({ "refusal": why }));
     }
-    if let Some(why) = unsuitable(selection.provider, &selection.model_id).await {
+    if let Some(why) = unsuitable(selection.provider, &selection.model_id, window).await {
         return Ok(json!({ "refusal": why }));
     }
-    let window = catalog::advertised_window(selection.provider.as_str(), &selection.model_id).await;
+    let window = told(window, args);
     Ok(json!({"selection": Selection {
         context_window_tokens: window.tokens(),
         context_window_unavailable: window.unreadable(),
@@ -263,6 +280,45 @@ pub(super) async fn reserve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A team's own server may be small: small tasks fit, so it is not refused. Every other
+    /// provider keeps the 64,000 rule.
+    #[test]
+    fn only_a_teams_own_server_may_be_small() {
+        let small = catalog::Window::Tokens(32_000);
+        assert_eq!(
+            too_small(ModelProvider::OpenAiCompatible, "model", small),
+            None
+        );
+        for provider in [
+            ModelProvider::OpenRouter,
+            ModelProvider::OpenAi,
+            ModelProvider::Anthropic,
+        ] {
+            let why = too_small(provider, "model", small).unwrap();
+            assert!(why.contains("reads 32000 tokens"), "{why}");
+            assert_eq!(
+                too_small(provider, "model", catalog::Window::Tokens(64_000)),
+                None
+            );
+            assert_eq!(
+                too_small(provider, "model", catalog::Window::Unlisted),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_agent_is_not_told_a_small_size() {
+        use catalog::Window::{Tokens, Unlisted, Unreadable};
+        let (older, newer) = (json!({}), json!({"smallContextCapable":true}));
+        assert_eq!(told(Tokens(32_000), &older), Unlisted);
+        assert_eq!(told(Tokens(32_000), &newer), Tokens(32_000));
+        for window in [Tokens(64_000), Tokens(131_072), Unlisted, Unreadable] {
+            assert_eq!(told(window, &older), window);
+            assert_eq!(told(window, &newer), window);
+        }
+    }
 
     /// Every page a sentence names opens that page, and none is left as plain words.
     #[test]

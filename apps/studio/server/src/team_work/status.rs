@@ -99,7 +99,8 @@ pub(crate) struct Facts<'a> {
     pub closure: Option<&'a Closure>,
     /// When the thread's delivery was stopped, and by whom.
     pub stopped: Option<(DateTime<Utc>, Option<Uuid>)>,
-    /// A session joined, or someone reopened the thread, after its work last settled.
+    /// A session joined, or someone reopened the thread, after its work last settled; or a
+    /// question, or a proposal the viewer may read, is open on it.
     pub rejoined: bool,
     /// The titles of the threads the viewer may read, for "Replaced by".
     pub titles: &'a HashMap<Uuid, String>,
@@ -129,6 +130,7 @@ fn detail(wf: &Value) -> Option<String> {
         "message" => text("Waiting for a message"),
         "failed" => text("The agent session failed; retry it"),
         "blocked" | "retry" | "environment_stopped" => text("Delivery needs attention"),
+        "environment" if wf["sandboxQueue"] == true => wf["message"].as_str().map(str::to_owned),
         "environment" if wf["waitsForMachine"] == true => text("Waiting for a free machine"),
         "environment" => text("Preparing the delivery environment"),
         _ => None,
@@ -209,11 +211,16 @@ fn closed(
     value
 }
 
+/// Whether the attention reads as finished work.
+fn settled(key: &str) -> bool {
+    matches!(key, "done" | "done_no_change")
+}
+
 /// Whether the attention reads as finished work, and the close-out does not say more is coming.
 /// The one place that decides Done: attention itself is Done only when every change on the thread
 /// is merged (or none is open) and no question waits.
 fn is_done(key: &str, facts: &Facts) -> bool {
-    matches!(key, "done" | "done_no_change") && facts.more_coming.is_none()
+    settled(key) && facts.more_coming.is_none()
 }
 
 /// The status of one thread from its attention (`key`, `stage`, `state`, `waitingFor`).
@@ -323,7 +330,11 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
             (true, false) => status("in_progress", None, Value::Null),
         };
     }
-    status("in_progress", detail(wf), Value::Null)
+    let mut result = status("in_progress", detail(wf), Value::Null);
+    if wf["sandboxQueue"] == true {
+        result["label"] = json!("Queued");
+    }
+    result
 }
 
 /// The stored facts of each of `ids`, in one statement.
@@ -334,8 +345,52 @@ struct Stored {
     more_coming: Option<String>,
     closure: Option<Closure>,
     stopped: Option<(DateTime<Utc>, Option<Uuid>)>,
+    /// A session joined, someone reopened the thread, or a question is open.
     rejoined: bool,
+    /// Its open proposals. They keep it out of Done for those who may read one (`reopened_for`).
+    proposals: Vec<Uuid>,
     nudged: Option<(Uuid, DateTime<Utc>)>,
+}
+
+/// The stored facts of `threads`, as `actor` gets them.
+async fn load_for(
+    state: &AppState,
+    actor: Uuid,
+    threads: &[(Uuid, &Value)],
+) -> HashMap<Uuid, Stored> {
+    let ids: Vec<Uuid> = threads.iter().map(|(id, _)| *id).collect();
+    let mut stored = load(state, &ids).await;
+    let held: Vec<(Uuid, Uuid)> = threads
+        .iter()
+        .filter(|(_, attention)| settled(attention["key"].as_str().unwrap_or_default()))
+        .filter_map(|(id, _)| Some((*id, stored.get(id).filter(|s| !s.rejoined)?)))
+        .flat_map(|(id, s)| s.proposals.iter().map(move |file| (id, *file)))
+        .collect();
+    for thread in reopened_for(state, actor, &held).await {
+        if let Some(s) = stored.get_mut(&thread) {
+            s.rejoined = true;
+        }
+    }
+    stored
+}
+
+/// The threads of the open `proposals` (thread, file) that `actor` may read. Almost always
+/// asked of none: a proposal the reader has keeps the attention itself out of Done.
+async fn reopened_for(state: &AppState, actor: Uuid, proposals: &[(Uuid, Uuid)]) -> HashSet<Uuid> {
+    if proposals.is_empty() {
+        return HashSet::new();
+    }
+    let read = async {
+        let mut conn = state.pool.acquire().await?;
+        super::attention::readable_proposals::among(&mut conn, &state.authz, actor, proposals).await
+    };
+    match read.await {
+        Ok(readable) => readable.into_iter().map(|(thread, _)| thread).collect(),
+        Err(error) => {
+            tracing::warn!(%error, "Open proposals left out of a status: access not read");
+            HashSet::new()
+        }
+    }
 }
 
 async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
@@ -350,12 +405,14 @@ async fn load_from_pool(pool: &sqlx::PgPool, ids: &[Uuid]) -> HashMap<Uuid, Stor
          k.state AS closure_state,k.reason AS closure_reason,k.replaced_by,k.note AS closure_note,k.set_by AS closure_by,k.set_at AS closure_at,\
          CASE WHEN w.state='stopped' THEN w.updated_at END AS stopped_at,\
          CASE WHEN w.state='stopped' THEN (SELECT e.actor_id FROM thread_activity e WHERE e.thread_id=r.id AND e.kind='outcome' AND e.data->>'state'='stopped' ORDER BY e.created_at DESC LIMIT 1) END AS stopped_by,\
-         (EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=r.id AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state'='reopened')) AND j.created_at>GREATEST(w.updated_at,CASE WHEN c.kind='done' THEN c.set_at END,(SELECT max(GREATEST(s.created_at,s.updated_at,s.approved_at,s.rejected_at)) FROM source_submissions s WHERE s.thread_id=r.id AND s.source_branch IS NOT NULL AND s.state IN ('merged','rejected')),(SELECT max(x.merged_at) FROM thread_external_changes x WHERE x.thread_id=r.id))) OR {open_work}) AS rejoined,\
+         (EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=r.id AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state'='reopened')) AND j.created_at>GREATEST(w.updated_at,CASE WHEN c.kind='done' THEN c.set_at END,(SELECT max(GREATEST(s.created_at,s.updated_at,s.approved_at,s.rejected_at)) FROM source_submissions s WHERE s.thread_id=r.id AND s.source_branch IS NOT NULL AND s.state IN ('merged','rejected')),(SELECT max(x.merged_at) FROM thread_external_changes x WHERE x.thread_id=r.id))) OR {open_question}) AS rejoined,\
+         ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=r.id AND NOT {decided}) AS proposals,\
          (SELECT n.sender_id FROM thread_nudges n WHERE n.thread_id=r.id ORDER BY n.created_at DESC LIMIT 1) AS nudge_by,(SELECT max(n.created_at) FROM thread_nudges n WHERE n.thread_id=r.id) AS nudge_at \
          FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_closeouts c ON c.thread_id=r.id LEFT JOIN thread_closures k ON k.thread_id=r.id WHERE r.id=ANY($1)",
         super::attention::WORK_KINDS,
         live = super::attention::LIVE_JOIN,
-        open_work = super::attention::open_work("r.id"),
+        open_question = super::attention::open_question("r.id"),
+        decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED,
     ))
     .bind(ids)
     .fetch_all(pool)
@@ -391,6 +448,7 @@ async fn load_from_pool(pool: &sqlx::PgPool, ids: &[Uuid]) -> HashMap<Uuid, Stor
                         .get::<Option<DateTime<Utc>>, _>("stopped_at")
                         .map(|at| (at, row.get("stopped_by"))),
                     rejoined: row.get("rejoined"),
+                    proposals: row.get("proposals"),
                     nudged: match (
                         row.get::<Option<Uuid>, _>("nudge_by"),
                         row.get::<Option<DateTime<Utc>>, _>("nudge_at"),
@@ -514,7 +572,7 @@ pub(crate) async fn is_thread_done(
         nudged: stored.nudged,
         closure: stored.closure.as_ref(),
         stopped: stored.stopped,
-        rejoined: stored.rejoined,
+        rejoined: stored.rejoined || !stored.proposals.is_empty(),
         titles: &titles,
     };
     Ok(derive(&attention, &facts)["key"] == "done")
@@ -528,7 +586,9 @@ pub(crate) async fn add_one(
     thread: Uuid,
     attention: &mut Value,
 ) {
-    let stored = load(state, &[thread]).await.remove(&thread);
+    let stored = load_for(state, actor, &[(thread, &*attention)])
+        .await
+        .remove(&thread);
     let Some(stored) = stored else { return };
     let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
         .bind(thread)
@@ -580,10 +640,14 @@ pub(crate) async fn add_one(
 }
 
 /// Adds `status` to the attention of each thread summary of the list (`workspace::list`): three
-/// statements for the page (stored facts, names, kept branch findings) however many threads it holds.
+/// statements for the page (stored facts, names, kept branch findings) however many threads it holds,
+/// and an access check only when a finished thread has an open proposal (`reopened_for`).
 pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &mut [Value]) {
-    let ids: Vec<Uuid> = summaries.iter().filter_map(|s| uuid(&s["id"])).collect();
-    let stored = load(state, &ids).await;
+    let threads: Vec<(Uuid, &Value)> = summaries
+        .iter()
+        .filter_map(|s| Some((uuid(&s["id"])?, &s["teamWork"]["attention"])))
+        .collect();
+    let stored = load_for(state, actor, &threads).await;
     let mut candidates = Vec::new();
     let mut replaced = Vec::new();
     let mut people = HashSet::from([actor]);
@@ -966,6 +1030,12 @@ mod tests {
 
     #[test]
     fn a_start_says_when_it_waits_for_a_free_machine() {
+        let queued = read_with(
+            json!({"key":"in_progress","state":"Working","waitingFor":{"kind":"environment","sandboxQueue":true,"message":"All 9 sandbox places are taken."}}),
+            BASE,
+        );
+        assert_eq!(queued["label"], "Queued");
+        assert_eq!(queued["detail"], "All 9 sandbox places are taken.");
         let start = |waiting: Value| {
             let attention = json!({"key":"in_progress","state":"Working","waitingFor":waiting});
             read_with(attention, BASE)["detail"].clone()

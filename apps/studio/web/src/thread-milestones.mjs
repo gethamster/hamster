@@ -400,6 +400,7 @@ export function threadMilestones(thread) {
     milestones.push({
       key: `hold:${hold.hold_id}`,
       kind: 'question',
+      isHold: true,
       stageLabel: MILESTONE_STAGE_LABELS.question,
       title: `Hold on ${hold.holds ?? 'release'}`,
       meta: hold.holder?.name ? `Placed by ${hold.holder.name}` : 'Active hold',
@@ -436,6 +437,13 @@ export function threadMilestones(thread) {
   }
 
   return ordered;
+}
+
+/** What the button on a milestone's row says. */
+export function milestoneActionLabel(item) {
+  if (item.kind === 'change') return item.status === 'done' || item.waitsForChecks ? 'Open' : 'Review';
+  if (item.status !== 'done' && item.kind === 'question' && !item.isHold) return 'Answer';
+  return 'View';
 }
 
 /**

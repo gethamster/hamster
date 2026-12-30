@@ -188,7 +188,7 @@ try {
 
   // Reopen the same detail without remounting App: its observation is judged by its own age, not by
   // the navigation. Inside the limit it keeps its state and mark while the reopening read is held.
-  await page.evaluate(() => { window.location.hash = ''; });
+  await page.evaluate(() => { window.location.hash = '#threads'; });
   await page.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
   fixture.hold();
   const beforeReopen = fixture.reads.detail;

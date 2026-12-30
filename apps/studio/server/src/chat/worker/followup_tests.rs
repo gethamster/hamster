@@ -9,6 +9,7 @@ use std::{
 
 mod again;
 mod ended;
+mod repeat;
 
 #[test]
 #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
@@ -62,6 +63,9 @@ async fn exercise(reject_blocks: bool) -> anyhow::Result<()> {
         } else { "First ask".into() };
         let first = super::run(&state, &grant, "chief.start", json!({"idempotencyKey":"first","message":first_text})).await.context("first ask")?;
         let invocation = Uuid::parse_str(first["invocationId"].as_str().expect("invocation"))?;
+        // Sent without its place: kept as a chat app's message, never as an MCP agent's ask.
+        let kept: Option<Value> = sqlx::query_scalar("SELECT request->'chat' FROM backend_operations WHERE resource_id=$1 AND action='agent_message'").bind(invocation).fetch_one(&pool).await?;
+        assert_eq!(kept, Some(json!({})));
         let session: String = sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1").bind(invocation).fetch_one(&pool).await?;
         harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
         sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,'C_TEST','1700.1',$2,$3,'first')").bind(install_id).bind(link).bind(invocation).execute(&pool).await?;
@@ -172,6 +176,10 @@ fn postgres_try_again_in_a_direct_message_posts_the_answer_there() -> anyhow::Re
             let click = json!({"kind":"model_fallback_click","user":"U_MEMBER","conversation":"D_MEMBER","messageTs":"1700.3","threadTs":"1700.1","actionId":crate::chat::slack::MODEL_FALLBACK_RETRY_ACTION_ID,"value":invocation.to_string()});
             let ask = || async { sqlx::query_as::<_, (String, String)>("SELECT state,last_event_id FROM chat_asks").fetch_one(&pool).await };
 
+            // Nothing failed yet: the button sends nothing.
+            super::model_fallback_click(&state, &install, &click).await?;
+            assert_eq!(ask().await?, ("failed".to_owned(), "first".to_owned()));
+            harness.fail_turn(&session, "team_model_busy");
             super::model_fallback_click(&state, &install, &click).await.context("try again")?;
             let (now, event) = ask().await?;
             assert_eq!(now, "working");
@@ -185,6 +193,7 @@ fn postgres_try_again_in_a_direct_message_posts_the_answer_there() -> anyhow::Re
 
             for (state_now, other) in [("working", invocation), ("failed", Uuid::new_v4())] {
                 sqlx::query("UPDATE chat_asks SET state=$1,invocation_id=$2,last_event_id='newer'").bind(state_now).bind(other).execute(&pool).await?;
+                harness.fail_turn(&session, "team_model_busy");
                 super::model_fallback_click(&state, &install, &click).await?;
                 assert_eq!(ask().await?, (state_now.to_owned(), "newer".to_owned()));
                 settle();

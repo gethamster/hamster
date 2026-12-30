@@ -1,3 +1,5 @@
+export const EMPHASIS_MARKS: RegExp;
+export function readOutsideCode(text: string, read: (prose: string) => string): string;
 export function splitFrontmatter(content: string): { meta: [string, string][]; body: string };
 export function omitRepeatedTitle(body: string, title?: string): string;
 export function markdownDocument(content: string, options?: { frontmatter?: boolean; omitTitle?: string }): { meta: [string, string][]; body: string };
@@ -10,4 +12,5 @@ export function sameOriginSettingsHash(
   currentLocation?: { origin?: string; pathname?: string; href?: string } | null,
 ): string | null;
 export function linkifySettingsPaths(markdown: string): string;
+export function settingsParts(text: unknown): { text: string; href?: string }[];
 export function markdownLinkLabels(text: unknown): string;

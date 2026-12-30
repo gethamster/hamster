@@ -2,14 +2,17 @@
 //! OKF knowledge files (`type: term`); this module owns what surrounds them: code
 //! inventories that anchor terms, learning through project-mode dreaming, undo, and
 //! the Studio and agent surfaces that read them.
+mod code_runs;
 pub mod dreaming;
 pub mod evidence;
 pub mod feed;
 pub mod inventory;
 pub mod record;
+mod review;
 mod run_snapshot;
 pub mod seed;
 pub mod settings;
+mod shared;
 pub mod status;
 pub mod term_refs;
 pub mod terminology;
@@ -66,7 +69,8 @@ pub async fn watch(state: AppState) {
 }
 
 /// Scans the project's code and, when a commit is new, records what changed as evidence
-/// and makes the project due: code moved, or (first scan) the vocabulary bootstraps.
+/// for the project's next run over its commits. After a first scan the project is due at once:
+/// its vocabulary bootstraps.
 pub async fn rescan_and_learn(
     state: &AppState,
     org: Uuid,
@@ -99,6 +103,10 @@ pub async fn rescan_and_learn(
             )
             .await?;
             seed::research_glossaries(state, org, project).await?;
+            let mut tx = state.pool.begin().await?;
+            evidence::requeue_held(&mut tx, project).await?;
+            tx.commit().await?;
+            settings::due_now(state, org, project, "bootstrap").await?;
         } else {
             let current_for_delta = std::sync::Arc::clone(&current);
             let previous_for_delta = previous.clone();
@@ -121,14 +129,6 @@ pub async fn rescan_and_learn(
             )
             .await?;
         }
-        evidence::requeue_held(state, project).await?;
-        settings::due_now(
-            state,
-            org,
-            project,
-            if first { "bootstrap" } else { "code" },
-        )
-        .await?;
     }
     Ok(scanned)
 }
@@ -545,17 +545,18 @@ async fn correct_from_conversation(
         return Ok(json!({"applied":false,"queued":true,
             "detail":"The person's latest message does not state every name, the definition, the instruction and each related term in this correction, so it was not applied as theirs. Their message is evidence; the next vocabulary run learns from it. Use their words, or ask them to confirm."}));
     }
-    // A brand-new term named only in a person's own private session waits for shared
-    // corroboration, as learning does (ADR 0012): a private nickname never becomes team
-    // vocabulary because one person used it. Corrections to existing terms are theirs.
-    if input.term_id.is_none() && private_session(state, conversation).await? {
+    // A brand-new term named only where not every reader of the project can read it, a person's
+    // own private session or a closed thread, waits for shared corroboration, as learning does
+    // (ADR 0012): a private nickname never becomes team vocabulary because one person used it.
+    // Corrections to existing terms are theirs.
+    if input.term_id.is_none() && closed_conversation(state, project, conversation).await? {
         let names: Vec<String> = std::iter::once(draft.preferred.clone())
             .chain(draft.aliases.clone())
             .collect();
         if !corroborated(state, project, &graph, &names).await? {
             settings::due_now(state, org, project, "code").await?;
             return Ok(json!({"applied":false,"held":true,
-                "detail":"This name is new and only this private conversation uses it, so it waits until the project's shared material (code, docs or a project thread) uses it too. Nothing was published; tell the person it will be added once the team uses the name."}));
+                "detail":"This name is new and only this conversation, which not everyone in the project can read, uses it, so it waits until the project's shared material (code, docs or a thread everyone can read) uses it too. Nothing was published; tell the person it will be added once the team uses the name."}));
         }
     }
     let source = format!("message:{conversation}/{operation}");
@@ -628,10 +629,26 @@ async fn attested_relations(
     Ok(true)
 }
 
-/// Whether a conversation is someone's own private Chief session rather than shared work.
-async fn private_session(state: &AppState, conversation: Uuid) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1 AND c.thread_id IS NULL AND r.private)")
-        .bind(conversation).fetch_one(&state.pool).await?)
+/// Whether not every reader of the project can read a conversation: someone's own private Chief
+/// session, or one on a [closed](shared::closed) thread.
+async fn closed_conversation(
+    state: &AppState,
+    project: Uuid,
+    conversation: Uuid,
+) -> AppResult<bool> {
+    let (thread, private): (Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT c.thread_id,r.private FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1",
+    )
+    .bind(conversation)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or_default();
+    Ok(match thread {
+        Some(thread) => shared::closed(&state.pool, project)
+            .await?
+            .contains(&thread),
+        None => private,
+    })
 }
 
 /// Whether the project's shared material uses one of the names: its code, its
@@ -646,19 +663,23 @@ async fn corroborated(
     if names.iter().any(|n| inventories.iter().any(|i| i.names(n))) {
         return Ok(true);
     }
+    let closed = shared::closed(&state.pool, project).await?;
     let documents = graph.nodes.values().filter(|n| {
-        !n.concept
-            .as_ref()
-            .is_some_and(|c| crate::knowledge_files::okf::is_term(&c.kind))
+        !closed.contains(&n.id)
+            && !n
+                .concept
+                .as_ref()
+                .is_some_and(|c| crate::knowledge_files::okf::is_term(&c.kind))
     });
     for node in documents {
         if names.iter().any(|n| verify::phrase_in(&node.content, n)) {
             return Ok(true);
         }
     }
-    let shared: Vec<String> = sqlx::query_scalar("SELECT excerpt FROM vocabulary_evidence WHERE project_id=$1 AND NOT private AND excerpt IS NOT NULL ORDER BY captured_at DESC LIMIT 500")
+    shared::withdraw(&state.pool, project, &closed).await?;
+    let messages: Vec<String> = sqlx::query_scalar("SELECT excerpt FROM vocabulary_evidence WHERE project_id=$1 AND NOT private AND excerpt IS NOT NULL ORDER BY captured_at DESC LIMIT 500")
         .bind(project).fetch_all(&state.pool).await?;
-    Ok(shared
+    Ok(messages
         .iter()
         .any(|text| names.iter().any(|n| verify::phrase_in(text, n))))
 }

@@ -177,9 +177,7 @@ async fn authorize(state: &AppState, user: &CurrentUser, request: &Start) -> App
     if method.flow != "oauth" {
         return Err(invalid("This connection does not use browser sign-in."));
     }
-    if request.name.trim().is_empty() || request.name.len() > 120 {
-        return Err(invalid("Enter a provider name."));
-    }
+    mutations::valid_name(&request.name)?;
     if let Some(id) = request.connection_id {
         let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 AND tenant_id=$2")
             .bind(id)

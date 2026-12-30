@@ -548,7 +548,7 @@ impl Continuing {
         let renewal = {
             let pool = pool.clone();
             let token = token.clone();
-            tokio::spawn(async move {
+            studio_core::db_pool::spawn("follow-up hold", async move {
                 let until = Instant::now() + continuing_renewal_limit();
                 loop {
                     tokio::time::sleep(Duration::from_secs_f64(continuing_lease() / 3.0)).await;
@@ -725,18 +725,41 @@ pub(super) fn failed_error(failed: &TurnFailure) -> Value {
     json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
-/// A rate-limited ask's `error`: the model named as Settings names it, and in `failure` the
-/// absolute link (`settings`, `{"label","url"}`) to the model choice its sentence names, so
-/// an agent can give it to the person and Slack can draw it.
-async fn rate_limited_error(
+/// Whether the failed ask's sentence depends on who reads it or on the installation's
+/// connections, so [`model_error`] must complete it.
+fn needs_settings(failed: &TurnFailure) -> bool {
+    failed.refused_key.is_some()
+        || crate::provider_models::rate_limit_hint::link_text(failed).is_some()
+}
+
+/// The `error` of a failed ask that a change in Settings helps. A rate limit's model is named as
+/// Settings names it, and `failure` has the absolute link (`settings`, `{"label","url"}`) to the
+/// model choice its sentence names, so an agent can give it to the person and Slack can draw it.
+/// A key the model server refused is named by its connection.
+async fn model_error(
     state: &AppState,
     actor: Uuid,
-    origin: &str,
+    conversation: Uuid,
     mut failed: TurnFailure,
 ) -> Value {
+    if failed.refused_key.is_some() {
+        // A failed check reads as a member: an admin can always help.
+        let admin = crate::auth::identity::installation_administrator(&state.pool, actor)
+            .await
+            .unwrap_or(false);
+        let reader = crate::provider_models::refused_key::Reader { id: actor, admin };
+        crate::provider_models::refused_key::name(state, Some(reader), conversation, &mut failed)
+            .await;
+    }
     crate::provider_models::rate_limit_hint::name_model(&mut failed).await;
-    let link =
-        crate::provider_models::rate_limit_hint::settings_link(state, actor, origin, &failed).await;
+    let link = crate::provider_models::rate_limit_hint::settings_link(
+        state,
+        actor,
+        state.config.origin(),
+        conversation,
+        &mut failed,
+    )
+    .await;
     with_settings_link(failed_error(&failed), link)
 }
 
@@ -1555,9 +1578,9 @@ async fn invocation_with(
         }
         ("failed", error) => {
             let error = match TurnFailure::latest(events) {
-                Some(failed) if failed.model.is_some() => Some(
-                    rate_limited_error(state, grant.actor_id, state.config.origin(), failed).await,
-                ),
+                Some(failed) if needs_settings(&failed) => {
+                    Some(model_error(state, grant.actor_id, id, failed).await)
+                }
                 _ => error,
             };
             for (field, content) in failure(events, state.config.origin(), error) {
@@ -1901,10 +1924,13 @@ pub(super) async fn execute(
             // Delivery goes through the team workspace route, as any Chief message does. An ask
             // queued while the workspace started (`queue`) is Studio's dispatcher's to send: a
             // repeat with its key only reads it.
-            // A chat app says where its message came from (`chat`), kept out of the words.
+            // A chat app says where its message came from (`chat`), kept out of the words. One that
+            // does not say is still marked as a chat app's, so it never passes for an MCP agent's.
+            let placeless = json!({});
             let chat = args
                 .get("chat")
                 .filter(|c| c.is_object())
+                .or(Some(&placeless))
                 .filter(|_| crate::chat::Provider::parse(&grant.client_id).is_some());
             // A follow-up from outside the chat app (another agent, over MCP) in a conversation
             // from a Slack channel thread stays that thread's, as one typed in Hamster does:
@@ -3411,7 +3437,11 @@ mod tests {
         ])
         .unwrap();
         failed.name_model("Anthropic: Claude Sonnet 4.6");
-        let link = crate::provider_models::rate_limit_hint::link_on("https://studio.example", true);
+        let link = crate::provider_models::rate_limit_hint::link_on(
+            "https://studio.example",
+            true,
+            crate::provider_models::rate_limit_hint::LINK_TEXT,
+        );
         let error = with_settings_link(failed_error(&failed), Some(link));
         assert_eq!(
             error["message"],
@@ -3423,5 +3453,24 @@ mod tests {
                 "url":"https://studio.example/#settings/instance-inference?tab=models"})
         );
         assert!(with_settings_link(failed_error(&failed), None)["failure"]["settings"].is_null());
+    }
+
+    /// An ask that does not fit in the model's context carries the same link, for the words of
+    /// its own sentence.
+    #[test]
+    fn an_ask_that_does_not_fit_carries_the_settings_link() {
+        let failed = TurnFailure::from_event(&json!({"type":"turn.failed","data":{
+            "failure":{"code":"conversation_too_long","retryable":false}}}))
+        .unwrap();
+        let label = crate::provider_models::rate_limit_hint::link_text(&failed).unwrap();
+        let link =
+            crate::provider_models::rate_limit_hint::link_on("https://studio.example", true, label);
+        let error = with_settings_link(failed_error(&failed), Some(link));
+        assert!(error["message"].as_str().unwrap().contains(label));
+        assert_eq!(
+            error["failure"]["settings"],
+            json!({"label":"choose a model with a larger context in Settings",
+                "url":"https://studio.example/#settings/instance-inference?tab=models"})
+        );
     }
 }

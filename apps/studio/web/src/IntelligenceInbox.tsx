@@ -58,15 +58,16 @@ export function pendingInbox({inputs=[]}:InboxItems) {
 export function isFreeformInput(input:NativeInput):boolean {
   return input.canReply&&(Boolean(input.allowFreeform)||((input.options?.length??0)===0&&input.display==="text"));
 }
-export function IntelligenceInbox({conversationId,onReplied,inlineFreeform=true,excludeInputIds,onOpenQuestionFlow,...items}:InboxItems&{conversationId?:string;onReplied:()=>void;inlineFreeform?:boolean;excludeInputIds?:Set<string>;onOpenQuestionFlow?:(input:NativeInput)=>void}) {
+/** `onWriting`: the person begins to write an answer. */
+export function IntelligenceInbox({conversationId,onReplied,onWriting,inlineFreeform=true,excludeInputIds,onOpenQuestionFlow,...items}:InboxItems&{conversationId?:string;onReplied:()=>void;onWriting?:()=>void;inlineFreeform?:boolean;excludeInputIds?:Set<string>;onOpenQuestionFlow?:(input:NativeInput)=>void}) {
   const {inputs:allPending}=pendingInbox(items);
   const pendingInputs=excludeInputIds?.size?allPending.filter(item=>!excludeInputIds.has(item.id||item.inputRequestId)):allPending;
   if(!conversationId||!pendingInputs.length)return null;
   return <DividedList aria-label="Needs you">
-    {pendingInputs.map(item=><Input key={item.id||item.inputRequestId} conversationId={conversationId} input={item} inlineFreeform={inlineFreeform} onReplied={onReplied} onOpenQuestionFlow={onOpenQuestionFlow}/>)}
+    {pendingInputs.map(item=><Input key={item.id||item.inputRequestId} conversationId={conversationId} input={item} inlineFreeform={inlineFreeform} onReplied={onReplied} onWriting={onWriting} onOpenQuestionFlow={onOpenQuestionFlow}/>)}
   </DividedList>;
 }
-export function ChiefAnswerComposer({conversationId,input:i,liftToasts,onReplied}:{conversationId:string;input:NativeInput;liftToasts?:boolean;onReplied:()=>void}) {
+export function ChiefAnswerComposer({conversationId,input:i,liftToasts,onReplied,onWriting}:{conversationId:string;input:NativeInput;liftToasts?:boolean;onReplied:()=>void;onWriting?:()=>void}) {
   const [answer,setAnswer,clearAnswer]=useLocalDraft([conversationId,"native-input",i.inputRequestId,"answer"]);
   const [answerError,setAnswerError]=useState("");
   const identity=`native-input:${conversationId}:${i.inputRequestId}`;
@@ -89,9 +90,10 @@ export function ChiefAnswerComposer({conversationId,input:i,liftToasts,onReplied
     error={answerError}
     textareaProps={{id:"system-message",placeholder:"Answer Chief…",readOnly:!!cached,onChange:event=>setAnswer(event.target.value)}}
     onSubmit={()=>void submit()}
+    onWriting={onWriting}
   />{saved&&!optionRetryPending&&<SavedAnswerNote className="m-0 mt-2 text-xs text-muted-foreground"/>}</>;
 }
-function Input({conversationId,input:i,inlineFreeform,onReplied,onOpenQuestionFlow}:{conversationId:string;input:NativeInput;inlineFreeform:boolean;onReplied:()=>void;onOpenQuestionFlow?:(input:NativeInput)=>void}) {
+function Input({conversationId,input:i,inlineFreeform,onReplied,onWriting,onOpenQuestionFlow}:{conversationId:string;input:NativeInput;inlineFreeform:boolean;onReplied:()=>void;onWriting?:()=>void;onOpenQuestionFlow?:(input:NativeInput)=>void}) {
   const [answer,setAnswer,clearAnswer]=useLocalDraft([conversationId,"native-input",i.inputRequestId,"answer"]);
   const [error,setError]=useState("");const [answerError,setAnswerError]=useState("");
   const identity=`native-input:${conversationId}:${i.inputRequestId}`;
@@ -124,7 +126,7 @@ function Input({conversationId,input:i,inlineFreeform,onReplied,onOpenQuestionFl
       </Button>)}
       {question&&onOpenQuestionFlow&&<Button type="button" size="sm" variant="secondary" onClick={()=>onOpenQuestionFlow(i)}>Answer</Button>}
     </div>}
-    {inlineFreeform&&isFreeformInput(i)&&<ChatComposer value={answer} label="Answer Chief" submitLabel={saved&&!optionRetryPending?SEND_SAVED_ANSWER:cached&&!optionRetryPending?"Retry answer":"Answer"} disabled={busy||optionRetryPending} error={answerError} textareaProps={{placeholder:"Your answer…",readOnly:!!cached,onChange:event=>setAnswer(event.target.value)}} onSubmit={()=>void reply({text:answer})}/>}
+    {inlineFreeform&&isFreeformInput(i)&&<ChatComposer value={answer} label="Answer Chief" submitLabel={saved&&!optionRetryPending?SEND_SAVED_ANSWER:cached&&!optionRetryPending?"Retry answer":"Answer"} disabled={busy||optionRetryPending} error={answerError} textareaProps={{placeholder:"Your answer…",readOnly:!!cached,onChange:event=>setAnswer(event.target.value)}} onSubmit={()=>void reply({text:answer})} onWriting={onWriting}/>}
     {i.unavailableReason&&<p role="status">{i.unavailableReason}</p>}{saved&&(inlineFreeform||optionRetryPending)&&<SavedAnswerNote/>}{!saved&&error&&<p role="alert">{error}</p>}
   </DetailRow>;
 }

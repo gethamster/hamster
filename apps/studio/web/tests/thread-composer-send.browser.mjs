@@ -5,19 +5,37 @@ import { createActivityFixture, evidenceThemes, settle as settleFrames, threadId
 import { linkedAlertText, noToast, toastWith } from './toasts.mjs';
 import { AGENT_TAKES_TEXT_ONLY } from '../src/work-summary-text.mjs';
 
-// The thread composer sends optimistically: the message joins the list and the field empties at
-// the click, and the server's answer alone decides what happens next.
+// A discussion's composer sends optimistically: the message joins the list and the field empties at
+// the click, and the server's answer alone decides what happens next. The thread's own field posts
+// comments instead: the text stays in the field until the answer, and only there does the button
+// turn into Stop while the field is empty.
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;
 const errors = [];
 const waiting = { kind: 'waiting', reason: 'ready', state: 'waiting', stage: 'Waiting for a message', progress: '' };
-/** A thread read: work waiting for a message unless `options` say otherwise, plus `extra` messages. */
+const runningWork = { kind: 'active', reason: 'running', state: 'running', stage: 'Execution in progress', progress: 'Editing files' };
+const discussionId = 'send-discussion';
+const discussionTitle = 'Side discussion';
+/** `thread` with one discussion, which holds `messages`; `extra` replaces the discussion's other fields. */
+const withDiscussion = (thread, messages, extra = {}) => ({
+  ...thread,
+  discussions: [{
+    id: discussionId, ownerId: threadId, parentId: null, title: discussionTitle, handoff: '', pinned: false,
+    object: null, recordIds: [], conversationId: null, messages, ...extra,
+  }],
+});
+/** `thread` with `more` messages at the end of its discussion. */
+const adding = (thread, ...more) => withDiscussion(thread, [...thread.discussions[0].messages, ...more]);
+/** A thread read whose discussion shows the thread's own messages plus `extra`: work waiting for a
+ * message unless `options` say otherwise. */
 const snapshot = (options = {}, extra = []) => {
   const next = threadSnapshot({ ...waiting, version: ++version, ...options });
-  next.messages.push(...extra);
-  return next;
+  return withDiscussion(next, [...next.messages, ...extra]);
 };
+// The list names the discussion without its messages, as the server's does.
+const listRow = withDiscussion(threadSnapshot({ ...waiting, version: 0 }), undefined, { lastMessage: null });
+fixture.setList([listRow]);
 /** The stored copy of a sent message, as the server projects it. */
 const copy = (sent, extra = {}) => ({
   id: `stored-${sent.operationId}`, authorId: 'owner', author: 'Owner', text: sent.payload.text,
@@ -50,21 +68,26 @@ try {
   const input = page.getByRole('combobox', { name: 'Message the thread' });
   const sendButton = form.getByRole('button', { name: 'Send message', exact: true });
   const sending = form.getByRole('button', { name: 'Sending…', exact: true });
+  // The thread's own field, which posts comments.
+  const comment = page.getByRole('combobox', { name: 'Comment on the thread' });
+  const postButton = form.getByRole('button', { name: 'Post comment', exact: true });
+  const posting = form.getByRole('button', { name: 'Posting…', exact: true });
   const stop = form.getByRole('button', { name: 'Stop work', exact: true });
   const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
-  const rows = text => pane.locator('.chat-message').filter({ hasText: text });
+  const rows =text => pane.locator('.chat-message').filter({ hasText: text });
   const unconfirmed = pane.getByRole('status').filter({ hasText: 'Hamster has not confirmed this message.' });
   const undelivered = pane.getByRole('status').filter({ hasText: 'Chief has not received this message.' });
   // The composer's error slot.
   const composerError = form.locator('p.chat-composer-error[role="alert"]');
   const settle = () => settleFrames(page);
   const wake = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  async function mount(next) {
+  /** Opens the discussion, or with `own` the thread itself. */
+  async function mount(next, { own = false } = {}) {
     fixture.set(next);
     await page.goto('about:blank');
-    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await page.goto(`${fixture.base}#thread=${own ? threadId : discussionId}`);
     await pane.getByText('Thread detail loaded', { exact: true }).first().waitFor();
-    await input.waitFor();
+    await (own ? comment : input).waitFor();
   }
   /** Serves `next` from now on and waits until a new read of it is shown. */
   async function read(next) {
@@ -119,7 +142,7 @@ try {
   await until(() => fixture.commands.length === 1, 'The message command was sent');
   const firstSent = fixture.commands[0];
   assert.equal(firstSent.action, 'message');
-  assert.deepEqual(firstSent.payload, { text: first });
+  assert.deepEqual(firstSent.payload, { text: first, resourceId: discussionId }, 'The message names its discussion');
   assert.equal(firstSent.expectedVersion, mounted.version, 'The command expects the version the page holds');
   const visible = await rows(first).evaluate(row => {
     const scroller = row.closest('.messages').getBoundingClientRect();
@@ -152,7 +175,7 @@ try {
   await input.press('Enter');
   await until(() => fixture.commands.length === 2, 'The second message was sent');
   assert.notEqual(fixture.commands[1].operationId, firstSent.operationId);
-  assert.deepEqual(fixture.commands[1].payload, { text: second });
+  assert.deepEqual(fixture.commands[1].payload, { text: second, resourceId: discussionId });
   await rows(second).first().waitFor();
   await answered();
   assert.equal(await rows(second).count(), 1);
@@ -167,7 +190,7 @@ try {
   await until(() => fixture.reads.detail > heldReads, 'A poll read is in flight');
   const beforeSend = snapshot({}, settled);
   fixture.set(beforeSend);
-  fixture.command(sent => ({ ...beforeSend, messages: [...beforeSend.messages, copy(sent)] }));
+  fixture.command(sent => adding(beforeSend, copy(sent)));
   await input.fill(third);
   await input.press('Enter');
   await until(() => fixture.commands.length === 3, 'The third message was sent');
@@ -176,7 +199,7 @@ try {
   const stopWatchingStale = await watchRows(third);
   // The stale read, issued before the commit, holds a teammate's earlier message and not the copy.
   const teammate = { id: 'teammate-message', authorId: 'teammate', author: 'Teammate', text: 'Sent before your message', at: '2026-11-12T12:00:20.000Z', operationId: 'teammate-operation' };
-  fixture.set({ ...beforeSend, messages: [...beforeSend.messages, teammate] });
+  fixture.set(adding(beforeSend, teammate));
   fixture.release();
   await pane.getByText(teammate.text, { exact: true }).waitFor();
   await settle();
@@ -200,42 +223,12 @@ try {
   await settle();
   assert.deepEqual(await stopWatchingEarly(), { min: 1, max: 1 }, 'The early copy takes over without a second row');
 
-  // The delivery agent takes text only, so
-  // while a message would reach that agent the composer offers no files: not in the field, not in the add menu.
-  const addMenu = form.getByRole('button', { name: 'Add to thread' });
-  const menuItems = async () => {
-    await addMenu.click();
-    await page.getByRole('menuitem').first().waitFor();
-    const names = await page.getByRole('menuitem').allTextContents();
-    await page.keyboard.press('Escape');
-    return names;
-  };
-  assert.equal(await form.locator('input[type="file"]').count(), 0, 'No file input while the delivery agent takes the message');
-  assert.deepEqual(await menuItems(), ['Add people', 'Add link'], 'The add menu offers no upload');
-  // A thread whose message goes to Chief (it has no work) takes files.
-  const toChief = (extra = settled) => snapshot({ delegated: false }, extra);
-  await read(toChief());
-  await form.locator('input[type="file"]').waitFor({ state: 'attached' });
-  assert.deepEqual(await menuItems(), ['Upload files', 'Add people', 'Add link'], 'The add menu offers the upload');
-  // Files attached before the work took messages again are not sent: they stay, with the sentence
-  // Studio would refuse them with, and the person can remove them.
-  fixture.holdUploads();
-  await form.locator('input[type="file"]').setInputFiles({ name: 'screenshot.txt', mimeType: 'text/plain', buffer: Buffer.from('Screenshot') });
-  fixture.releaseUploads();
-  await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'screenshot.txt' }).waitFor();
-  await input.fill('See the screenshot');
-  await read(snapshot({}, settled));
-  await noCommandsDuring(() => input.press('Enter'), 'A message with files is not sent to the delivery agent');
-  await composerError.filter({ hasText: AGENT_TAKES_TEXT_ONLY }).waitFor();
-  assert.equal(await input.inputValue(), 'See the screenshot', 'The text stays in the field');
-  await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'screenshot.txt' }).waitFor();
-  assert.equal(await rows('See the screenshot').count(), 0, 'Nothing was posted');
-  await form.getByRole('button', { name: /Remove screenshot\.txt/ }).click();
-  assert.equal(await sendButton.isEnabled(), true, 'Send is offered once the files are removed');
-  await input.fill('');
-
-  // The rest of the file cases run where files are taken.
-  await read(toChief());
+  // A discussion's message goes to Chief, who takes files, also while the thread's work takes messages.
+  await form.getByRole('button', { name: 'Add to thread' }).click();
+  await page.getByRole('menuitem').first().waitFor();
+  assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Upload files', 'Add people', 'Add link'], 'The add menu offers the upload');
+  await page.keyboard.press('Escape');
+  await page.getByRole('menuitem').first().waitFor({ state: 'detached' });
 
   // Leaving the conversation keeps the draft's finished files with its text, as it keeps the text; an upload still going is not kept.
   await form.locator('input[type="file"]').setInputFiles({ name: 'kept.txt', mimeType: 'text/plain', buffer: Buffer.from('Kept') });
@@ -244,10 +237,10 @@ try {
   await form.locator('input[type="file"]').setInputFiles({ name: 'going.txt', mimeType: 'text/plain', buffer: Buffer.from('Going') });
   await form.locator('.composer-attachment[data-status="uploading"]').waitFor();
   await input.fill('Draft with a file');
-  await page.evaluate(() => { window.location.hash = ''; });
+  await page.evaluate(() => { window.location.hash = '#threads'; });
   await page.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
   fixture.releaseUploads();
-  await page.evaluate(id => { window.location.hash = `thread=${id}`; }, threadId);
+  await page.evaluate(id => { window.location.hash = `thread=${id}`; }, discussionId);
   await pane.getByText('Thread detail loaded', { exact: true }).first().waitFor();
   await input.waitFor();
   await page.waitForFunction(text => document.querySelector('.detail-pane form.chat-composer textarea')?.value === text, 'Draft with a file');
@@ -275,7 +268,7 @@ try {
   fixture.command(snapshot({}, settled), { status: 400, error: { error: refusal } });
   await input.press('Enter');
   await until(() => fixture.commands.length === 5, 'The refused message was sent');
-  assert.deepEqual(fixture.commands[4].payload, { text: refused, attachmentIds: ['upload-notes.txt'] });
+  assert.deepEqual(fixture.commands[4].payload, { text: refused, resourceId: discussionId, attachmentIds: ['upload-notes.txt'] });
   await composerError.filter({ hasText: refusal }).waitFor();
   assert.equal(await linkedAlertText(input), refusal, 'The field is described by the refusal');
   await noToast(page, 'A refusal shows no toast');
@@ -366,47 +359,51 @@ try {
   assert.equal(await rows(unconfirmedText).count(), 1);
   settled.push(copy(unconfirmedSent));
 
-  // Stop: with work moving, an empty field shows Stop right after a send.
-  // A second Enter never stops; a second click meant as Send opens the confirmation only.
-  await read(snapshot({}, settled));
-  const moving = snapshot({ kind: 'active', reason: 'running', state: 'running', stage: 'Execution in progress', progress: 'Editing files' }, settled);
-  await read(moving);
+  // Stop, in the thread's own field: with work moving, a posted comment leaves the field empty and
+  // shows Stop. The text stays until the answer, so a second click meant as Post does nothing, and
+  // Enter after it never stops.
+  const moving = snapshot(runningWork, settled);
+  await mount(moving, { own: true });
   await stop.waitFor();
   const steer = 'Use blue for the chart';
-  fixture.command(sent => ({ ...moving, messages: [...moving.messages, copy(sent)] }));
-  await input.fill(steer);
-  await input.press('Enter');
-  await until(() => fixture.commands.length === 12, 'The steering message was sent');
-  await answered();
-  await stop.waitFor();
-  await noCommandsDuring(async () => {
-    await input.press('Enter');
-    await input.press('Enter');
-  }, 'Enter after a send never stops work');
-  assert.equal(await confirmation.count(), 0, 'Enter opens no stop confirmation');
-  const doubleClick = 'Use a darker blue';
-  fixture.command(sent => ({ ...moving, messages: [...moving.messages, copy(sent)] }));
-  await input.fill(doubleClick);
+  fixture.command(moving, { hold: true });
+  await comment.fill(steer);
   const beforeClicks = await issued();
-  // The same button: the first click sends and turns it into Stop, the second opens the confirmation.
-  await page.evaluate(() => {
-    const button = document.querySelector('.detail-pane form.chat-composer button[aria-label="Send message"]');
-    button.click();
-    button.click();
-  });
+  await postButton.dblclick();
+  await until(() => fixture.commands.length === 12, 'The first click posted the comment');
+  assert.equal(fixture.commands[11].action, 'comment');
+  assert.deepEqual(fixture.commands[11].payload, { text: steer, mediaIds: [] });
+  await posting.waitFor();
   await settle();
-  assert.equal(await issued(), beforeClicks + 1, 'A second click meant as Send sends nothing more and does not stop');
-  await until(() => fixture.commands.length === 13, 'The first click sent the message');
-  assert.equal(fixture.commands.at(-1).action, 'message');
-  await confirmation.waitFor();
-  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await confirmation.waitFor({ state: 'detached' });
+  assert.equal(await posting.isDisabled(), true, 'The button waits while the comment is on its way');
+  assert.equal(await comment.inputValue(), steer, 'The text stays in the field until the answer');
+  assert.equal(await stop.count(), 0, 'No Stop while the field holds the comment');
+  assert.equal(await issued(), beforeClicks + 1, 'A second click meant as Post posts nothing more');
+  assert.equal(await confirmation.count(), 0, 'A second click meant as Post opens no stop confirmation');
+  fixture.releaseCommands();
+  await stop.waitFor();
+  assert.equal(await comment.inputValue(), '', 'The posted comment leaves the field empty');
+  await noCommandsDuring(async () => {
+    await comment.press('Enter');
+    await comment.press('Enter');
+  }, 'Enter after a comment never stops work');
+  assert.equal(await confirmation.count(), 0, 'Enter opens no stop confirmation');
+  // A refused comment keeps its text in the field, with the reason in the composer's error slot.
+  fixture.command(moving, { status: 400, error: { error: refusal } });
+  await comment.fill(steer);
+  await comment.press('Enter');
+  await until(() => fixture.commands.length === 13, 'The refused comment was sent');
+  await composerError.filter({ hasText: refusal }).waitFor();
+  assert.ok((await linkedAlertText(comment)).includes(refusal), 'The field is described by the refusal');
+  assert.equal(await comment.inputValue(), steer, 'The refused text stays in the field');
+  await noToast(page, 'A refused comment shows no toast');
+  await comment.fill('');
   assert.equal(fixture.commands.filter(sent => sent.action === 'stop').length, 0, 'No stop was sent');
+  await mount(snapshot({}, settled));
 
   // An answer that is not a poll read (here, pinning the thread) can carry an unconfirmed
   // message's stored copy: it settles the message at once, and Send is offered again without
   // waiting for a poll. Poll reads are held, so none answers during this step.
-  await answered();
   const settledByAnswer = 'Keep the CSV header row';
   fixture.command(snapshot({}, settled), { status: 502, error: { error: 'Studio didn’t answer in time (502).' } });
   await input.fill(settledByAnswer);
@@ -417,14 +414,13 @@ try {
   fixture.command(snapshot({}, settled));
   await page.getByRole('button', { name: 'Pin to menu' }).click();
   await until(() => fixture.commands.at(-1).action === 'pin', 'The pin command was sent');
+  assert.deepEqual(fixture.commands.at(-1).payload, { resourceId: discussionId }, 'The pin names the discussion');
   await unconfirmed.waitFor({ state: 'detached' });
   assert.equal(await rows(settledByAnswer).count(), 1, 'The stored copy shows once');
   await input.fill('Send is offered again');
   assert.equal(await sendButton.isEnabled(), true, 'Send is offered without waiting for a poll');
   await input.fill('');
   fixture.release();
-
-  await read(toChief());
 
   // Files that come back with a refused message pass the limits an attached file passes: past
   // eight files, a returned file comes back as a failed chip that says why, and Send is not offered.
@@ -451,17 +447,55 @@ try {
   assert.equal(await sendButton.isEnabled(), true, 'Send is offered once the extra file is removed');
   await read(snapshot({}, settled));
 
+  // A release's conversation is about the thread itself, so its messages reach the delivery agent
+  // while that agent takes messages. It takes text only: the composer offers no files then.
+  const released = (options = {}) => ({ ...snapshot(options, settled), revision: 1 });
+  fixture.setList([{ ...listRow, version: ++version, revision: 1 }]);
+  // The list names the release's conversation, so its tab opens it only once the page has read the list.
+  const listRead = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/threads');
+  await mount(released(), { own: true });
+  await listRead;
+  await settle();
+  await page.getByRole('tab', { name: 'Release', exact: true }).click();
+  await input.waitFor();
+  assert.equal(await form.locator('input[type="file"]').count(), 0, 'No file input while the delivery agent takes the message');
+  // Files attached while the message went to Chief (here, with no work) stay when the work takes
+  // messages again: nothing is sent, the reason shows, and the person can remove them.
+  await read(released({ delegated: false }));
+  await form.locator('input[type="file"]').setInputFiles({ name: 'screenshot.txt', mimeType: 'text/plain', buffer: Buffer.from('Screenshot') });
+  const screenshot = form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'screenshot.txt' });
+  await screenshot.waitFor();
+  const withScreenshot = 'See the screenshot';
+  await input.fill(withScreenshot);
+  await read(released());
+  await noCommandsDuring(() => input.press('Enter'), 'A message with files is not sent to the delivery agent');
+  await composerError.filter({ hasText: AGENT_TAKES_TEXT_ONLY }).waitFor();
+  assert.equal(await input.inputValue(), withScreenshot, 'The text stays in the field');
+  assert.equal(await screenshot.count(), 1, 'The file stays in the field');
+  assert.equal(await rows(withScreenshot).count(), 0, 'Nothing was posted');
+  await form.getByRole('button', { name: /Remove screenshot\.txt/ }).click();
+  // Without the files the same message goes, about the thread itself.
+  fixture.command(released());
+  const beforeText = fixture.commands.length;
+  await input.press('Enter');
+  await until(() => fixture.commands.length === beforeText + 1, 'The message goes once the files are removed');
+  assert.equal(fixture.commands.at(-1).action, 'message');
+  assert.equal(fixture.commands.at(-1).payload.text, withScreenshot);
+  assert.equal(fixture.commands.at(-1).payload.attachmentIds, undefined, 'No file goes with it');
+  await answered();
+  fixture.setList([listRow]);
+
   // Orderings. Each case opens its own tab (so its own sessionStorage), where every read of the
   // thread and every command is held until the case answers it, in the order and with the body the
   // case chooses. A copy is the server's: the same author and operation ID as the sent message.
   const at = 50;
-  const detailAt = (version, extra = [], options = {}) => {
+  const detailAt = (version, extra = [], options = {}, discussion = {}) => {
     const next = threadSnapshot({ ...waiting, version, ...options });
-    next.messages.push(...extra);
-    return next;
+    return withDiscussion(next, [...next.messages, ...extra], discussion);
   };
-  const runningWork = { kind: 'active', reason: 'running', state: 'running', stage: 'Execution in progress', progress: 'Editing files' };
-  async function orderedTab(opening, viewport = { width: 1440, height: 1100 }) {
+  /** Opens the discussion in its own tab, or with `own` the thread itself, whose field posts comments. */
+  async function orderedTab(opening, { viewport = { width: 1440, height: 1100 }, own = false } = {}) {
+    const openedId = own ? threadId : discussionId;
     const tab = await browser.newPage({ viewport });
     tab.setDefaultTimeout(12000);
     tab.on('pageerror', error => errors.push(error.message));
@@ -478,20 +512,22 @@ try {
     let first = opening;
     await tab.route(url => url.pathname === `/api/v1/threads/${threadId}`, route => first ? route.fulfill({ json: first }) : reads.push(route));
     await tab.route(url => url.pathname === `/api/v1/threads/${threadId}/commands`, route => commands.push(route));
-    await tab.goto(`${fixture.base}#thread=${threadId}`);
+    await tab.goto(`${fixture.base}#thread=${openedId}`);
     const tabPane = tab.locator('.detail-pane');
     await tabPane.getByText('Thread detail loaded', { exact: true }).first().waitFor();
     first = null;
     const tabForm = tabPane.locator('form.chat-composer');
     return {
       tab, commands, form: tabForm,
-      input: tab.getByRole('combobox', { name: 'Message the thread' }),
-      send: tabForm.getByRole('button', { name: 'Send message', exact: true }),
+      input: tab.getByRole('combobox', { name: own ? 'Comment on the thread' : 'Message the thread' }),
+      send: tabForm.getByRole('button', { name: own ? 'Post comment' : 'Send message', exact: true }),
       stop: tabForm.getByRole('button', { name: 'Stop work', exact: true }),
+      threadActions: tab.getByRole('button', { name: 'Thread actions', exact: true }),
       confirmation: tab.getByRole('dialog', { name: 'Stop work', exact: true }),
       pin: tab.getByRole('button', { name: 'Pin to menu' }),
       unconfirmed: tabPane.getByRole('status').filter({ hasText: 'Hamster has not confirmed this message.' }),
       undelivered: tabPane.getByRole('status').filter({ hasText: 'Chief has not received this message.' }),
+      onItsWay: tabPane.getByRole('status').filter({ hasText: 'Your message goes out by itself.' }),
       rows: text => tabPane.locator('.chat-message').filter({ hasText: text }),
       shown: text => tabPane.getByText(text, { exact: true }).first().waitFor(),
       settle: () => settleFrames(tab),
@@ -504,13 +540,18 @@ try {
         await until(() => reads.length > 0, 'A read was issued');
         return reads.splice(0).at(-1);
       },
-      /** Opens the thread again (a hash change, as a link or the list does); returns the read it
+      /** Opens the conversation again (a hash change, as a link does); returns the read it
        * makes on opening, held. */
       async reopen() {
         reads.length = 0;
-        await tab.evaluate(id => { window.location.hash = `#thread=${id}`; }, threadId);
+        await tab.evaluate(id => { window.location.hash = `#thread=${id}`; }, openedId);
         await until(() => reads.length > 0, 'The thread was read on opening');
         return reads.splice(0).at(-1);
+      },
+      /** Leaves for the thread list and waits until it shows. */
+      async leaveForList() {
+        await tab.evaluate(() => { window.location.hash = '#threads'; });
+        await tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
       },
       /** The next command the page sent, held, with its body. */
       async command() {
@@ -559,9 +600,11 @@ try {
     assert.equal(message.body.action, 'message');
     return { message, stopWatching };
   }
-  /** Answers the pin with `body`, pinned, and waits until the page shows the thread pinned. */
+  /** `body` with its discussion pinned. */
+  const pinnedBody = body => withDiscussion(body, body.discussions[0].messages, { pinned: true });
+  /** Answers the pin with `body`, pinned, and waits until the page shows the discussion pinned. */
   const pinnedAnswer = (t, route, body) => Promise.all([
-    route.fulfill({ json: { ...body, pinned: true } }),
+    route.fulfill({ json: pinnedBody(body) }),
     t.tab.waitForFunction(() => document.querySelector('.detail-pane button[aria-label="Pin to menu"]')?.getAttribute('aria-pressed') === 'true'),
   ]);
 
@@ -603,14 +646,15 @@ try {
     await t.tab.close();
   }
   // O6 with the copy shown while the message is still on its way, then the stored answer and the
-  // pin's stale answer, in both orders.
+  // pin's stale answer, in both orders. Retry is offered only once the send has ended.
   for (const pinBeforeAnswer of [false, true]) {
     const t = await orderedTab(detailAt(at));
     const pin = await pinFirst(t);
     const text = `Copy shown in flight, pin ${pinBeforeAnswer ? 'before' : 'after'} the answer`;
     const { message, stopWatching } = await sendText(t, text);
     await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
-    await t.undelivered.waitFor();
+    await t.onItsWay.waitFor();
+    assert.equal(await t.undelivered.count(), 0, 'O6 in flight: no Retry while the message is on its way');
     if (pinBeforeAnswer) await pinnedAnswer(t, pin.route, detailAt(at));
     await message.route.fulfill({ status: 503, json: stored });
     if (!pinBeforeAnswer) await pinnedAnswer(t, pin.route, detailAt(at));
@@ -618,6 +662,7 @@ try {
     assert.equal(await t.rows(text).count(), 1, 'O6 in flight: the message stays shown');
     await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
     await t.undelivered.waitFor();
+    assert.equal(await t.onItsWay.count(), 0, 'O6 in flight: the ended send is not shown as on its way');
     assert.deepEqual(await stopWatching(), once, 'O6 in flight: the message is shown once from the click on');
     await t.tab.close();
   }
@@ -630,7 +675,7 @@ try {
     await message.route.fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
     await t.shown(`Detail response version ${at + 1}`);
     await (await t.issueRead()).fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
-    await pin.route.fulfill({ json: { ...detailAt(at), pinned: true } });
+    await pin.route.fulfill({ json: pinnedBody(detailAt(at)) });
     await t.settle();
     await (await t.issueRead()).fulfill({ json: detailAt(at + 2, [copy(message.body)]) });
     await t.shown(`Detail response version ${at + 2}`);
@@ -672,12 +717,12 @@ try {
     await t.tab.close();
   }
 
-  // O12: send, leave the thread (for the list or for another thread), the send answers while
+  // O12: send, leave the discussion (for the list or for another thread), the send answers while
   // away, then come back. The detail shown on return is the one cached before the send; the read
   // made on return is held, so the gap until it answers is visible. The message shows once from
-  // the moment the thread is back on screen, through that read and after it.
-  const other = { ...detailAt(at), id: 'other-thread', title: 'Other thread' };
-  fixture.setList([detailAt(at), other]);
+  // the moment the discussion is back on screen, through that read and after it.
+  const other = { ...threadSnapshot({ ...waiting, version: at }), id: 'other-thread', title: 'Other thread' };
+  fixture.setList([listRow, other]);
   for (const away of ['list', 'other thread']) {
     for (const answer of [200, 503]) {
       const t = await orderedTab(detailAt(at));
@@ -687,8 +732,7 @@ try {
       await t.input.press('Enter');
       const message = await t.command();
       if (away === 'list') {
-        await t.tab.evaluate(() => { window.location.hash = ''; });
-        await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+        await t.leaveForList();
       } else {
         await t.tab.evaluate(id => { window.location.hash = `#thread=${id}`; }, other.id);
         await t.tab.waitForFunction(name => [...document.querySelectorAll('.detail-pane h1, .detail-pane h2')].some(heading => heading.textContent.trim() === name), other.title);
@@ -698,7 +742,7 @@ try {
       else await message.route.fulfill({ status: 503, json: stored });
       await t.tab.waitForFunction(() => !Object.keys(sessionStorage).some(key => key.includes(':operation:thread-message:')));
       await t.settle();
-      // Counts the message's rows at every DOM change and frame while this thread is on screen.
+      // Counts the message's rows at every DOM change and frame while this discussion is on screen.
       await t.tab.evaluate(({ text, title }) => {
         const onScreen = () => [...document.querySelectorAll('.detail-pane h1, .detail-pane h2')].some(heading => heading.textContent.trim() === title);
         const count = () => [...document.querySelectorAll('.detail-pane .chat-message')].filter(row => row.textContent.includes(text)).length;
@@ -713,11 +757,11 @@ try {
         window.__returnObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
         const frame = () => { record(); window.__returnFrame = requestAnimationFrame(frame); };
         frame();
-      }, { text, title });
+      }, { text, title: discussionTitle });
       const opening = await t.reopen();
       await t.tab.waitForTimeout(300); // the read on return stays held: the cached detail is on screen
       const whileHeld = await t.tab.evaluate(() => ({ ...window.__return }));
-      assert.ok(whileHeld.frames > 0, `O12 (${away}, ${answer}): the thread is back on screen before its read answers`);
+      assert.ok(whileHeld.frames > 0, `O12 (${away}, ${answer}): the discussion is back on screen before its read answers`);
       assert.deepEqual([whileHeld.min, whileHeld.max], [1, 1], `O12 (${away}, ${answer}): the message shows once while the read on return is held`);
       await opening.fulfill({ json: detailAt(at + 2, [storedCopy]) });
       await t.shown(`Detail response version ${at + 2}`);
@@ -759,7 +803,7 @@ try {
     assert.equal(await slot(t).count(), 1, 'Editing keeps the refusal readable');
     await t.tab.close();
   }
-  // Refused while the person is in another thread: on return the text is in the field and the
+  // Refused while the person is on the thread list: on return the text is in the field and the
   // reason in the slot, before the read made on return answers; leaving and returning again keeps
   // both, until the next Send.
   {
@@ -768,8 +812,7 @@ try {
     await t.input.fill(text);
     await t.input.press('Enter');
     const message = await t.command();
-    await t.tab.evaluate(() => { window.location.hash = ''; });
-    await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+    await t.leaveForList();
     await refusedWith(message.route);
     await t.tab.waitForFunction(() => !Object.keys(sessionStorage).some(key => key.includes(':operation:thread-message:')));
     const opening = await t.reopen();
@@ -778,8 +821,7 @@ try {
     assert.equal(await linkedAlertText(t.input), refusal);
     await noToast(t.tab);
     await opening.fulfill({ json: detailAt(at) });
-    await t.tab.evaluate(() => { window.location.hash = ''; });
-    await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+    await t.leaveForList();
     const again = await t.reopen();
     await again.fulfill({ json: detailAt(at) });
     await slot(t).filter({ hasText: refusal }).waitFor();
@@ -787,16 +829,17 @@ try {
     assert.equal(await linkedAlertText(t.input), refusal, 'The reason is still in the slot on the second return');
     await t.tab.close();
   }
-  // With the Stop confirmation open: a refusal puts the text and its reason back while the
-  // confirmation stays open (Stop stays while it is open); a stored answer shows its notice under
-  // the bubble. Neither toasts.
+  // With the Stop confirmation open, which a discussion opens from the thread header's menu: a
+  // refusal puts the text and its reason back while the confirmation stays open (its menu button
+  // stays with it); a stored answer shows its notice under the bubble. Neither toasts.
   for (const answer of ['refused', 'stored']) {
     const t = await orderedTab(detailAt(at, [], runningWork));
     const text = `Answered ${answer} while Stop was being confirmed`;
     await t.input.fill(text);
     await t.input.press('Enter');
     const message = await t.command();
-    await t.stop.click();
+    await t.threadActions.click();
+    await t.tab.getByRole('menuitem', { name: 'Stop work', exact: true }).click();
     await t.confirmation.waitFor();
     assert.equal(await t.rows(text).count(), 1, 'The bubble shows under the open confirmation');
     if (answer === 'refused') {
@@ -813,7 +856,8 @@ try {
     assert.equal(await t.confirmation.count(), 1, 'The confirmation stays open');
     // A refused message's text under the open confirmation: not the person's edit, so it stays open.
     if (answer === 'refused') await capture('stop-confirmation-open-typed', t.tab);
-    assert.equal(await t.stop.count(), 1, 'Stop stays while its confirmation is open');
+    assert.equal(await t.threadActions.count(), 1, 'The menu button stays while its confirmation is open');
+    assert.equal(await t.stop.count(), 0, 'A discussion composer never turns into Stop');
     await noToast(t.tab);
     await t.tab.close();
   }
@@ -832,7 +876,7 @@ try {
     await slot(t).waitFor({ state: 'detached' });
     await t.tab.close();
   }
-  fixture.setList(null);
+  fixture.setList([listRow]);
 
   // Retry of a stored message Chief did not receive: an uncertain failure (503) says so at its
   // Retry row, with no toast, and the row and its Retry stay; the next Retry clears that sentence;
@@ -865,13 +909,13 @@ try {
     await t.tab.close();
   }
 
-  // A turn of the thread's agent conversation that failed after it was accepted: one muted row in
+  // A turn of the discussion's agent conversation that failed after it was accepted: one muted row in
   // the conversation, with a message on its way, never above the composer; the next turn clears
   // it. A failed read of that conversation shows nothing.
   {
     let streamed = [];
     let conversationStatus = 200;
-    const t = await orderedTab({ ...detailAt(at), conversationId: 'thread-agent' });
+    const t = await orderedTab(detailAt(at, [], {}, { conversationId: 'thread-agent' }));
     await t.tab.route(url => url.pathname.startsWith('/api/v1/conversations/thread-agent'), route => {
       if (route.request().url().includes('/stream')) return route.fulfill({ contentType: 'application/x-ndjson', body: streamed.map(event => JSON.stringify(event)).join('\n') + '\n' });
       return conversationStatus === 200
@@ -925,14 +969,14 @@ try {
     await t.tab.close();
   }
 
-  // A refusal of the thread's agent conversation (403, the thread itself still readable) replaces
+  // A refusal of the discussion's agent conversation (403, the thread itself still readable) replaces
   // that conversation's messages with the reason, outside the composer, and stops reading it.
   {
     const refusalText = 'You no longer have access to this conversation.';
     const reply = 'Agent reply before the refusal';
     let status = 200;
     let reads = 0;
-    const t = await orderedTab({ ...detailAt(at), conversationId: 'thread-agent' });
+    const t = await orderedTab(detailAt(at, [], {}, { conversationId: 'thread-agent' }));
     await t.tab.route(url => url.pathname.startsWith('/api/v1/conversations/thread-agent'), route => {
       reads++;
       if (status !== 200) return route.fulfill({ status, json: { error: refusalText } });
@@ -973,8 +1017,7 @@ try {
   }
   for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 600, height: 900 }, { width: 599, height: 900 }, { width: 390, height: 844 }]) {
     const at = `At ${viewport.width} px`;
-    // No work, so the message goes to Chief and the composer takes files.
-    const t = await orderedTab(detailAt(50, [], { delegated: false }), viewport);
+    const t = await orderedTab(detailAt(50, [], { delegated: false }), { viewport });
     await showToast(t);
     const shown = toastWith(t.tab, longToast);
     await shown.evaluate(toast => { toast.dataset.geometry = 'first'; });
@@ -997,14 +1040,14 @@ try {
     await expectClear(t, `${at}, the attachment row with the error line`);
     if (viewport.width === 390) await capture('toast-over-attachments-390', t.tab);
     if (viewport.width === 1440 || viewport.width === 390) {
-      await t.tab.evaluate(() => { window.location.hash = ''; });
-      await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+      await t.leaveForList();
       await t.settle();
       const fromBottom = await t.tab.evaluate(() => Math.max(...[...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => window.innerHeight - toast.getBoundingClientRect().bottom)));
       assert.equal(Math.round(fromBottom), viewport.width < 600 ? 16 : 24, `${at} the thread list keeps sonner’s own offset`);
     }
     await t.tab.close();
-    const s = await orderedTab(detailAt(50, [], runningWork), viewport);
+    // The composer's own Stop, and so its confirmation above the composer, is in the thread's own field.
+    const s = await orderedTab(detailAt(50, [], runningWork), { viewport, own: true });
     await s.stop.click();
     await s.confirmation.waitFor();
     await showToast(s);
@@ -1014,33 +1057,13 @@ try {
     await s.tab.close();
   }
 
-  // A press does what the button was when it began. Down on Stop, a refusal returns the text and
-  // the button becomes Send, up: nothing is sent. Down on Send, the field empties and the button
-  // becomes Stop, up: no confirmation opens. The keyboard is unaffected.
+  // A press does what the button was when it began, in the thread's own field, where the button
+  // turns between Post and Stop. Down on Post, the field empties and the button becomes Stop, up:
+  // no confirmation opens. The keyboard is unaffected. The other direction, a press that began on
+  // Stop, is in `thread-composer-stop.browser.mjs`.
   {
-    const t = await orderedTab(detailAt(at, [], runningWork));
-    await t.stop.waitFor();
-    const text = 'Refused while Stop was held';
-    await t.input.fill(text);
-    await t.input.press('Enter');
-    const message = await t.command();
-    await t.stop.waitFor();
-    const stopBox = await t.stop.boundingBox();
-    await t.tab.mouse.move(stopBox.x + stopBox.width / 2, stopBox.y + stopBox.height / 2);
-    await t.tab.mouse.down();
-    await message.route.fulfill({ status: 400, json: { error: 'The thread does not take this message. Change it and send it again.' } });
-    await t.send.waitFor();
-    const before = await t.issued();
-    await t.tab.mouse.up();
-    await t.settle();
-    assert.equal(await t.issued(), before, 'A press that began on Stop sends nothing');
-    assert.equal(await t.input.inputValue(), text, 'The refused text stays in the field');
-    assert.equal(await t.confirmation.count(), 0, 'A press that began on Stop opens nothing once it is Send');
-    await t.tab.close();
-  }
-  {
-    const t = await orderedTab(detailAt(at, [], runningWork));
-    await t.input.fill('Typed, then cleared while Send was held');
+    const t = await orderedTab(detailAt(at, [], runningWork), { own: true });
+    await t.input.fill('Typed, then cleared while Post was held');
     const sendBox = await t.send.boundingBox();
     await t.tab.mouse.move(sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
     await t.tab.mouse.down();
@@ -1049,18 +1072,18 @@ try {
     const before = await t.issued();
     await t.tab.mouse.up();
     await t.settle();
-    assert.equal(await t.confirmation.count(), 0, 'A press that began on Send opens no stop confirmation');
-    assert.equal(await t.issued(), before, 'A press that began on Send sends nothing once the field is empty');
+    assert.equal(await t.confirmation.count(), 0, 'A press that began on Post opens no stop confirmation');
+    assert.equal(await t.issued(), before, 'A press that began on Post posts nothing once the field is empty');
 
     await t.stop.focus();
     await t.tab.keyboard.press('Enter');
     await t.confirmation.waitFor();
     await t.confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
     await t.confirmation.waitFor({ state: 'detached' });
-    await t.input.fill('Sent from the keyboard');
+    await t.input.fill('Posted from the keyboard');
     await t.send.focus();
     await t.tab.keyboard.press('Enter');
-    assert.equal((await t.command()).body.action, 'message', 'Enter on Send sends');
+    assert.equal((await t.command()).body.action, 'comment', 'Enter on Post posts');
     await t.tab.close();
   }
 

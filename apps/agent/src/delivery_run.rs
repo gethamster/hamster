@@ -429,6 +429,8 @@ pub(crate) struct Progress {
     /// An enforced task cannot change its acceptance scope during a delivery round.
     enforced_scope: Option<String>,
     process_retries: u32,
+    /// Checks that saw one sandbox memory stop this round, by checkout and argv.
+    memory_checks: Vec<String>,
     report_retries: u32,
     /// Times this round asked the session to rewrite its question (`QUESTION_RETRIES`).
     question_retries: u32,
@@ -1715,6 +1717,37 @@ async fn check<E: Effects>(
                 .await));
             }
         };
+        if let Some(reason) = result["environment"]["memoryStop"].as_str() {
+            // The counter covers the whole sandbox, and job limits can change
+            // without changing argv. Only a second observed stop rules out a retry.
+            let key = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(&check.directory, &check.argv))?)
+            );
+            if progress.memory_checks.contains(&key) {
+                return Ok(Err(Step::Done(failed(
+                    format!(
+                        "The sandbox ran out of memory twice during check {}. The check remains unverified.",
+                        index + 1
+                    ),
+                    "Do not repeat this command. Report the unverified check and ask how to proceed.",
+                ))));
+            }
+            progress.memory_checks.push(key);
+            let mut problem = format!("Check {} could not be verified. {reason}", index + 1);
+            if progress.fix_rounds < FIX_ROUNDS {
+                problem.push_str(
+                    " You can retry this check once after reducing memory use. A second memory stop during the same check ends this delivery.",
+                );
+            }
+            return Ok(Err(fix(
+                effects,
+                progress,
+                "The sandbox ran out of memory during a check",
+                problem,
+            )
+            .await));
+        }
         if result["passed"] == true {
             runs.push(operation_id);
             continue;
@@ -2613,6 +2646,33 @@ async fn after<E: Effects>(
         return Ok(step);
     }
     let state = settled["state"].as_str().unwrap_or("unknown");
+    // A background process can die just as the session finishes. Its report
+    // and checks still decide the outcome, even after an earlier process retry.
+    if state == "failed"
+        && let Some(reason) = settled["memoryStop"].as_str()
+    {
+        if progress.process_retries >= PROCESS_RETRIES {
+            return Ok(Step::Done(failed(
+                reason,
+                "Do not repeat the command or switch coding agents. Report what remains unverified and ask how to proceed.",
+            )));
+        }
+        progress.process_retries += 1;
+        let stopped = settled["exitSignal"] == libc::SIGKILL || settled["exitCode"] == 137;
+        let what = if stopped {
+            "The sandbox ran out of memory and stopped the coding agent."
+        } else {
+            "The sandbox ran out of memory during a command."
+        };
+        effects
+            .say(&format!(
+                "{what} The coding session is resuming with the saved work."
+            ))
+            .await;
+        return Ok(Step::Turn(format!(
+            "{what} {reason} Check the saved work and continue the task, then write the report."
+        )));
+    }
     if matches!(state, "failed" | "interrupted" | "exited_unobserved") {
         let why = settled["lastError"]
             .as_str()

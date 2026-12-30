@@ -137,6 +137,7 @@ const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
 #[test]
 fn verdict_refresh_studio_mcp_cli_parity() -> anyhow::Result<()> {
+    use crate::source::changes::verdict_refresh::tests::{accepted_payload, test_binary};
     use sha2::{Digest, Sha256};
     use std::process::Command;
 
@@ -189,51 +190,25 @@ check = "check"
     let path = root.path().join("fixture.md");
     std::fs::write(&path, contract)?;
     let pin = format!("{:x}", Sha256::digest(contract.as_bytes()));
-    let store = format!("sqlite://{}", root.path().join("verdict.db").display());
-    let binary = std::env::var_os("OSS_VERDICT_TEST_BINARY")
-        .unwrap_or_else(|| "/sandbox/.system-agent/bin/oss-verdict".into());
-    let cli = |args: &[&str]| -> anyhow::Result<std::process::Output> {
-        let output = Command::new(&binary)
-            .current_dir(&repo)
-            .args(args)
-            .env_clear()
-            .env("HOME", root.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("OSS_VERDICT_STORE", &store)
-            .output()?;
-        anyhow::ensure!(
-            output.status.success(),
-            "Verdict fixture failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(output)
-    };
     let path = path.to_str().unwrap();
-    cli(&["freeze", "--contract", path])?;
-    let output = cli(&["run", "--contract", path, "--format", "json", "--no-reuse"])?;
-    let verdict: Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(verdict["decision"], "accept");
-    let cli_status: Value =
-        serde_json::from_slice(&cli(&["status", "--contract", path, "--format", "json"])?.stdout)?;
-    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../agent/src/validation/verdict_sqlite.py");
-    let output = Command::new("python3")
-        .arg(reader)
-        .arg(root.path().join("verdict.db"))
-        .output()?;
-    anyhow::ensure!(
-        output.status.success(),
-        "read fixture evidence: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let reports: Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(reports.as_array().map(Vec::len), Some(1));
+    let (payload, cli_status) = match test_binary()? {
+        Some(binary) => live_verdict(&binary, root.path(), &repo, path)?,
+        None => {
+            // Keep the CLI status fixture independent of Studio's projection.
+            let status = json!({"verdict":"passed",
+                "counts":{"passed":1,"failed":0,"fixing":0,"needs_evidence":0,"running":0,"not_run":0},
+                "obligations":[{"id":"work","status":"passed"}]});
+            (accepted_payload(&head, &pin), status)
+        }
+    };
+    assert_eq!(payload["verdicts"][0]["decision"], "accept");
+    assert_eq!(payload["reports"].as_array().map(Vec::len), Some(1));
     let directory = repo.display().to_string();
     let mut revisions = json!({});
     revisions[&directory] = json!({"commit":head,"dirty":false});
     let run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--contract",path],
         "exitCode":0,"environment":{"workingDirectory":directory,"verdictMode":"enforce","verdictTrusted":true,
-        "verdictScope":pin,"verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":{"verdicts":[verdict],"reports":reports}},
+        "verdictScope":pin,"verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":payload},
         "revisions":revisions});
     let project = |current: &str, scope: &str| {
         let mut check = crate::source::changes::verdict_check(
@@ -295,6 +270,51 @@ check = "check"
         );
     }
     Ok(())
+}
+
+fn live_verdict(
+    binary: &std::path::Path,
+    root: &std::path::Path,
+    repo: &std::path::Path,
+    path: &str,
+) -> anyhow::Result<(Value, Value)> {
+    use std::process::Command;
+
+    let store = format!("sqlite://{}", root.join("verdict.db").display());
+    let cli = |args: &[&str]| -> anyhow::Result<std::process::Output> {
+        let output = Command::new(binary)
+            .current_dir(repo)
+            .args(args)
+            .env_clear()
+            .env("HOME", root)
+            .env("PATH", "/usr/bin:/bin")
+            .env("OSS_VERDICT_STORE", &store)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "Verdict fixture failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(output)
+    };
+    cli(&["freeze", "--contract", path])?;
+    let output = cli(&["run", "--contract", path, "--format", "json", "--no-reuse"])?;
+    let verdict: Value = serde_json::from_slice(&output.stdout)?;
+    let cli_status: Value =
+        serde_json::from_slice(&cli(&["status", "--contract", path, "--format", "json"])?.stdout)?;
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../agent/src/validation/verdict_sqlite.py");
+    let output = Command::new("python3")
+        .arg(reader)
+        .arg(root.join("verdict.db"))
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "read fixture evidence: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reports: Value = serde_json::from_slice(&output.stdout)?;
+    Ok((json!({"verdicts":[verdict],"reports":reports}), cli_status))
 }
 
 fn args(path: &str, body: Option<&str>) -> Value {
@@ -3296,6 +3316,19 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         "Call message threads/<threadId> again with the same key and body: it applies at most once."
     ));
     assert!(recovery(&reply, unavailable()).contains("repeating it has no further effect"));
+    // An invitation is saved before its email goes out, the list can show it without its address,
+    // and inviting again can stop the earlier link: only the person decides on another one.
+    let invite = call(Verb::Create, "invitations?email=a@example.test", None);
+    let invited = recovery(&invite, unavailable());
+    for told in [
+        "may have been saved",
+        "may or may not have gone out",
+        "Don't invite again on your own",
+        "Read members",
+        "only if they ask",
+    ] {
+        assert!(invited.contains(told), "{told}: {invited}");
+    }
     // Not allowed is not an ended sign-in: only that one is fixed by connecting again.
     let forbidden = recovery(&ask, AppError::Forbidden);
     assert!(

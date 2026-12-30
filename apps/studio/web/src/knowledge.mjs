@@ -1,4 +1,4 @@
-import { splitFrontmatter } from "./markdown.mjs";
+import { EMPHASIS_MARKS, readOutsideCode, splitFrontmatter } from "./markdown.mjs";
 import { threadUrl } from "./navigation.mjs";
 // Hash routes for the Knowledge page: #knowledge&project=<id>&doc=<id>[&version=<revision>].
 // A document always opens on its current version. `version` opens its version history at that
@@ -133,12 +133,12 @@ export function documentFacts(content) {
   return { type: meta.type || null, standing: STATUS_STANDING[meta["supabuild.status"]] || "reference" };
 }
 
-/** A snippet as one plain line: links, emphasis, code ticks and heading or quote marks drop out. */
+/** A snippet as one plain line: links, emphasis, code ticks and heading or quote marks drop out; code reads as written. */
 export function plainExcerpt(text) {
-  return String(text || "")
+  return readOutsideCode(String(text || ""), prose => prose
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[`*_~]+/g, "")
-    .replace(/^\s*(?:#{1,6}|>)+\s*/gm, "")
+    .replace(EMPHASIS_MARKS, "")
+    .replace(/^\s*(?:#{1,6}|>)+\s*/gm, ""))
     .replace(/\s+/g, " ")
     .trim();
 }

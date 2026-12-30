@@ -70,6 +70,9 @@ async fn endpoint_claim(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let broker = tokio::spawn(async move {
         axum::serve(listener, axum::Router::new().route("/capabilities", axum::routing::post(|| async {
             axum::Json(json!({"openaiCompatible":{"transports":["chat","responses"],"publicAddressesOnly":true}}))
+        })).route("/endpoints/models", axum::routing::post(|axum::Json(asked): axum::Json<Value>| async move {
+            assert_eq!(asked, json!({"base_url":"https://models.example/v1","api_key":"endpoint-fixture-key"}));
+            axum::Json(json!({"models":[{"id":"fixture-model","name":"fixture-model","contextWindowTokens":131_072}]}))
         }))).await.unwrap();
     });
     unsafe {
@@ -96,6 +99,53 @@ async fn endpoint_claim(pool: sqlx::PgPool) -> anyhow::Result<()> {
         catalog_for(&claims.state, actor, claims.provider).await?["models"][0]["id"],
         "fixture-model"
     );
+    // The connection was saved with its model ids and no size. Its server states the size, and
+    // the conversation gets it without anybody saving the connection again.
+    let context = crate::intelligence::budgets::scoped(&claims.state, &claims.scope)
+        .await?
+        .1;
+    let native = selection::native(
+        &claims.state,
+        &context,
+        &json!({"role":"discovery","endpointCapable":true}),
+    )
+    .await?;
+    assert_eq!(native["selection"]["modelId"], "fixture-model");
+    assert_eq!(native["selection"]["contextWindowTokens"], 131_072);
+    catalog::set_for_test(json!([
+        {"id":"openai/fixture-model","context_length":200_000,"supported_parameters":["tools"]}
+    ]))
+    .await;
+    // Every other provider keeps the size the model list gives it: even with this connection
+    // and this model id, the server's own size is not used.
+    for provider in [
+        ModelProvider::OpenAi,
+        ModelProvider::OpenRouter,
+        ModelProvider::Anthropic,
+    ] {
+        let other = Selection {
+            provider,
+            model_id: "fixture-model".into(),
+            base_url: None,
+            transport: None,
+            context_window_tokens: None,
+            context_window_unavailable: false,
+            connection_id: claims.provider,
+            connection_revision: native["selection"]["connectionRevision"].as_i64().unwrap(),
+            work: "discovery",
+            personal: false,
+            personal_connection: false,
+            personal_model: false,
+            reasoning_effort: None,
+            max_output_tokens: None,
+        };
+        let window = selection::window(&claims.state, actor, &other).await;
+        assert_ne!(window.tokens(), Some(131_072), "{}", provider.as_str());
+        assert_eq!(
+            window,
+            catalog::advertised_window(provider.as_str(), &other.model_id).await
+        );
+    }
     for (transport, route) in [("chat", "openai.chat"), ("responses", "openai.responses")] {
         sqlx::query("UPDATE provider_connections SET public_config=jsonb_set(public_config,'{transport}',$2::jsonb) WHERE id=$1")
             .bind(claims.provider).bind(json!(transport)).execute(&pool).await?;
@@ -266,6 +316,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         instance,
         "a participant's turn never uses the starter's personal provider"
     );
+    // A failed turn sends a person to their own choice only where that choice serves them.
+    let serves = |person| selection::own_choice_serves(&pool, conversation, person);
+    assert!(
+        serves(actor).await?,
+        "the starter's own choice serves Chief"
+    );
+    assert!(
+        !serves(Uuid::new_v4()).await?,
+        "a person outside the organization is not told how the conversation runs"
+    );
+    sqlx::query("UPDATE agent_conversations SET isolated=true WHERE id=$1")
+        .bind(conversation)
+        .execute(&pool)
+        .await?;
+    assert!(
+        !serves(actor).await?,
+        "isolated work runs on the instance's choice, so an administrator changes it"
+    );
+    sqlx::query("UPDATE agent_conversations SET isolated=false WHERE id=$1")
+        .bind(conversation)
+        .execute(&pool)
+        .await?;
     let request = json!({"scope":scope,"hostedBroker":true,"callId":Uuid::new_v4(),
         "requestHash":"a".repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
         "inputBytes":500,"requestedOutputTokens":100});

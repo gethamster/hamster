@@ -16,6 +16,7 @@
 //!   sends nothing: the work shows on the app's Home. The organization's direct-message switch
 //!   is not a gate. An unlinked chat user gets nothing.
 use super::{Install, Message, install, worker};
+use crate::chat::status::Status;
 
 mod ended;
 mod settled;
@@ -1056,8 +1057,9 @@ pub(crate) fn settles(event: &Value) -> Vec<(&'static str, Uuid, Option<Vec<Stri
                         .collect();
                     closed.push(("thread_question", thread, Some(open)));
                 }
-                // Nobody can answer a stopped delivery's question.
-                if change == "stopped" {
+                // Nobody can answer a stopped delivery's question. A merge ends the work only once
+                // every repository's change is merged, and then no "stopped" event follows it.
+                if change == "stopped" || (change == "merged" && data["state"] == "stopped") {
                     closed.push(("thread_question", thread, None));
                 }
                 if matches!(change, "approved" | "merged" | "rejected") {
@@ -1171,6 +1173,12 @@ const MENTION_ANSWERED: &str = "EXISTS(SELECT 1 FROM thread_activity e JOIN thre
       AND ((a.kind='picked_up' AND a.subject_kind='entry' AND a.subject_id=e.id::text) \
         OR (a.kind='comment' AND a.created_at>e.created_at \
           AND (a.data->>'via' IN ('studio','slack') OR a.data->'replyTo'->>'entryId'=e.id::text))))";
+
+/// A thread question nobody can answer any more: it is answered in Hamster
+/// (`chat_prompts.request_id` is `team_questions.id`), or its thread's delivery stopped.
+const QUESTION_SETTLED: &str = "(EXISTS(SELECT 1 FROM team_questions q WHERE q.id::text=p.request_id AND q.thread_id=p.target_id \
+      AND q.answered_at IS NOT NULL) \
+    OR EXISTS(SELECT 1 FROM team_work w WHERE w.thread_id=p.target_id AND w.state='stopped'))";
 
 /// The linked member a chat connection belongs to: (install, chat user, whether their Slack
 /// profile is all, whether direct messages reach them).
@@ -1340,14 +1348,38 @@ pub(crate) async fn record(
         closing.push(("approval", thread, None, change_id));
     }
     let pending_stale_before = chrono::Utc::now().timestamp() - PENDING_STALE_SECS;
+    // Nobody answered a question that ended, or that Chief put aside for other words: its card
+    // closes with the plain ending. A failed ask leaves the card of an ended question, where a
+    // click still carries the conversation on (`ended`).
+    let question = |unanswered: &str| {
+        format!(
+            "(p.kind='discovery_input' AND EXISTS(SELECT 1 FROM intelligence_native_inputs i \
+               WHERE i.conversation_id=p.target_id AND i.input_request_id=p.request_id AND {unanswered}))"
+        )
+    };
+    let ended = question(crate::integrations::conversations::questions::ENDED);
+    let put_aside = question("i.state='resolved' AND i.reply_operation_id IS NULL");
+    let ended_outcome = ended::outcome(event["eventId"].as_str().unwrap_or_default());
     for (kind, target, open, only_change) in closing {
+        // A merge ends a delivery's question; it was not approved, so its card says it is closed.
+        let outcome = if kind == "thread_question" && merged {
+            let mut closed = outcome.clone();
+            if let Some(fields) = closed.as_object_mut() {
+                fields.remove("answer");
+            }
+            closed["note"] = json!("No longer open.");
+            closed
+        } else {
+            outcome.clone()
+        };
         // Leave an open prompt alone while a non-stale Slack click is in flight (for example,
         // while Chief's workspace is cold-starting) so a concurrent sweep cannot flip the card
         // to "Answered in Hamster" before the click settles or fails.
         sqlx::query(&format!(
             "UPDATE chat_prompts p \
-             SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$6::jsonb),updated_at=now() \
+             SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',CASE WHEN {ended} OR {put_aside} THEN $12::jsonb ELSE $6::jsonb END),updated_at=now() \
              WHERE p.install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 \
+               AND NOT ($13 AND {ended}) \
                AND ((state='open' AND (NOT detail ? 'pending' OR COALESCE((detail->'pending'->>'at')::bigint, 0) < $8)) \
                     OR ($7 AND kind='approval' AND state='closed')) \
                AND ($5::text[] IS NULL OR NOT request_id=ANY($5)) \
@@ -1366,6 +1398,8 @@ pub(crate) async fn record(
         .bind(only_change)
         .bind(kind == "review" && event["data"]["change"] == "withdrawn" && event["data"]["standing"] == "gone")
         .bind(recipient)
+        .bind(&ended_outcome)
+        .bind(event["data"]["change"] == "failed")
         .execute(&state.pool)
         .await?;
     }
@@ -3683,7 +3717,11 @@ const SUMMARY_REFRESH_MINUTES: i32 = 5;
 const SUMMARY_LINES: usize = 5;
 /// A summary line quotes this much of the newest message, or three lines, cut at a word.
 const SUMMARY_QUOTE_CHARS: usize = 280;
-pub(crate) const CAUGHT_UP: &str = "All caught up ✓";
+pub(super) const CAUGHT_UP: &str = "All caught up";
+
+pub(crate) fn caught_up() -> String {
+    format!("{CAUGHT_UP} {}", Status::Done.icon())
+}
 
 /// The words a member types in the DM to see what waits. Anything else goes to the agent.
 const PENDING_WORDS: [&str; 10] = [
@@ -4127,6 +4165,7 @@ async fn prepare_waiting(
         "SELECT p.kind,p.target_id,p.detail FROM chat_prompts p WHERE p.install_id=$1 AND p.external_user_id=$2 \
          AND p.state='open' AND p.kind IN ('thread_question','discovery_input','proposal','review','approval','comment_mention') \
          AND (p.kind<>'comment_mention' OR NOT {MENTION_ANSWERED}) \
+         AND (p.kind<>'thread_question' OR NOT {QUESTION_SETTLED}) \
          AND (p.kind<>'review' OR ($4 AND {REVIEW_RECIPIENT})) ORDER BY created_at DESC"
     ))
     .bind(install).bind(user).bind(grant.actor_id).bind(reviews).fetch_all(&state.pool).await?;
@@ -4249,7 +4288,7 @@ impl PreparedWaiting {
                     text: match see {
                         Some(home) => in_supabuild(&format!("See what needs you{home}"), origin),
                         None if visible.incomplete => REVIEWS_UNAVAILABLE.into(),
-                        None => CAUGHT_UP.into(),
+                        None => caught_up(),
                     },
                     total: 0,
                     messages,
@@ -6134,7 +6173,7 @@ pub(super) async fn route_reply(
             && !prompt_options(&p.detail).is_empty()
             && presence_check(&message.text)
     }) && let Some(asked) = &prompt
-        && !ended::is_over(state, asked, message).await?
+        && !ended::is_over(state, asked).await?
     {
         return Ok(Some(
             "Yes, I'm here. The choices above are still open.".into(),
@@ -6349,12 +6388,14 @@ pub(super) async fn route_reply(
                 )
                 .await?;
                 // Words under questions the thread no longer waits on are an ordinary message.
-                // Only a choice one of them offered is still meant for it.
+                // Only a choice that an ended one offered is still meant for it: it carries the
+                // conversation on (`ended::reply`). A question the thread stopped following takes
+                // no words from here, because nobody would post what Chief says to the answer.
                 let (mut over, mut asking) = (Vec::new(), Vec::new());
                 for row in open_rows {
-                    if ended::is_over(state, &row, message).await? {
+                    if ended::is_ended(state, &row).await? {
                         over.push(row);
-                    } else {
+                    } else if !ended::is_over(state, &row).await? {
                         asking.push(row);
                     }
                 }
@@ -7139,6 +7180,11 @@ pub(crate) async fn click(
         if !sentence.is_empty() {
             worker::tell(install, &message, &sentence).await?;
         }
+        return Ok(true);
+    }
+    if ended::is_over(state, &prompt).await? {
+        let sentence = ended::refuse_click(state, install, &prompt, event_id).await?;
+        worker::tell(install, &message, sentence).await?;
         return Ok(true);
     }
     if prompt.kind == "overflow" && click.option == SHOW {

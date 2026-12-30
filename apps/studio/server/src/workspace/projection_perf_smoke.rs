@@ -463,7 +463,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 }
 
 /// Authenticate an additional viewer via `/auth/smoke` and grant them `Read only` on `org`.
-async fn seed_second_viewer(
+pub(super) async fn seed_second_viewer(
     auth_app: &axum::Router,
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -526,7 +526,7 @@ async fn seed_second_viewer(
     Ok((user_id, cookie))
 }
 
-async fn get_thread_http(
+pub(super) async fn get_thread_http(
     app: &axum::Router,
     thread: Uuid,
     cookie: &str,
@@ -917,6 +917,19 @@ async fn postgres_private_discussion_and_restricted_doc_no_leak() -> anyhow::Res
         .execute(&pool)
         .await?;
 
+        // The receipt of a private message leaves nothing on the thread everybody shares.
+        let shared = "SELECT version,updated_at,data->'backend'->'contextAgent'->>'resourceId' FROM resources WHERE id=$1";
+        type Shared = (i64, chrono::DateTime<chrono::Utc>, Option<String>);
+        let before: Shared = sqlx::query_as(shared).bind(thread).fetch_one(&pool).await?;
+        super::record_backend_state(
+            &state,
+            org,
+            thread,
+            &json!({"backend":{"contextAgent":{"resourceId":private_disc,"receipt":{"status":"accepted"}}}}),
+        )
+        .await?;
+        let after: Shared = sqlx::query_as(shared).bind(thread).fetch_one(&pool).await?;
+        assert_eq!(before, after, "a private receipt must not move the shared thread");
         let (st_a2, etag_a2, _) =
             get_thread_http(&app, thread, &cookie_a, Some(&etag_a1)).await?;
         assert_eq!(st_a2, StatusCode::OK, "viewer A must see private discussion mutation");
@@ -997,6 +1010,20 @@ async fn postgres_private_discussion_and_restricted_doc_no_leak() -> anyhow::Res
         assert!(!raw_b3.contains("Restricted secret body v2."));
         assert!(!raw_b3.contains("SECRET_REVIEW_COMMENT"));
 
+        // A message in a discussion everybody can read still moves the thread, so it rises in
+        // the list and doesn't count as quiet.
+        super::record_backend_state(
+            &state,
+            org,
+            thread,
+            &json!({"backend":{"contextAgent":{"resourceId":public_disc,"receipt":{"status":"accepted"}}}}),
+        )
+        .await?;
+        let open: Shared = sqlx::query_as(shared).bind(thread).fetch_one(&pool).await?;
+        assert_eq!(open.0, after.0 + 1);
+        assert!(open.1 > after.1);
+        assert_eq!(open.2, Some(public_disc.to_string()));
+
         Ok(())
     })
     .await
@@ -1041,14 +1068,14 @@ async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Resul
         let thread: Uuid = serde_json::from_value(created["id"].clone())?;
         let (actor_b, cookie_b) = seed_second_viewer(&auth_app, &pool, org, "fast304-reader").await?;
 
-        // 1. Initial GET returns 200 OK with fast-path stamp ETag (`W/"s1:..."`).
+        // 1. Initial GET returns 200 OK with fast-path stamp ETag (`W/"s2:..."`).
         let (st1, etag1, body1_bytes) = get_thread_http(&app, thread, &cookie_a, None).await?;
         assert_eq!(st1, StatusCode::OK);
         let etag1 = etag1.expect("ETag present");
         let body1_json: serde_json::Value = serde_json::from_slice(&body1_bytes)?;
         let body_etag1 = super::thread_etag(&body1_json)?;
         assert!(
-            etag1.starts_with("W/\"s1:"),
+            etag1.starts_with("W/\"s2:"),
             "eligible thread should emit fast-path stamp ETag, got {etag1}"
         );
 
@@ -1216,6 +1243,67 @@ async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Resul
         let (st_b_hit, _, _) = get_thread_http(&app, thread, &cookie_b, Some(&etag_b1)).await?;
         assert_eq!(st_b_hit, StatusCode::NOT_MODIFIED);
 
+        // A discussion opened on the thread is open to every reader: it moves the thread.
+        let version = "SELECT version FROM resources WHERE id=$1";
+        let open_discussion = |operation: &str, payload: serde_json::Value| {
+            super::commands::execute_member(
+                &state,
+                actor_a,
+                thread,
+                super::Command {
+                    operation_id: operation.into(),
+                    action: "create_discussion".into(),
+                    expected_version: None,
+                    payload,
+                },
+            )
+        };
+        let v0: i64 = sqlx::query_scalar(version).bind(thread).fetch_one(&pool).await?;
+        let created = open_discussion("fast304-discussion", json!({"title":"First side talk"})).await?;
+        let parent: Uuid = serde_json::from_value(created["discussions"][0]["id"].clone())?;
+        let v1: i64 = sqlx::query_scalar(version).bind(thread).fetch_one(&pool).await?;
+        assert_eq!(v1, v0 + 1);
+        let (status, seen, bytes) = get_thread_http(&app, thread, &cookie_b, Some(&etag_b1)).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(String::from_utf8(bytes)?.contains("First side talk"));
+
+        // Once closed to Viewer B, a discussion opened under it moves nothing they can see.
+        let deny = "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT gen_random_uuid(),$1,$2,'user',$3,id,'deny' FROM authz_roles WHERE org_id=$1 AND name='Read only'";
+        sqlx::query(deny).bind(org).bind(parent).bind(actor_b).execute(&pool).await?;
+        let (status, closed, bytes) = get_thread_http(&app, thread, &cookie_b, seen.as_deref()).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!String::from_utf8(bytes)?.contains("First side talk"));
+        let closed = closed.expect("closed tag");
+        open_discussion("fast304-nested", json!({"title":"Second side talk","parentId":parent})).await?;
+        let v2: i64 = sqlx::query_scalar(version).bind(thread).fetch_one(&pool).await?;
+        assert_eq!(v2, v1);
+        let unchanged = (StatusCode::NOT_MODIFIED, Some(closed.clone()), vec![]);
+        assert_eq!(get_thread_http(&app, thread, &cookie_b, Some(&closed)).await?, unchanged);
+
+        // Their next poll takes the short way, like everybody else's.
+        reset_pg_stats(&pool).await?;
+        assert_eq!(get_thread_http(&app, thread, &cookie_b, Some(&closed)).await?, unchanged);
+        assert!(count_pg_stats(&pool).await?.0 <= 8, "a restricted poll must take the short way");
+
+        // A server that no longer has the tag (a restart, a full map) finds the same one again.
+        super::KNOWN_TAGS.lock().unwrap().remove(&(actor_b, thread));
+        assert_eq!(get_thread_http(&app, thread, &cookie_b, Some(&closed)).await?, unchanged);
+
+        // A rule that runs out changes what they see without any write on the thread.
+        sqlx::query("UPDATE authz_grants SET expires_at=now()-interval '1 second' WHERE resource_id=$1 AND subject_id=$2")
+            .bind(parent).bind(actor_b).execute(&pool).await?;
+        let (status, granted, bytes) = get_thread_http(&app, thread, &cookie_b, Some(&closed)).await?;
+        assert_eq!(status, StatusCode::OK);
+        let raw = String::from_utf8(bytes)?;
+        assert!(raw.contains("First side talk") && raw.contains("Second side talk"));
+        assert_ne!(granted.as_ref(), Some(&closed));
+        sqlx::query("UPDATE authz_grants SET expires_at=NULL WHERE resource_id=$1 AND subject_id=$2")
+            .bind(parent).bind(actor_b).execute(&pool).await?;
+        let (status, revoked, bytes) = get_thread_http(&app, thread, &cookie_b, granted.as_deref()).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!String::from_utf8(bytes)?.contains("side talk"));
+        assert_eq!(revoked.as_ref(), Some(&closed));
+
         // Upgrade Viewer B from Read only -> Contributor: must invalidate 304!
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
             .bind(Uuid::new_v4())
@@ -1223,10 +1311,10 @@ async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Resul
             .bind(actor_b)
             .execute(&pool)
             .await?;
-        let (st_b2, etag_b2, bytes_b2) = get_thread_http(&app, thread, &cookie_b, Some(&etag_b1)).await?;
+        let (st_b2, etag_b2, bytes_b2) = get_thread_http(&app, thread, &cookie_b, Some(&closed)).await?;
         assert_eq!(st_b2, StatusCode::OK, "permission change must invalidate 304");
         let etag_b2 = etag_b2.expect("etag_b2");
-        assert_ne!(etag_b1, etag_b2);
+        assert_ne!(closed, etag_b2);
         let json_b2: serde_json::Value = serde_json::from_slice(&bytes_b2)?;
         assert_eq!(json_b2["permissions"]["comment"], json!(true));
 
@@ -1250,7 +1338,7 @@ async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Resul
         assert_eq!(st_tw, StatusCode::OK, "active execution must invalidate fast-path 304");
         let etag_tw = etag_tw.expect("etag_tw");
         assert!(
-            !etag_tw.starts_with("W/\"s1:"),
+            !etag_tw.starts_with("W/\"s2:"),
             "active execution must bypass fast-path stamp ETag, got {etag_tw}"
         );
 

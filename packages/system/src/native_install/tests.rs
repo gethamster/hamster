@@ -465,7 +465,10 @@ fn an_initializer_that_keeps_failing_still_fails_the_start() -> Result<()> {
         config: None,
     };
     let error = run("install", &options).unwrap_err();
-    assert!(format!("{error:#}").contains("native service initialization failed"));
+    assert!(format!("{error:#}").contains(&format!(
+        "native service initialization failed; inspect private log at {}",
+        options.state.join("service-initialize.log").display()
+    )));
     let attempts: u32 = fs::read_to_string(options.state.join("data/attempts"))?
         .trim()
         .parse()?;
