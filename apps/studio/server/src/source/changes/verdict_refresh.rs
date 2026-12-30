@@ -55,7 +55,7 @@ fn shown(count: i64, cause: &str) -> String {
         cause.to_owned()
     } else {
         format!(
-            "This check failed {count} times for the same reason. Hamster tries again later, or you can try again now. {cause}"
+            "This check failed {count} times for the same reason. Hamster tries again after a later merge into main. “Try again” starts it at once. {cause}"
         )
     };
     text.chars().take(500).collect()
@@ -369,7 +369,7 @@ pub(crate) mod tests {
         let failure = failure_of(&mut tx, id).await?.unwrap();
         assert_eq!(
             failure,
-            "This check failed 3 times for the same reason. Hamster tries again later, or you can try again now. no access"
+            "This check failed 3 times for the same reason. Hamster tries again after a later merge into main. “Try again” starts it at once. no access"
         );
         // Main moves twice more: the check rests at each new head and still says why.
         for (from, head) in [("m3", "m4"), ("m4", "m5")] {
