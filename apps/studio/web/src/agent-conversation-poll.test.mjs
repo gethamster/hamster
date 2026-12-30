@@ -614,8 +614,9 @@ test("the thread page learns which key was refused, and forgets it when the next
     { type: "turn.started", meta: { id: "start" }, data: { turnId: "t" } },
     { type: "step.started", meta: { id: "step" }, data: { turnId: "t", stepIndex: 0, modelId: "openai/stand-in-1" } },
     { type: "turn.failed", meta: { id: "failed", at: "2026-12-30T10:00:00.000Z" }, data: { turnId: "t", code: "MODEL_CALL_FAILED",
-      details: { statusCode: 401, upstreamType: "authentication_error" },
-      failure: { success: false, code: "model_configuration_invalid", effect: "none", retryable: false } } },
+      // Only Studio's decision tells this 403 from one that is about something else.
+      details: { statusCode: 403, upstreamType: "invalid_request_error", keyRefused: true },
+      failure: { success: false, code: "model_call_rejected", effect: "none", retryable: false } } },
   ];
   let reads = [{ events: turn }, { events: [...turn, { type: "turn.started", meta: { id: "next" }, data: { turnId: "t2" } }] }];
   let tick;
@@ -631,7 +632,7 @@ test("the thread page learns which key was refused, and forgets it when the next
     setIntervalFn: (fn) => { tick = fn; return 1; }, clearIntervalFn: () => {},
   });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(told.at(-1).code, "model_configuration_invalid");
+  assert.equal(told.at(-1).code, "model_call_rejected");
   assert.deepEqual(told.at(-1).refusedKey, { provider: "openai", at: "2026-12-30T10:00:00.000Z" });
   tick();
   await new Promise((resolve) => setTimeout(resolve, 0));

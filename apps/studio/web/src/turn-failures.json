@@ -98,6 +98,18 @@
     "member": "The model server refused the key of a member's own connection.",
     "memberNext": "Only the person who connected it can replace the key, in Settings → Personal → Inference → Connections."
   },
+  "thread": [
+    ["Send a message to continue from the saved conversation", "Ask Chief to retry this thread"],
+    ["Send a message to continue", "Ask Chief to retry this thread"],
+    ["send a message to continue", "ask Chief to retry this thread"],
+    ["Send a message to try again", "Ask Chief to retry this thread"],
+    ["Send your message again", "Ask Chief to retry this thread"],
+    ["send your message again", "ask Chief to retry this thread"],
+    ["Change the request, then send it again", "Ask Chief to start a new thread with a changed request"],
+    ["Start a new conversation, or select another model", "Ask Chief to start a new thread with a changed request"],
+    ["This conversation does not fit", "This thread does not fit"],
+    ["Start a new conversation with a short message", "Ask Chief to start a new thread with a smaller request"]
+  ],
   "unknown": {
     "code": "turn_failed",
     "reason": "Hamster stopped before it finished.",

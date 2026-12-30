@@ -376,7 +376,7 @@ try {
       await consumed(fixture, event('turn.started', `${name}-turn`));
       await consumed(fixture, event('step.started', `${name}-turn`, { stepIndex: 0, modelId: 'openai/stand-in-1' }));
       await consumed(fixture, event('turn.failed', `${name}-turn`, { code: 'MODEL_CALL_FAILED', message: 'Invalid API key sk-made-up',
-        details: { errorId: name, statusCode: 401, upstreamType: 'authentication_error', upstreamMessage: 'Invalid API key sk-made-up' },
+        details: { errorId: name, statusCode: 401, upstreamType: 'authentication_error', upstreamMessage: 'Invalid API key sk-made-up', keyRefused: true },
         failure: { success: false, code: 'model_configuration_invalid', effect: 'none', retryable: false } }));
       const shown = next ? `${named} ${next}` : `${today.reason} ${today.next}`;
       await failedTurn.filter({ hasText: `${shown} (Error ${name})` }).waitFor();

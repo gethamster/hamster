@@ -129,7 +129,8 @@ sequence. Every agent conversation belongs to a project or a thread, so a run re
 project's Chief workspace sandbox like any session, never on the host: dispatch picks
 the live project of the run's newest evidence that the owner can still read (else that of
 other evidence that waits; an archived project takes no message, so an owner whose evidence is
-all in archived projects gets no run and uses up no attempt) and sends a
+all in archived projects, or in ones they can no longer read, gets no run and uses up no
+attempt) and sends a
 System-sourced instruction message to the owner's private, isolated
 `memory-dream:<project>` conversation there;
 the agent calls `memory.dream_snapshot` and then `memory.dream_propose` once. Only

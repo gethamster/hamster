@@ -5045,6 +5045,9 @@ CREATE TABLE public.verdict_refresh_jobs (
     running_binding uuid,
     failure text,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    repeated_failure text,
+    repeated_count bigint DEFAULT 0 NOT NULL,
+    repeated_at timestamp with time zone,
     CONSTRAINT verdict_refresh_jobs_check CHECK (((running_head IS NULL) = (running_freeze_id IS NULL))),
     CONSTRAINT verdict_refresh_jobs_check1 CHECK (((running_head IS NULL) = (running_attempt IS NULL))),
     CONSTRAINT verdict_refresh_jobs_check2 CHECK (((running_head IS NULL) = (running_binding IS NULL)))

@@ -2318,16 +2318,20 @@ pub(crate) async fn native(
                 .fetch_optional(&mut *tx)
                 .await?;
         if active.is_none() {
-            let held: Option<Uuid> = sqlx::query_scalar(serving)
+            // A sandbox asks as soon as its agent serves, a moment before its owner says so
+            // (`ready`). It is given no job yet, not refused.
+            let current: Option<Uuid> = sqlx::query_scalar("SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active')")
                 .bind(binding.id)
                 .fetch_optional(&mut *tx)
                 .await?;
-            return held.map(|_| json!({"job":null})).ok_or(AppError::Forbidden);
+            return current
+                .map(|_| json!({"job":null}))
+                .ok_or(AppError::Forbidden);
         }
         // A previous generation cannot safely replay an interrupted check. Keep its
         // failure visible; if the head moved, only the newer target remains eligible.
-        sqlx::query("UPDATE verdict_refresh_jobs j SET failure=CASE WHEN j.desired_head=j.running_head AND j.freeze_id=j.running_freeze_id THEN 'The Verdict check was interrupted. Try again.' ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() FROM source_submissions s WHERE s.id=j.submission_id AND s.thread_id=$1 AND j.running_binding IS NOT NULL AND j.running_binding<>$2 AND NOT EXISTS(SELECT 1 FROM team_delivery_bindings old WHERE old.id=j.running_binding AND old.state='active')")
-            .bind(thread).bind(binding.id).execute(&mut *tx).await?;
+        crate::source::changes::verdict_refresh::fail_interrupted(&mut tx, thread, binding.id)
+            .await?;
         let prior: Option<(Uuid, String, String, Uuid)> = sqlx::query_as("SELECT j.submission_id,j.running_head,j.running_freeze_id,j.running_attempt FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=$1 AND j.running_binding=$2 ORDER BY j.updated_at LIMIT 1 FOR UPDATE OF j")
             .bind(thread).bind(binding.id).fetch_optional(&mut *tx).await?;
         let mut claimed = prior.map(|(submission, head, freeze, attempt)| json!({"submissionId":submission,"head":head,"freeze":freeze,"attemptId":attempt,"replay":true}));
@@ -5751,7 +5755,8 @@ fn lifecycle(history: &Value, delivered: usize, received: Option<usize>) -> &'st
 /// environment recovery notices. A later turn boundary makes an old error stale.
 /// The agent writes the event, and its `message` may be a provider's upstream text, so the
 /// line is the failure's typed sentence (`TurnFailure`), never that text. Every member of the
-/// thread reads the line, so a refused key says that an admin can replace it.
+/// thread reads the line, so a refused key says that an admin can replace it. A failed thread
+/// takes no message, so a next step that sends one becomes the retry.
 pub(crate) async fn failure_line(
     state: &AppState,
     conversation: Uuid,
@@ -5772,7 +5777,10 @@ pub(crate) fn observed_failure(history: &Value) -> Option<String> {
 
 fn execution_failed(failed: Option<studio_core::turn_failure::TurnFailure>) -> String {
     match failed {
-        Some(failed) => format!("Delivery execution failed: {}", failed.sentence_with_id()),
+        Some(mut failed) => {
+            failed.on_thread();
+            format!("Delivery execution failed: {}", failed.sentence_with_id())
+        }
         None => "Delivery execution failed.".into(),
     }
 }
@@ -6087,8 +6095,8 @@ mod tests {
         };
         let line = |sentence: &str| Some(format!("Delivery execution failed: {sentence}"));
         let fixed =
-            line("A model call failed. The work before it stands. Send a message to continue.");
-        let unknown = line("Hamster stopped before it finished. Send a message to continue.");
+            line("A model call failed. The work before it stands. Ask Chief to retry this thread.");
+        let unknown = line("Hamster stopped before it finished. Ask Chief to retry this thread.");
         // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
             failed(
@@ -6171,7 +6179,7 @@ mod tests {
         assert_eq!(
             failed("credential_unavailable").as_deref(),
             Some(
-                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Hamster installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Ask Chief to retry this thread. If it fails again, ask the people who run this Hamster installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
             )
         );
         // Only the code itself: text around it is the agent's and reads as a failed call.
@@ -6182,7 +6190,7 @@ mod tests {
             assert_eq!(
                 failed(message).as_deref(),
                 Some(
-                    "Delivery execution failed: A model call failed. The work before it stands. Send a message to continue. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                    "Delivery execution failed: A model call failed. The work before it stands. Ask Chief to retry this thread. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
                 ),
                 "{message}"
             );

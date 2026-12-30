@@ -133,20 +133,10 @@ function turnModel(events, before, turnId) {
 
 /** The failures a refused key can have, by their code. */
 const KEY_FAILURES = ["model_configuration_invalid", "model_call_rejected"];
-/** How a model server's answer says that it does not know the key. */
-const KEY_REFUSALS = ["invalid_api_key", "invalid api key", "incorrect api key"];
 
-/** Whether the model server refused the key of the failed call, by the same rule as Studio's
- * `key_refused`: a 401 always, a 403 only when the server's answer names the key. The answer is
- * only read here, never shown. */
-function keyRefused(data) {
-  const details = data?.details;
-  const status = details?.statusCode ?? data?.failure?.upstreamStatus;
-  if (status !== 403) return status === 401;
-  return details?.upstreamType === "authentication_error" ||
-    [details?.upstreamMessage, details?.responseBodySnippet].some(answer => typeof answer === "string" &&
-      KEY_REFUSALS.some(words => answer.toLowerCase().includes(words)));
-}
+/** Whether the model server refused the key of the failed call. Studio decides it from the
+ * server's answer (`failed_event::key_refused`) and sends the page only the decision. */
+const keyRefused = data => data?.details?.keyRefused === true;
 
 /** A turn's failure, its rate limit naming the model the turn asked by its id; `model` is that
  * model's reference, for a reader that looks up its display name (`namedModel`). `refusedKey`
@@ -182,6 +172,13 @@ export function namedConnection(sentence, answer) {
   const own = KEY_FAILURES.map(code => `${READER_SENTENCES[code].reason} ${READER_SENTENCES[code].next}`)
     .find(text => sentence.startsWith(text));
   return own ? `${answer.reason} ${answer.next}${sentence.slice(own.length)}` : sentence;
+}
+
+/** The sentence for a failed thread: such a thread takes no message, so a step that sends one, or
+ * starts a conversation, becomes what a person asks Chief for, as Studio's
+ * `TurnFailure::on_thread` says it. */
+export function onFailedThread(sentence) {
+  return turnFailures.thread.reduce((said, [conversation, thread]) => said.replace(conversation, thread), sentence);
 }
 
 /** The words of a rate limit's sentence that link to the model choice in Settings. */

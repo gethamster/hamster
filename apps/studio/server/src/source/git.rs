@@ -1,7 +1,12 @@
 //! Source-side Git operations never execute repository hooks or source code.
 use super::git_mirror;
 use crate::error::{AppError, AppResult};
-use std::{collections::HashMap, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -20,22 +25,46 @@ enum Storage {
     Mirror(git_mirror::MirrorLease),
 }
 
+/// What a checkout in a persistent mirror needs from Studio's configuration. A test passes
+/// its own, so tests that run side by side share no mirror cache and no credential.
+#[derive(Clone)]
+struct MirrorSettings {
+    token: String,
+    cache_root: PathBuf,
+    fetch_depth: u64,
+}
+impl MirrorSettings {
+    fn configured() -> AppResult<Self> {
+        Ok(Self {
+            token: our_git_token()?,
+            cache_root: git_mirror::cache_root(),
+            fetch_depth: git_mirror::fetch_depth(),
+        })
+    }
+}
+
 pub(super) struct Checkout {
     storage: Storage,
     /// Ephemeral `remote.origin.url` passed via `GIT_CONFIG_KEY_1` for persistent
     /// bare mirrors so remote URLs are never written to `<mirror>/config`.
     remote: Option<String>,
     token: String,
+    /// Commits a cold mirror fetch asks for (`0`: all of them).
+    fetch_depth: u64,
 }
 impl Checkout {
     pub async fn empty(remote: &str) -> AppResult<Self> {
-        let token = our_git_token()?;
+        Self::empty_with_token(our_git_token()?, remote).await
+    }
+
+    async fn empty_with_token(token: String, remote: &str) -> AppResult<Self> {
         let checkout = Self {
             storage: Storage::Ephemeral(
                 tempfile::tempdir().map_err(|e| AppError::Internal(e.into()))?,
             ),
             remote: None,
             token,
+            fetch_depth: 0,
         };
         checkout
             .run(&["init", "--bare", "--quiet"], None, None)
@@ -46,9 +75,10 @@ impl Checkout {
         Ok(checkout)
     }
 
-    async fn mirror(remote: &str) -> AppResult<(Self, bool)> {
-        let token = our_git_token()?;
-        let lease = git_mirror::lock(remote).await?;
+    async fn mirror(settings: &MirrorSettings, remote: &str) -> AppResult<(Self, bool)> {
+        let lease =
+            git_mirror::lock_in_root(&settings.cache_root, remote, git_mirror::lock_timeout())
+                .await?;
         let warm = git_mirror::is_initialized_bare(lease.path());
         if !warm {
             git_mirror::ensure_disk_headroom(lease.root(), lease.key()).await?;
@@ -57,13 +87,23 @@ impl Checkout {
         let checkout = Self {
             storage: Storage::Mirror(lease),
             remote: Some(remote.to_owned()),
-            token,
+            token: settings.token.clone(),
+            fetch_depth: settings.fetch_depth,
         };
         Ok((checkout, warm))
     }
 
     pub async fn fetch(remote: &str, base: &str, branch: &str) -> AppResult<Self> {
-        let (mut checkout, warm) = Self::mirror(remote).await?;
+        Self::fetch_in(&MirrorSettings::configured()?, remote, base, branch).await
+    }
+
+    async fn fetch_in(
+        settings: &MirrorSettings,
+        remote: &str,
+        base: &str,
+        branch: &str,
+    ) -> AppResult<Self> {
+        let (mut checkout, warm) = Self::mirror(settings, remote).await?;
         checkout
             .fetch_refs_with_recovery(
                 warm,
@@ -86,7 +126,7 @@ impl Checkout {
         if !heads.iter().all(|sha| is_sha(sha)) {
             return Err(AppError::NotFound);
         }
-        let (mut checkout, warm) = Self::mirror(remote).await?;
+        let (mut checkout, warm) = Self::mirror(&MirrorSettings::configured()?, remote).await?;
         let args = landing::merge_tree_args(&heads);
         let (mut code, mut output) = checkout.exit(&args, None, None).await?;
         // Git also exits 1 for a missing object. A real conflict prints a tree.
@@ -130,7 +170,7 @@ impl Checkout {
             git_mirror::ensure_disk_headroom(lease.root(), lease.key()).await?;
         }
 
-        let depth_arg = match git_mirror::fetch_depth() {
+        let depth_arg = match self.fetch_depth {
             0 => None,
             depth => Some(format!("--depth={depth}")),
         };
@@ -231,7 +271,16 @@ impl Checkout {
         base: &str,
         branch: &str,
     ) -> AppResult<Option<Self>> {
-        let (mut checkout, mut warm) = Self::mirror(remote).await?;
+        Self::fetch_if_exists_in(&MirrorSettings::configured()?, remote, base, branch).await
+    }
+
+    async fn fetch_if_exists_in(
+        settings: &MirrorSettings,
+        remote: &str,
+        base: &str,
+        branch: &str,
+    ) -> AppResult<Option<Self>> {
+        let (mut checkout, mut warm) = Self::mirror(settings, remote).await?;
         let reference = format!("refs/heads/{branch}");
         let (code, refs, stderr) = checkout
             .exit_with_stderr(&["ls-remote", "--heads", "origin", &reference], None, None)
@@ -286,6 +335,7 @@ impl Checkout {
             ),
             remote: None,
             token: our_git_token()?,
+            fetch_depth: 0,
         };
         let references: Vec<String> = branches
             .iter()
@@ -634,7 +684,15 @@ pub(crate) async fn branch_subjects(
             "Studio cannot use this branch name. Enter a different branch.".into(),
         ));
     }
-    let (mut checkout, warm) = Checkout::mirror(remote).await?;
+    branch_subjects_in(&MirrorSettings::configured()?, remote, branch).await
+}
+
+async fn branch_subjects_in(
+    settings: &MirrorSettings,
+    remote: &str,
+    branch: &str,
+) -> AppResult<HashMap<String, (String, Vec<String>, String)>> {
+    let (mut checkout, warm) = Checkout::mirror(settings, remote).await?;
     let spec = format!("+refs/heads/{branch}:refs/heads/tip");
     checkout
         .fetch_refs_with_recovery(warm, &[&spec], false)
@@ -721,7 +779,13 @@ fn is_sha(value: &str) -> bool {
 pub(super) mod tests {
     use super::*;
 
-    static TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    fn mirror_settings(cache: &tempfile::TempDir, token: &str) -> MirrorSettings {
+        MirrorSettings {
+            token: token.to_owned(),
+            cache_root: cache.path().to_owned(),
+            fetch_depth: git_mirror::DEFAULT_FETCH_DEPTH,
+        }
+    }
 
     #[test]
     fn a_fetch_that_cannot_reach_our_git_is_unavailable_and_an_answer_is_not() {
@@ -746,17 +810,12 @@ pub(super) mod tests {
     /// never as a revision that changed.
     #[tokio::test]
     async fn a_fetch_from_our_git_that_is_down_is_unavailable() {
-        let _env_lock = TEST_ENV_LOCK.lock().await;
-        let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
-            "STUDIO_OUR_GIT_MERGE_TOKEN",
-        ]);
-        unsafe {
-            std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
-        }
+        let mirror_root = tempfile::tempdir().unwrap();
+        let settings = mirror_settings(&mirror_root, "source-review-fixture");
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let remote = format!("http://{}/git/repo.git", closed.local_addr().unwrap());
         drop(closed);
-        match Checkout::fetch(&remote, "main", "max/x").await {
+        match Checkout::fetch_in(&settings, &remote, "main", "max/x").await {
             Err(AppError::Unavailable(message)) => assert!(message.contains("can't be reached")),
             Err(other) => panic!("expected unavailable, got {other:?}"),
             Ok(_) => panic!("expected unavailable, got a checkout"),
@@ -1035,20 +1094,11 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn persistent_mirror_cold_warm_benchmark_concurrency_self_heal_and_no_credential_leak() {
-        // Build the multi-commit fixture before locking process env vars.
         let (repo_root, bare, work, base_sha, branch_sha) =
             build_multi_commit_bare_repo(120, 48 * 1024);
         let mirror_root = tempfile::tempdir().unwrap();
         let token = "secret-mirror-token-9999";
-        let _env_lock = TEST_ENV_LOCK.lock().await;
-        let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
-            "STUDIO_OUR_GIT_MERGE_TOKEN",
-            "STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR",
-        ]);
-        unsafe {
-            std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", token);
-            std::env::set_var("STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR", mirror_root.path());
-        }
+        let settings = mirror_settings(&mirror_root, token);
 
         let (remote, server, bytes_sent, _requests) =
             serve_git_http(repo_root.path().to_path_buf(), bare.clone(), token).await;
@@ -1057,7 +1107,9 @@ pub(super) mod tests {
         bytes_sent.store(0, std::sync::atomic::Ordering::SeqCst);
         let legacy_start = std::time::Instant::now();
         {
-            let legacy = Checkout::empty(&remote).await.unwrap();
+            let legacy = Checkout::empty_with_token(token.to_owned(), &remote)
+                .await
+                .unwrap();
             legacy
                 .fetch_with(
                     &["--depth=1000"],
@@ -1090,7 +1142,7 @@ pub(super) mod tests {
         bytes_sent.store(0, std::sync::atomic::Ordering::SeqCst);
         let cold_start = std::time::Instant::now();
         let mirror_path = {
-            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+            let checkout = Checkout::fetch_in(&settings, &remote, "main", "feature/cache-test")
                 .await
                 .unwrap();
             assert_eq!(
@@ -1130,7 +1182,7 @@ pub(super) mod tests {
         bytes_sent.store(0, std::sync::atomic::Ordering::SeqCst);
         let warm_delta_start = std::time::Instant::now();
         {
-            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+            let checkout = Checkout::fetch_in(&settings, &remote, "main", "feature/cache-test")
                 .await
                 .unwrap();
             assert_eq!(
@@ -1148,7 +1200,7 @@ pub(super) mod tests {
         bytes_sent.store(0, std::sync::atomic::Ordering::SeqCst);
         let warm_noop_start = std::time::Instant::now();
         {
-            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+            let checkout = Checkout::fetch_in(&settings, &remote, "main", "feature/cache-test")
                 .await
                 .unwrap();
             assert_eq!(
@@ -1199,7 +1251,7 @@ pub(super) mod tests {
         );
 
         // Also verify branch_subjects uses the persistent mirror cleanly without leaking credentials.
-        let subjects = branch_subjects(&remote, "feature/cache-test")
+        let subjects = branch_subjects_in(&settings, &remote, "feature/cache-test")
             .await
             .unwrap();
         assert_eq!(subjects[&branch_sha_2].0, "feature commit 2");
@@ -1210,13 +1262,15 @@ pub(super) mod tests {
         // 6. Concurrent accesses to the same repo serialize cleanly with zero lockfile corruption.
         let mut handles = Vec::new();
         for _ in 0..6 {
+            let settings = settings.clone();
             let remote_clone = remote.clone();
             let expected_base = base_sha.clone();
             let expected_head = branch_sha_2.clone();
             handles.push(tokio::spawn(async move {
-                let checkout = Checkout::fetch(&remote_clone, "main", "feature/cache-test")
-                    .await
-                    .unwrap();
+                let checkout =
+                    Checkout::fetch_in(&settings, &remote_clone, "main", "feature/cache-test")
+                        .await
+                        .unwrap();
                 let got_base = checkout
                     .run(&["rev-parse", "refs/heads/base"], None, None)
                     .await
@@ -1238,7 +1292,7 @@ pub(super) mod tests {
         std::fs::write(mirror_path.join("config"), "[broken\n\tinvalid = \n").unwrap();
         std::fs::write(mirror_path.join("packed-refs.lock"), "stale").unwrap();
         {
-            let healed = Checkout::fetch(&remote, "main", "feature/cache-test")
+            let healed = Checkout::fetch_in(&settings, &remote, "main", "feature/cache-test")
                 .await
                 .unwrap();
             assert_eq!(
@@ -1253,12 +1307,13 @@ pub(super) mod tests {
 
         // Also verify fetch_if_exists self-heals a corrupt mirror and returns None for missing branch.
         std::fs::write(mirror_path.join("config"), "[broken\n").unwrap();
-        let existing = Checkout::fetch_if_exists(&remote, "main", "feature/cache-test")
-            .await
-            .unwrap();
+        let existing =
+            Checkout::fetch_if_exists_in(&settings, &remote, "main", "feature/cache-test")
+                .await
+                .unwrap();
         assert!(existing.is_some());
         drop(existing);
-        let missing = Checkout::fetch_if_exists(&remote, "main", "no-such-branch")
+        let missing = Checkout::fetch_if_exists_in(&settings, &remote, "main", "no-such-branch")
             .await
             .unwrap();
         assert!(missing.is_none());
@@ -1318,15 +1373,7 @@ pub(super) mod tests {
             build_multi_commit_bare_repo(30, 16 * 1024);
         let mirror_root = tempfile::tempdir().unwrap();
         let token = "secret-missing-branch-token";
-        let _env_lock = TEST_ENV_LOCK.lock().await;
-        let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
-            "STUDIO_OUR_GIT_MERGE_TOKEN",
-            "STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR",
-        ]);
-        unsafe {
-            std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", token);
-            std::env::set_var("STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR", mirror_root.path());
-        }
+        let settings = mirror_settings(&mirror_root, token);
 
         let (remote, server, bytes_sent, _requests) =
             serve_git_http(repo_root.path().to_path_buf(), bare.clone(), token).await;
@@ -1334,7 +1381,7 @@ pub(super) mod tests {
         // 1. Cold fetch warms the mirror.
         bytes_sent.store(0, std::sync::atomic::Ordering::SeqCst);
         let mirror_path = {
-            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+            let checkout = Checkout::fetch_in(&settings, &remote, "main", "feature/cache-test")
                 .await
                 .unwrap();
             assert_eq!(
@@ -1355,7 +1402,9 @@ pub(super) mod tests {
         let head_meta_before = std::fs::metadata(mirror_path.join("HEAD")).unwrap();
 
         // 2. Requesting a missing/mistyped branch returns Conflict but leaves the mirror intact.
-        let err = match Checkout::fetch(&remote, "main", "branch-that-does-not-exist").await {
+        let err = match Checkout::fetch_in(&settings, &remote, "main", "branch-that-does-not-exist")
+            .await
+        {
             Err(err) => err,
             Ok(_) => panic!("expected Conflict for missing branch"),
         };
@@ -1377,7 +1426,7 @@ pub(super) mod tests {
         // 3. Next valid fetch is still warm (no cold re-fetch).
         bytes_sent.store(0, std::sync::atomic::Ordering::SeqCst);
         {
-            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+            let checkout = Checkout::fetch_in(&settings, &remote, "main", "feature/cache-test")
                 .await
                 .unwrap();
             assert_eq!(
@@ -1403,24 +1452,17 @@ pub(super) mod tests {
             build_multi_commit_bare_repo(25, 4 * 1024);
         let mirror_root = tempfile::tempdir().unwrap();
         let token = "secret-depth-prune-token";
-        let _env_lock = TEST_ENV_LOCK.lock().await;
-        let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
-            "STUDIO_OUR_GIT_MERGE_TOKEN",
-            "STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR",
-            "STUDIO_SOURCE_GIT_MIRROR_FETCH_DEPTH",
-        ]);
-        unsafe {
-            std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", token);
-            std::env::set_var("STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR", mirror_root.path());
-            std::env::set_var("STUDIO_SOURCE_GIT_MIRROR_FETCH_DEPTH", "5");
-        }
+        let settings = MirrorSettings {
+            fetch_depth: 5,
+            ..mirror_settings(&mirror_root, token)
+        };
 
         let (remote, server, _bytes_sent, _requests) =
             serve_git_http(repo_root.path().to_path_buf(), bare.clone(), token).await;
 
         // 1. Cold fetch with depth=5 should bound commit history to <= 5 commits on base.
         let old_branch_sha = {
-            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+            let checkout = Checkout::fetch_in(&settings, &remote, "main", "feature/cache-test")
                 .await
                 .unwrap();
             let count: usize = checkout
@@ -1465,7 +1507,7 @@ pub(super) mod tests {
         );
 
         {
-            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+            let checkout = Checkout::fetch_in(&settings, &remote, "main", "feature/cache-test")
                 .await
                 .unwrap();
             let got = checkout
@@ -1485,7 +1527,7 @@ pub(super) mod tests {
                 ":refs/heads/feature/cache-test",
             ],
         );
-        let gone = Checkout::fetch_if_exists(&remote, "main", "feature/cache-test")
+        let gone = Checkout::fetch_if_exists_in(&settings, &remote, "main", "feature/cache-test")
             .await
             .unwrap();
         assert!(gone.is_none());
