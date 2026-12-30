@@ -145,7 +145,8 @@ RPCs never attach it. The operator certificate must carry `OU=operator`.
 Gateway client credentials are never passed to tenant System services.
 
 `/health` and `/healthz` report process health. `/version` names the component,
-its source commit and the process instance. `/ready` performs an actual
+its source commit, the process instance and the levels of its gateway interface it serves,
+so Studio can ask the running version before it sends a newer form. `/ready` performs an actual
 OpenShell Health RPC over verified TLS. Health does not establish tenant
 authorization or sandbox-runtime qualification.
 

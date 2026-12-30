@@ -335,6 +335,63 @@ fn our_git_profile_upgrade_retains_the_exact_repository_rules() {
     }
 }
 
+/// A second connection to a repository names it, and its credential has that repository's
+/// variable. Every other variable stays refused.
+#[test]
+fn an_our_git_connection_can_name_its_repository() {
+    use system_provider_library::ExecutionScope;
+    const REPOSITORY: &str = "fedcba9876543210fedcba9876543210";
+    let public = [
+        (
+            "remote".into(),
+            "https://git.example.test/team/app.git".into(),
+        ),
+        ("repository".into(), REPOSITORY.into()),
+    ]
+    .into();
+    for scope in [ExecutionScope::Process, ExecutionScope::Sandbox] {
+        let resolved =
+            system_provider_library::resolve_for_scope("our-git", "token", ID, &public, scope)
+                .expect("a connection that names its repository resolves");
+        let import = |profile: Json| {
+            request_for_scope(
+                "ImportProviderProfiles",
+                json!({"profiles":[{"profile":profile}],"requestId":REQUEST_ID}),
+                Caller::Studio,
+                scope,
+            )
+        };
+        let operation = import(resolved.profile.clone()).expect("exact profile accepted");
+        assert_eq!(operation.sandbox_ref, connection_name(ID));
+        let mut unnamed = resolved.profile.clone();
+        unnamed["credentials"][0]["envVars"] =
+            json!([format!("OUR_GIT_TOKEN_{ID}"), "OUR_GIT_TOKEN"]);
+        assert!(import(unnamed).is_err());
+
+        let create = |variable: String| {
+            request_for_scope(
+                "CreateProvider",
+                json!({
+                    "provider": {
+                        "metadata": {"name": connection_name(ID)},
+                        "type": profile_name(ID),
+                        "profileWorkspace": WORKSPACE,
+                        "config": resolved.config,
+                        "credentials": {variable: "synthetic"}
+                    },
+                    "requestId": REQUEST_ID
+                }),
+                Caller::Studio,
+                scope,
+            )
+        };
+        let operation = create(format!("OUR_GIT_TOKEN_{REPOSITORY}")).expect("provider accepted");
+        assert_eq!(operation.sandbox_ref, connection_name(ID));
+        assert!(create(format!("OUR_GIT_TOKEN_{ID}")).is_err());
+        assert!(create("OUR_GIT_TOKEN".into()).is_err());
+    }
+}
+
 #[test]
 fn owner_reads_provider_installation_without_provider_secrets() {
     let body = json!({"sandbox":"tm-0123456789ab","provider":connection_name(ID)});
