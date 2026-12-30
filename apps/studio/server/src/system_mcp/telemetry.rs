@@ -173,7 +173,11 @@ impl Trace {
         {
             let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
             state.trace_id = fields[1].to_ascii_lowercase();
-            state.parent_span_id = Some(fields[2].to_ascii_lowercase());
+            // A header Studio made itself names no real span, so the span keeps the parent it
+            // has: none, or the request's own span for the MCP layer inside it.
+            if !studio_core::onboarding::made_traceparent() {
+                state.parent_span_id = Some(fields[2].to_ascii_lowercase());
+            }
         }
     }
 
