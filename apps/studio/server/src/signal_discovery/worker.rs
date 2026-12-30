@@ -1,6 +1,6 @@
 use super::{
-    CONVERSATION_PREFIX, INPUT_LIMIT, Job, NewJob, REFERENCE_LIMIT, clipped, insert_job,
-    record_incident,
+    CONVERSATION_PREFIX, INPUT_LIMIT, JOB_COLUMNS, Job, NewJob, REFERENCE_LIMIT, clipped,
+    insert_job, record_incident,
 };
 use crate::{
     AppState, agent_access,
@@ -171,22 +171,18 @@ pub(super) async fn tick(
         return Err(AppError::Forbidden);
     }
     let org = grant.org_id;
+    // Nothing can be analyzed: feedback waits in its queue, where no age limit applies.
+    if !super::handoff::worker_may_run(state, &grant).await? {
+        return Ok(());
+    }
     // A disconnected telemetry source must not delay the project's durable feedback queue.
-    let (work, feedback) = tokio::join!(
-        async {
-            if !super::handoff::worker_may_run(state, &grant).await? {
-                return Ok(());
-            }
-            let (signals, job) = tokio::join!(
-                ingest_signals(state, org, project, grant_id, worker_started_at),
-                run_one(state, &grant)
-            );
-            signals?;
-            job
-        },
-        ingest_feedback(state, org, project)
+    let (signals, job, feedback) = tokio::join!(
+        ingest_signals(state, org, project, grant_id, worker_started_at),
+        run_one(state, &grant),
+        ingest_feedback(state, org, project, grant_id)
     );
-    work?;
+    signals?;
+    job?;
     feedback
 }
 
@@ -646,8 +642,25 @@ pub(super) fn fleet_thread_context(reference: &Value) -> Option<String> {
     ))
 }
 
-async fn ingest_feedback(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
+async fn ingest_feedback(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    grant_id: Uuid,
+) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
+    // `claim` runs jobs only from this cursor. The lock makes turning the hand-off off, which
+    // deletes the cursor before it ends the waiting jobs, wait for these and end them too.
+    let runs: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2 FOR KEY SHARE",
+    )
+    .bind(project)
+    .bind(grant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if runs.is_none() {
+        return Ok(());
+    }
     let events = sqlx::query(
         "SELECT id,payload FROM intelligence_events
          WHERE org_id=$1 AND resource_id=$2 AND producer='studio:signals.feedback'
@@ -712,7 +725,10 @@ pub(super) async fn project_binding(
     crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
 
-async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResult<Option<Job>> {
+pub(super) async fn claim(
+    conn: &mut PgConnection,
+    grant: &agent_access::Grant,
+) -> AppResult<Option<Job>> {
     let locked: bool =
         sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("signals-discovery:{}", grant.project_id))
@@ -721,7 +737,7 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
     if !locked {
         return Ok(None);
     }
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_as(&format!(
         "WITH admitted AS (
            SELECT active.id,active.next_attempt_at,active.created_at,active.dispatched_at,
              active.kind='incident' AND active.dispatched_at IS NULL AND COALESCE((
@@ -759,8 +775,8 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
                FROM admitted
            )))
            ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
-         ) RETURNING j.*",
-    )
+         ) RETURNING {JOB_COLUMNS}"
+    ))
     .bind(grant.org_id)
     .bind(grant.project_id)
     .bind(grant.id)
@@ -935,7 +951,10 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
                 .await?;
         return match status["status"].as_str() {
             Some("completed") => {
-                let analysis = status["result"]["text"].as_str().and_then(parse_analysis);
+                let analysis = status["result"]["text"].as_str().and_then(|text| {
+                    let incident = job.analysis_input.as_ref().and_then(trace_incident);
+                    parse_analysis(text, incident.is_some())
+                });
                 settle(state, job, analysis.ok_or("unparseable_reply")).await
             }
             Some("failed" | "input_required" | "cancelled") => {
@@ -1242,7 +1261,13 @@ pub(super) fn analysis_input(kind: &str, evidence: Value) -> Value {
         "feedback" => {
             json!({"reportedText":clipped(evidence["body"].as_str().unwrap_or(""), 2_500)})
         }
-        "trace" => crate::telemetry::trace_snapshot::sanitize(&evidence),
+        "trace" => {
+            let mut trace = crate::telemetry::trace_snapshot::sanitize(&evidence);
+            if evidence["incident"].is_object() {
+                trace["incident"] = evidence["incident"].clone();
+            }
+            trace
+        }
         "metric" => {
             let series: Vec<_> = evidence["series"].as_array().into_iter().flatten().take(6)
                 .map(|series| {
@@ -1273,7 +1298,30 @@ pub(super) fn application_incident(reference: &Value, evidence: &Value) -> bool 
         && (evidence["product"].is_object() || evidence["measurement"]["product"].is_object())
 }
 
+/// The open incident attached to a trace investigation, which a reply cites as evidence-2.
+fn trace_incident(evidence: &Value) -> Option<&Value> {
+    evidence["incident"]
+        .as_object()
+        .filter(|_| evidence["spans"].is_array())
+        .map(|_| &evidence["incident"])
+}
+
 fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
+    let incident = trace_incident(evidence).cloned();
+    let mut evidence = evidence.clone();
+    let (incident_rule, incident) = match incident {
+        Some(incident) => {
+            evidence.as_object_mut().map(|data| data.remove("incident"));
+            (
+                " evidence-2 is the open Signals incident of the same project that holds this trace ID. \
+                 It gives the failing route, and the requests and errors Signals counted on it in the window shown. \
+                 This trace is one of those errors. When you use it, name the route and the counts, and add evidence-2 to evidenceIds.",
+                format!("\n{}", json!({"id":"evidence-2","data":incident})),
+            )
+        }
+        None => ("", String::new()),
+    };
+    let evidence = &evidence;
     let boundary = if reference["fleet"].is_object() {
         " Foundry is the repair workspace. The aggregate describes reporting installations. Use the affected track and verified release evidence to identify the release target. Use the error diagnostics when present and cite relevant source revisions, releases, and trace IDs in the observations."
     } else if application_incident(reference, evidence) {
@@ -1296,8 +1344,8 @@ fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
          observations and hypotheses (arrays of up to five plain-text strings of at most {ITEM_MAX} characters each), and evidenceIds \
          ([\"evidence-1\"] when a statement relies on it, otherwise []). A suggested result needs an observation and evidence-1. \
          Briefly explain missing coverage or ambiguity. Recommend a bounded next step \
-         only when the evidence supports it.{feedback_rule} \
-         Do not echo private content or claim a cause, repair, deployment, or recovery without evidence.\n\n{}",
+         only when the evidence supports it.{feedback_rule}{incident_rule} \
+         Do not echo private content or claim a cause, repair, deployment, or recovery without evidence.\n\n{}{incident}",
         json!({"id":"evidence-1","reference":reference,"data":evidence})
     )
 }
@@ -1319,7 +1367,13 @@ enum Outcome {
     InsufficientEvidence,
 }
 
-fn parse_analysis(text: &str) -> Option<Analysis> {
+/// `incident`: the investigation has evidence-2 too.
+fn parse_analysis(text: &str, incident: bool) -> Option<Analysis> {
+    let known: &[&str] = if incident {
+        &["evidence-1", "evidence-2"]
+    } else {
+        &["evidence-1"]
+    };
     if text.len() > 6_000 {
         return None;
     }
@@ -1333,10 +1387,14 @@ fn parse_analysis(text: &str) -> Option<Analysis> {
     if result.summary.trim().is_empty()
         || result.observations.len() > 5
         || result.hypotheses.len() > 5
-        || result.evidence_ids.iter().any(|id| id != "evidence-1")
-        || result.evidence_ids.len() > 1
+        || result
+            .evidence_ids
+            .iter()
+            .any(|id| !known.contains(&id.as_str()))
+        || result.evidence_ids.len() > known.len()
         || (result.outcome == Outcome::Suggested
-            && (result.evidence_ids.is_empty() || result.observations.is_empty()))
+            && (!result.evidence_ids.iter().any(|id| id == "evidence-1")
+                || result.observations.is_empty()))
     {
         return None;
     }
@@ -1353,7 +1411,7 @@ async fn settle(
     let failure = analysis.as_ref().err().copied();
     let (summary, outcome) = match analysis {
         Ok(analysis) => {
-            let text = describe(&analysis, &job.reference);
+            let text = describe(&analysis, &job.reference) + &cited_incident(&analysis, job);
             (
                 text,
                 match analysis.outcome {
@@ -1410,6 +1468,17 @@ async fn settle(
         }
     }
     Ok(())
+}
+
+/// The link of the incident a trace's analysis cites, written by Studio and not by the reply.
+fn cited_incident(analysis: &Analysis, job: &Job) -> String {
+    let incident = job.analysis_input.as_ref().and_then(trace_incident);
+    match incident.and_then(|incident| incident["link"].as_str()) {
+        Some(link) if analysis.evidence_ids.iter().any(|id| id == "evidence-2") => {
+            format!("\n\nIncident: {link}")
+        }
+        _ => String::new(),
+    }
 }
 
 fn describe(analysis: &Analysis, reference: &Value) -> String {
@@ -1739,9 +1808,41 @@ mod tests {
             json!({"outcome":"suggested","summary":"Investigate failures",
             "observations":["Timeouts increased"],"hypotheses":["A recent dependency change"],"evidenceIds":ids}).to_string()
         };
-        assert!(parse_analysis(&reply(json!(["evidence-1"]))).is_some());
-        assert!(parse_analysis(&reply(json!(["made-up"]))).is_none());
-        assert!(parse_analysis(&reply(json!([]))).is_none());
+        assert!(parse_analysis(&reply(json!(["evidence-1"])), false).is_some());
+        assert!(parse_analysis(&reply(json!(["made-up"])), false).is_none());
+        assert!(parse_analysis(&reply(json!([])), false).is_none());
+        let both = reply(json!(["evidence-1", "evidence-2"]));
+        assert!(parse_analysis(&both, true).is_some());
+        assert!(
+            parse_analysis(&reply(json!(["evidence-2"])), true).is_none(),
+            "a suggestion rests on the trace itself"
+        );
+        assert!(
+            parse_analysis(&both, false).is_none(),
+            "no incident was attached"
+        );
+    }
+
+    #[test]
+    fn a_trace_prompt_names_its_incident_apart_from_the_trace() {
+        let incident = json!({"route":"/internal/models/claim","requests":17,"errors":17});
+        let raw = json!({"spans":[{"operation":"studio.http.request"}],"incident":incident});
+        let input = analysis_input("trace", raw);
+        assert_eq!(trace_incident(&input), Some(&incident));
+        let reference = json!({"traceId":"a"});
+        let prompt = instructions("trace", &reference, &input);
+        let evidence: Vec<Value> = prompt
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert_eq!(evidence.len(), 2, "{prompt}");
+        assert_eq!(evidence[0]["id"], "evidence-1");
+        assert!(evidence[0]["data"].get("incident").is_none());
+        assert_eq!(evidence[1], json!({"id":"evidence-2","data":incident}));
+        assert!(prompt.contains("add evidence-2 to evidenceIds"));
+
+        let alone = analysis_input("trace", json!({"spans":[],"incident":null}));
+        assert!(!instructions("trace", &reference, &alone).contains("evidence-2"));
     }
 
     #[tokio::test]
@@ -1839,7 +1940,7 @@ mod tests {
                 r#"{"outcome":"suggested","summary":"Route errors",
                 "observations":["The route failed"],
                 "hypotheses":["A recent dependency change"],
-                "evidenceIds":["evidence-1"]}"#,
+                "evidenceIds":["evidence-1"]}"#, false,
             )
             .expect("valid cited analysis");
             settle(&state, &first_job, Ok(reply)).await?;
@@ -1957,7 +2058,7 @@ mod tests {
             tx.commit().await?;
             let unsupported = parse_analysis(
                 r#"{"outcome":"insufficient_evidence","summary":"One installation reported MCP 401s; no traces or logs support a cause.",
-                "observations":["1 of 3 installations reported 5 mcp.http 401 errors"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+                "observations":["1 of 3 installations reported 5 mcp.http 401 errors"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#, false,
             )
             .expect("valid analysis");
             settle(&state, &fleet_job, Ok(unsupported)).await?;
@@ -2009,7 +2110,7 @@ mod tests {
             .await?;
             tx.commit().await?;
             let thin = parse_analysis(
-                r#"{"outcome":"insufficient_evidence","summary":"The route recovered; nothing points at a cause.","observations":[],"hypotheses":[],"evidenceIds":[]}"#,
+                r#"{"outcome":"insufficient_evidence","summary":"The route recovered; nothing points at a cause.","observations":[],"hypotheses":[],"evidenceIds":[]}"#, false,
             )
             .expect("valid analysis");
             settle(&state, &linked, Ok(thin)).await?;
@@ -2054,7 +2155,7 @@ mod tests {
                 let job = insert_job(&mut tx, &request).await?;
                 tx.commit().await?;
                 let reply = parse_analysis(
-                    r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+                    r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#, false,
                 )
                 .expect("valid cited analysis");
                 settle(&state, &job, Ok(reply)).await?;
@@ -2073,7 +2174,7 @@ mod tests {
             let closed_job = insert_job(&mut tx, &request).await?;
             tx.commit().await?;
             let reply = parse_analysis(
-                r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+                r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#, false,
             )
             .expect("valid cited analysis");
             settle(&state, &closed_job, Ok(reply)).await?;
@@ -2176,7 +2277,7 @@ mod tests {
                 r#"{"outcome":"suggested","summary":"Route errors",
                 "observations":["The route failed"],
                 "hypotheses":["A recent dependency change"],
-                "evidenceIds":["evidence-1"]}"#,
+                "evidenceIds":["evidence-1"]}"#, false,
             )
             .expect("valid cited analysis");
             settle(&state, &first_job, Ok(reply)).await?;
@@ -2248,7 +2349,7 @@ mod tests {
             tx.commit().await?;
             let unsupported = parse_analysis(
                 r#"{"outcome":"insufficient_evidence","summary":"One installation reported MCP 401s; no traces or logs support a cause.",
-                "observations":["1 of 3 installations reported 5 mcp.http 401 errors"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+                "observations":["1 of 3 installations reported 5 mcp.http 401 errors"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#, false,
             )
             .expect("valid analysis");
             settle(&state, &fleet_job, Ok(unsupported)).await?;
@@ -2278,7 +2379,7 @@ mod tests {
             let later = insert_job(&mut tx, &request).await?;
             tx.commit().await?;
             let reply = parse_analysis(
-                r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+                r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#, false,
             )
             .expect("valid cited analysis");
             settle(&state, &later, Ok(reply)).await?;
@@ -2449,7 +2550,7 @@ mod tests {
             let analyse = async |issue: &str, record: Value, suggested: bool| -> anyhow::Result<Job> {
                 let job = opened(issue, record).await?;
                 let analysis = parse_analysis(
-                    r#"{"outcome":"suggested","summary":"Checkout fails","observations":["Orders fail"],"hypotheses":["A recent change"],"evidenceIds":["evidence-1"]}"#,
+                    r#"{"outcome":"suggested","summary":"Checkout fails","observations":["Orders fail"],"hypotheses":["A recent change"],"evidenceIds":["evidence-1"]}"#, false,
                 )
                 .expect("valid cited analysis");
                 settle(&state, &job, if suggested { Ok(analysis) } else { Err("unparseable_reply") }).await?;

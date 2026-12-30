@@ -232,6 +232,48 @@ async fn suggestion(
     .ok_or(AppError::NotFound)
 }
 
+/// The investigation of the same trace in this project that still waits or runs, so a second
+/// click opens it instead of starting another. A job past its age limit does not count: its
+/// hand-off may be gone, and then nothing ends it. The lock is held until the caller's
+/// transaction ends, so of two clicks at the same moment the later one sees the first one's
+/// job. The caller's permission check already locks the organization's row, which puts them in
+/// order too; this lock does not depend on that. A request sent again gets its own job back,
+/// as before.
+async fn running_trace(
+    conn: &mut PgConnection,
+    org: Uuid,
+    project: Uuid,
+    source_key: &str,
+    reference: &Value,
+) -> AppResult<Option<Job>> {
+    let Some(trace) = reference["traceId"].as_str() else {
+        return Ok(None);
+    };
+    let trace = trace.to_ascii_lowercase();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("signals-trace-investigation:{project}:{trace}"))
+        .execute(&mut *conn)
+        .await?;
+    // A project that reads Product telemetry only is never shown a job from before that.
+    Ok(sqlx::query_as(&format!(
+        "SELECT {JOB_COLUMNS} FROM signals_discovery_jobs job
+         WHERE org_id=$1 AND project_id=$2 AND kind='trace' AND state='pending'
+           AND lower(reference->>'traceId')=$3 AND created_at>$6
+           AND ($4::text IS DISTINCT FROM 'product' OR reference->>'scope'='product')
+           AND NOT EXISTS (SELECT 1 FROM signals_discovery_jobs own
+               WHERE own.project_id=$2 AND own.source_key=$5)
+         ORDER BY created_at,id LIMIT 1"
+    ))
+    .bind(org)
+    .bind(project)
+    .bind(trace)
+    .bind(reference["scope"].as_str())
+    .bind(source_key)
+    .bind(chrono::Utc::now() - worker::MAX_JOB_AGE)
+    .fetch_optional(conn)
+    .await?)
+}
+
 fn private(value: Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
@@ -272,15 +314,22 @@ pub(crate) async fn investigate(
             clipped(reference["name"].as_str().unwrap_or("metric"), 70)
         )
     };
+    let source_key = format!("manual:{actor}:{operation}");
     let mut tx = state.pool.begin().await?;
     state
         .authz
         .check_in_tx(&mut tx, actor, org, project, "execute")
         .await?;
+    if kind == "trace"
+        && let Some(job) = running_trace(&mut tx, org, project, &source_key, &reference).await?
+    {
+        tx.commit().await?;
+        return projection_for(state, actor, &job).await;
+    }
     let request = NewJob {
         org,
         project,
-        source_key: format!("manual:{actor}:{operation}"),
+        source_key,
         kind,
         incident_id: None,
         title,
@@ -427,6 +476,12 @@ pub(crate) async fn incident_for_thread(
     .flatten())
 }
 
+/// `Job`'s columns. Statements name them: after a migration adds a column, PostgreSQL refuses
+/// a prepared `SELECT *` on connections that are still open.
+const JOB_COLUMNS: &str = "id,org_id,project_id,kind,incident_id,title,summary,reference,\
+    analysis_input,state,conversation_id,dispatched_at,created_at,start_actor_id,thread_id,\
+    analysis_outcome";
+
 #[derive(sqlx::FromRow)]
 struct Job {
     id: Uuid,
@@ -481,9 +536,10 @@ async fn insert_job(conn: &mut PgConnection, request: &NewJob<'_>) -> AppResult<
     .bind(&request.analysis_input)
     .execute(&mut *conn)
     .await?;
-    Ok(sqlx::query_as(
-        "SELECT * FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND source_key=$3",
-    )
+    Ok(sqlx::query_as(&format!(
+        "SELECT {JOB_COLUMNS} FROM signals_discovery_jobs
+         WHERE org_id=$1 AND project_id=$2 AND source_key=$3"
+    ))
     .bind(request.org)
     .bind(request.project)
     .bind(&request.source_key)
@@ -492,12 +548,12 @@ async fn insert_job(conn: &mut PgConnection, request: &NewJob<'_>) -> AppResult<
 }
 
 async fn load_job(state: &AppState, id: Uuid) -> AppResult<Job> {
-    Ok(
-        sqlx::query_as("SELECT * FROM signals_discovery_jobs WHERE id=$1")
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await?,
-    )
+    Ok(sqlx::query_as(&format!(
+        "SELECT {JOB_COLUMNS} FROM signals_discovery_jobs WHERE id=$1"
+    ))
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 pub(crate) async fn visible_thread(

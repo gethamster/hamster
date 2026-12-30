@@ -1,6 +1,6 @@
 use super::{
     AppError, AppResult, AppState, Clients, CurrentUser, private, scope, signal_releases,
-    trace_errors,
+    trace_errors, trace_incident,
 };
 use crate::integrations::clients::signals_scope;
 use axum::{
@@ -516,15 +516,15 @@ async fn investigate(
                 .ok_or_else(|| AppError::Invalid("Choose a trace to investigate.".into()))?;
             check_trace_id(&trace)?;
             let params = pairs(&query, &[])?;
-            let data = read(
-                &state,
-                user.user_id,
-                org,
-                project,
-                &["v1", "telemetry", "traces", &trace],
-                &params,
-            )
-            .await?;
+            let segments = ["v1", "telemetry", "traces", &trace];
+            let (data, incident) = tokio::join!(
+                read(&state, user.user_id, org, project, &segments, &params),
+                trace_incident::matching(&state, user.user_id, org, project, &trace, &query),
+            );
+            let mut data = data?;
+            if let Some(data) = data.as_object_mut() {
+                data.insert("incident".into(), json!(incident));
+            }
             query.insert("traceId".into(), trace);
             (
                 serde_json::to_value(&query).map_err(anyhow::Error::from)?,

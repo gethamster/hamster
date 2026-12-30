@@ -14,7 +14,10 @@ pub(crate) async fn for_call(
 ) -> AppResult<Zeroizing<String>> {
     tokio::time::timeout(EXPORT_LIMIT, configured(state, context, row))
         .await
-        .map_err(|_| unavailable())?
+        .map_err(|_| {
+            credential_source::unreadable("export_key", "provider_key_timeout");
+            unavailable()
+        })?
 }
 const EXPORT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -36,25 +39,13 @@ pub(super) async fn for_catalog(
         Ok(())
     };
     check().await?;
-    let value = tokio::time::timeout(EXPORT_LIMIT, async {
-        let (source, lifetime) = source().await?;
-        let mut values = source
-            .resolve(
-                &tenant()?,
-                &row.get::<String, _>("provider_name"),
-                &["OPENAI_API_KEY".into()],
-                lifetime,
-            )
+    let (source, lifetime) = source().await?;
+    let name: String = row.get("provider_name");
+    let key = "OPENAI_API_KEY";
+    let value =
+        credential_source::read_key(&*source, &tenant()?, &name, key, lifetime, EXPORT_LIMIT)
             .await
             .map_err(|_| unavailable())?;
-        let value = values.remove("OPENAI_API_KEY").ok_or_else(unavailable)?;
-        if value.value.is_empty() || value.value.len() > 8192 {
-            return Err(unavailable());
-        }
-        Ok(Zeroizing::new(value.value))
-    })
-    .await
-    .map_err(|_| unavailable())??;
     check().await?;
     Ok(value)
 }
@@ -72,9 +63,10 @@ async fn source() -> AppResult<(std::sync::Arc<dyn Source>, u64)> {
             return Ok((source, 300));
         }
     }
-    let (source, lifetime) = credential_source::configured()
-        .await
-        .map_err(|_| unavailable())?;
+    let (source, lifetime) = credential_source::configured().await.map_err(|_| {
+        credential_source::unreadable("open_key_source", "provider_key_source_unusable");
+        unavailable()
+    })?;
     Ok((source.into(), lifetime))
 }
 
@@ -125,23 +117,10 @@ pub(super) async fn from_source(
     .fetch_one(&state.pool)
     .await?;
     // Export only the stored call's credential, after current authority is checked.
-    let result = async {
-        let mut values = source
-            .resolve(&tenant()?, &name, &[key.to_owned()], lifetime)
-            .await?;
-        let value = values
-            .remove(key)
-            .ok_or_else(|| anyhow::anyhow!("missing usable credential"))?;
-        anyhow::ensure!(
-            !value.value.is_empty() && value.value.len() <= 8192,
-            "invalid usable credential"
-        );
-        Ok::<_, anyhow::Error>(Zeroizing::new(value.value))
-    };
-    let value = tokio::time::timeout(std::time::Duration::from_secs(2), result)
+    let limit = std::time::Duration::from_secs(2);
+    let value = credential_source::read_key(source, &tenant()?, &name, key, lifetime, limit)
         .await
-        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?
-        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?;
+        .map_err(|_| unavailable())?;
     // A revoked connection or changed choice during refresh must not leave this host.
     check().await?;
     Ok(value)
