@@ -98,6 +98,14 @@ export const settingsFormClass = cn(
   "[&>button]:mx-(--card-inset) [&>button]:my-3 [&>button]:justify-self-end [&>fieldset>button]:mx-(--card-inset) [&>fieldset>button]:my-3 [&>fieldset>button]:justify-self-end",
 );
 
+/** Settings content that didn't load: why, and a way to try again when that can help. */
+export function SettingsLoadError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return <div className="grid gap-2">
+    <p role="alert" className="text-sm text-destructive">{message}</p>
+    {onRetry && <Button variant="secondary" size="sm" className="justify-self-start" onClick={onRetry}>Try again</Button>}
+  </div>;
+}
+
 /** Empty or unavailable Settings content, with a real next action when one exists. */
 export function SettingsStatus({ label, description, action }: {
   label: ReactNode;

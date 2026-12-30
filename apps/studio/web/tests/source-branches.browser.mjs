@@ -253,10 +253,9 @@ try{
   assert.equal(await filter.evaluate(input=>input===document.activeElement),true);
   await filter.fill('platform-3');
   await filter.press('Escape');
+  assert.deepEqual(await page.evaluate(()=>window.openChanges),[],'Escape with text does not ask Settings to close');
   assert.equal(await filter.inputValue(),'','Escape empties the search');
   assert.equal(await page.getByRole('checkbox').count(),10);
-  await page.waitForTimeout(300);
-  assert.equal(await page.getByRole('dialog',{name:'Settings',exact:true}).isVisible(),true,'and Settings stays open');
   assert.equal(await page.getByRole('checkbox',{name:/platform-3$/}).isChecked(),true,'with the unsaved choice kept');
   // A save takes the picker's controls with it: the search keeps its text until the save ends.
   await filter.fill('platform-3');
@@ -272,6 +271,7 @@ try{
   // With nothing to empty, Escape closes Settings.
   await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await filter.press('Escape');
+  assert.deepEqual(await page.evaluate(()=>window.openChanges),[false],'an empty search leaves Escape to Settings');
   await page.getByRole('dialog',{name:'Settings',exact:true}).waitFor({state:'detached'});
   assert.deepEqual(errors,[]);
   console.log('GitHub base branch selection and multi-repository Our Git settings passed.');

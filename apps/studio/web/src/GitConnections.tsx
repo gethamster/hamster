@@ -8,7 +8,7 @@ import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { CopyValue } from './components/CopyValue';
 import { LoadingPulse } from './components/LoadingPulse';
-import { SettingsActions, SettingsSection, SettingsRow, SettingsStatus } from './components/SettingsSection';
+import { SettingsActions, SettingsLoadError, SettingsSection, SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import {
   createGitConnection, gitSetupLines, loadGitConnections, revokeGitConnection,
@@ -99,8 +99,7 @@ export function GitConnections() {
   return <SettingsSection label="Built-in Git access" actions={toggle} aria-busy={busy}
     description="Clone and push repositories hosted on this instance from your laptop or coding tool.">
     {!data && !loadError && <LoadingPulse label="Loading Git access tokens…" />}
-    {!data && loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError}</p>
-      <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(() => reload())}>Try again</Button></div>}
+    {!data && loadError && <SettingsLoadError message={loadError} onRetry={() => void act(() => reload())} />}
     {adding && data && <form aria-label="Create Git access token" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && label.trim()) create(); }}>
       {!access ? <>
         <Field label="Name"><Input value={label} required maxLength={LABEL_MAX} placeholder="My laptop" autoFocus disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
