@@ -48,7 +48,14 @@ impl SandboxAccess {
             .await
             .map_err(|_| Error::Unavailable)?;
         if !response.status().is_success() {
-            return Err(Error::Unavailable);
+            // The body is not read: nothing in it may reach a log.
+            return Err(Error::Http {
+                status: response.status().as_u16(),
+                code: None,
+                device_state: None,
+                interval: None,
+                empty_body: false,
+            });
         }
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]

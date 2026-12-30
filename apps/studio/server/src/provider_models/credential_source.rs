@@ -118,6 +118,10 @@ impl Source for Hosted {
                 let code = match error {
                     Error::NotConfigured => tonic::Code::FailedPrecondition,
                     Error::Decode => tonic::Code::DataLoss,
+                    Error::Http { status: 400, .. } => tonic::Code::InvalidArgument,
+                    Error::Http { status: 401, .. } => tonic::Code::Unauthenticated,
+                    Error::Http { status: 403, .. } => tonic::Code::PermissionDenied,
+                    Error::Http { status: 404, .. } => tonic::Code::NotFound,
                     _ => tonic::Code::Unavailable,
                 };
                 tonic::Status::new(code, "credential authority refused resolution")

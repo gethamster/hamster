@@ -1391,6 +1391,16 @@ async fn hosted_source_claim(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }), Some(BROKER_AUTHORITY), "", "").await;
         assert_eq!(completed.status(), StatusCode::OK);
     }
+    // The access service refuses a name that is no saved connection: the code says so, and
+    // does not call it an outage.
+    let refused = super::saved_openrouter::export_named("tenant", "not-a-connection").await;
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .ends_with("provider_key_invalid_argument"),
+        "a refusal is not an outage"
+    );
     // Compare the existing Standalone source with the new hosted source against the
     // same gateway. Repeated resolution also proves that the transport carries no key cache.
     for hosted in [false, true] {
