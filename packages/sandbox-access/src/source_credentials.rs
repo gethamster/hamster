@@ -164,9 +164,11 @@ mod tests {
                 let resolved = system_provider_library::resolve_for_scope(
                     "our-git", "token", ID, public, scope,
                 )
-                .unwrap();
-                let bytes = wire::encode("ProviderProfile", &resolved.profile).unwrap();
-                let mut profile = ProviderProfile::decode(bytes.as_slice()).unwrap();
+                .expect("Our Git recipe");
+                let bytes =
+                    wire::encode("ProviderProfile", &resolved.profile).expect("encoded profile");
+                let mut profile =
+                    ProviderProfile::decode(bytes.as_slice()).expect("decoded profile");
                 assert_eq!(
                     repository_variable(&profile),
                     Some(&our_git_token_alias(repository))
