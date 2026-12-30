@@ -252,6 +252,12 @@ try{
   assert.equal(await page.getByRole('checkbox').count(),10,'clearing the search brings every repository back');
   assert.equal(await filter.evaluate(input=>input===document.activeElement),true);
   await filter.fill('platform-3');
+  // Safari ends the composition before the key arrives, so only keyCode 229 says the Escape was the input method's.
+  await filter.evaluate(input=>{
+    for(const type of ['compositionstart','compositionend'])input.dispatchEvent(new CompositionEvent(type,{bubbles:true}));
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',keyCode:229,bubbles:true,cancelable:true}));
+  });
+  assert.equal(await filter.inputValue(),'platform-3','an Escape that cancels an input method suggestion leaves the search alone');
   await filter.press('Escape');
   assert.deepEqual(await page.evaluate(()=>window.openChanges),[],'Escape with text does not ask Settings to close');
   assert.equal(await filter.inputValue(),'','Escape empties the search');
