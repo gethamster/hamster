@@ -21,6 +21,7 @@ import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
 import { signalName } from './alert-settings';
+import { clearSettingsApplication, settingsApplicationFor } from './settings-route';
 import { GitHubIntake } from './GitHubIntake';
 import { SignalsHandoff } from './SignalsHandoff';
 import { TelemetryKeys } from './TelemetryKeys';
@@ -94,6 +95,9 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   useEffect(() => {
     const abort = new AbortController();
     ++generation.current; setData(null); setToken(''); setError(''); setAdding(false); setBusy(false); setFormError(''); setUncertain(''); setRefused(false); setRevokedNotice('');
+    // A link that names a new application opens the form with it.
+    const asked = canManageAccess ? settingsApplicationFor(projectId) : null;
+    if (asked) { setAdding(true); setName(asked.name); if (asked.environment) setEnvironment(asked.environment); }
     if (configured) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); } });
     return () => { ++generation.current; abort.abort(); };
   }, [base, configured]);
@@ -135,7 +139,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
       if (previous.items.some(item => item.id === row.id) || previous.confirmed.some(item => item.id === row.id)) return previous;
       return { ...previous, confirmed: [...previous.confirmed, row] };
     });
-    issued.current = data; setToken(result.token ?? ''); setAdding(false);
+    issued.current = data; setToken(result.token ?? ''); clearSettingsApplication(); setAdding(false);
     setFilterEnvironment([]);
     if (!result.token) setError('This credential was already created. Create a new credential if you did not save its token.');
     return true;
@@ -189,7 +193,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   return <section ref={section} tabIndex={-1} className="grid min-w-0 gap-5 outline-none" aria-label="Telemetry" aria-busy={loading}>
     <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} disabled={alertsBusy} onChange={setFilterEnvironment}
-      options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !data.addRefusal && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
+      options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !data.addRefusal && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { clearSettingsApplication(); setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
     <div className="grid min-w-0 gap-5">
     {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
     {canManageAccess && data?.addRefusal && <SettingsNote>{data.addRefusal}{elsewhere && <> <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(elsewhere.id)}/telemetry`}>Open Telemetry in {elsewhere.name}</a></>}</SettingsNote>}
@@ -205,11 +209,11 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           {envLines.length > 0 && <pre className="overflow-x-auto rounded-lg border p-3 text-xs">{envLines.join('\n')}</pre>}
         </div>
       </EvidenceDisclosure>}
-    {data && adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); void act(async () => { if (await create(operation.current, name, environment)) await reload(); }); }}>
+    {data && !data.addRefusal && adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); void act(async () => { if (await create(operation.current, name, environment)) await reload(); }); }}>
         <Field label="Application name"><Input required autoFocus disabled={busy} {...signalName} value={name} onChange={event => { setName(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
         <Field label="Environment"><Input required disabled={busy} {...signalName} value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /><p className="text-xs text-muted-foreground">Use <code>production</code> for live apps. Their incidents notify people.</p></Field>
         {formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>}
-        <SettingsActions busy={busy} submitLabel="Create credential" busyLabel="Creating…" onCancel={() => { setAdding(false); setFormError(''); setUncertain(''); }} />
+        <SettingsActions busy={busy} submitLabel="Create credential" busyLabel="Creating…" onCancel={() => { clearSettingsApplication(); setAdding(false); setFormError(''); setUncertain(''); }} />
     </form>}
     {token && <div className="grid min-w-0 gap-2">
       <p className="text-sm">Copy this configuration into your app’s environment. The token is shown once.

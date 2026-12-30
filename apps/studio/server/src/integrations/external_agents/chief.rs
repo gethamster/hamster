@@ -1096,8 +1096,10 @@ fn telemetry_setup(turn: &[Value]) -> Option<Value> {
 pub(crate) fn offered_setup(guide: &Value) -> Option<Value> {
     let project = Uuid::parse_str(guide["setUp"]["projectId"].as_str()?).ok()?;
     let mut setup = json!({ "projectId": project });
-    if let Some(repository) = guide["setUp"]["repository"].as_str() {
-        setup["repository"] = json!(repository);
+    for key in ["repository", "newApplication", "another"] {
+        if !guide["setUp"][key].is_null() {
+            setup[key] = guide["setUp"][key].clone();
+        }
     }
     if let Some(full) = crate::telemetry::full_answer_if_short(guide) {
         setup["guide"] = json!(full);
@@ -2327,6 +2329,10 @@ mod tests {
             telemetry_setup(&[guide(false, json!({"projectId": project}))]),
             Some(json!({"projectId": project}))
         );
+        // The card and its dialog need the application the person named.
+        let named = json!({"projectId": project, "another": "offer",
+            "newApplication": {"name": "shop-worker", "environment": "production"}});
+        assert_eq!(telemetry_setup(&[guide(false, named.clone())]), Some(named));
         assert_eq!(
             telemetry_setup(&[guide(true, json!({"projectId": project}))]),
             None

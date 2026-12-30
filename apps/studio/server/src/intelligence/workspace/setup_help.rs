@@ -10,6 +10,7 @@ use crate::{
     error::{AppError, AppResult},
     intelligence::ExecutionContext,
     system_mcp::links::{self, ProjectSettingsPage, SettingsPage},
+    telemetry::{ANOTHER, application::NewApplication},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +25,9 @@ struct Input {
     /// The connected repository the person said their app runs from.
     #[serde(default)]
     repository: Option<String>,
+    /// The application the person asked to add, with the name and environment they gave.
+    #[serde(default)]
+    new_application: Option<NewApplication>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,7 +117,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let input: Input = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid(
-            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry), and with telemetry an optional repository name."
+            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry), and with telemetry an optional repository name and new application (name, environment)."
                 .into(),
         )
     })?;
@@ -156,6 +160,7 @@ pub async fn execute(
             guess,
             asker,
             input.repository.as_deref(),
+            input.new_application.map(NewApplication::cleaned).as_ref(),
             only_asker,
         )
         .await;
@@ -199,7 +204,7 @@ pub async fn execute(
 /// The project's setup guide. Without a project, [`build_help`] answers (no new picker).
 /// `asker` is set only when Studio can post a card under this turn's answer. `repository` is the
 /// one the person named; the guide uses it only when it matches one connected repository.
-/// `only_asker`: see [`crate::telemetry::setup_guide_with`].
+/// `new_application` is the one they asked to add. `only_asker`: see [`crate::telemetry::setup_guide_with`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn telemetry_help(
     state: &AppState,
@@ -210,6 +215,7 @@ pub(crate) async fn telemetry_help(
     guess: bool,
     asker: Option<Asker>,
     repository: Option<&str>,
+    new_application: Option<&NewApplication>,
     only_asker: bool,
 ) -> AppResult<Value> {
     let mut guide = crate::telemetry::setup_guide_with(
@@ -220,6 +226,7 @@ pub(crate) async fn telemetry_help(
         project,
         crate::telemetry::KnownCredentials::Fetch,
         repository,
+        new_application,
         only_asker,
     )
     .await?;
@@ -232,14 +239,29 @@ pub(crate) async fn telemetry_help(
     {
         guide["setUp"]["repository"] = json!(repository);
     }
+    // The dialog opens with the name and environment the person gave.
+    if let Some(new) = new_application
+        && guide["setUp"].is_object()
+    {
+        guide["setUp"]["newApplication"] = json!(new);
+        if guide["another"].is_string() {
+            guide["setUp"]["another"] = guide["another"].clone();
+        }
+    }
     // The card's button leads to the variables, so the answer above it has none. No button,
     // no short answer: the full guide stays. It also stays for a project that already has an
-    // application, whose reader is finishing or checking a setup, not starting one.
+    // application, whose reader is finishing or checking a setup, unless they asked for another.
     if guide["setUp"].is_object()
-        && guide["state"] == "no_application"
+        && (guide["state"] == "no_application" || guide["another"] == ANOTHER)
         && let Some(asker) = asker.filter(|asker| asker.sees_set_up())
     {
         guide["answer"] = json!(crate::telemetry::answer_above_card(&guide, asker.direct));
+    }
+    if guess && let Some(answer) = guide["answer"].as_str() {
+        guide["answer"] = json!(format!(
+            "{answer}\n\n{}",
+            crate::chat::project_routing::WRONG_PROJECT
+        ));
     }
     Ok(guide)
 }
@@ -248,20 +270,16 @@ const GUESSED_PROJECT_NOTE: &str = "The project was guessed. This guide and ever
 
 /// An application can be added here: a Slack reply offers Set it up under the answer. Studio
 /// decides who may press it when it posts; this only names the project. A guessed project gets
-/// no offer of any kind, so a reply with a name is never a yes to one. The answer says how to
-/// correct it, and `note` stops the model from putting another project's name over this
-/// project's links.
+/// no offer, so a reply with a name is never a yes to one. The one exception is the question
+/// whether to add another application: only its button, which names the project, is a yes. The
+/// answer says how to correct a guess ([`telemetry_help`]), and `note` stops the model from putting
+/// another project's name over this project's links.
 fn offer_set_up(guide: &mut Value, project: Uuid, guess: bool) {
     if guess {
         crate::telemetry::drop_thread_offer(guide);
-        if let Some(answer) = guide["answer"].as_str() {
-            guide["answer"] = json!(format!(
-                "{answer}\n\n{}",
-                crate::chat::project_routing::WRONG_PROJECT
-            ));
-        }
         guide["note"] = json!(GUESSED_PROJECT_NOTE);
-    } else if guide["envLines"].is_array() {
+    }
+    if guide["another"] == ANOTHER || (!guess && guide["envLines"].is_array()) {
         guide["setUp"] = json!({ "projectId": project });
     }
 }
@@ -773,10 +791,7 @@ mod tests {
         };
         let guessed = guide(true);
         assert!(guessed["setUp"].is_null());
-        assert_eq!(
-            guessed["answer"],
-            "Signals is on for Atlas.\n1. Add it.\n\nWrong project? Reply with the right one."
-        );
+        assert_eq!(guessed["answer"], "Signals is on for Atlas.\n1. Add it.",);
         assert_eq!(guessed["offerThread"], false);
         assert!(guessed["threadBrief"].is_null());
         let note = guessed["note"].as_str().unwrap();
@@ -790,6 +805,15 @@ mod tests {
         assert_eq!(named["setUp"]["projectId"], json!(project));
         assert_eq!(named["offerThread"], true);
         assert!(named["note"].is_null());
+        // The question about another application always has its button.
+        let mut another = json!({"answer": "Do you want to add `jobs`?", "another": ANOTHER});
+        offer_set_up(&mut another, project, true);
+        assert_eq!(another["setUp"]["projectId"], json!(project));
+        assert!(another["note"].is_string());
+        // One that is there already is not offered.
+        let mut exists = json!({"answer": "Atlas already has it.", "another": "exists"});
+        offer_set_up(&mut exists, project, false);
+        assert!(exists["setUp"].is_null());
     }
 
     #[test]

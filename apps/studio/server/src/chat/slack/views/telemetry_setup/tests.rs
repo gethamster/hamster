@@ -12,6 +12,8 @@ fn facts(direct: bool, admin: bool) -> CardFacts {
             None,
         ),
         named: false,
+        application: None,
+        another: false,
         admins: vec!["Maya Lee".into(), "Sam Ortiz".into()],
         asker: Asker {
             direct,
@@ -167,6 +169,12 @@ fn the_card_says_how_to_correct_the_project_only_when_there_is_another() {
     };
     assert!(line(true));
     assert!(!line(false));
+    // The question about another application says it above the card, for a guessed project.
+    let (_, blocks) = card(&CardFacts {
+        another: true,
+        ..facts(true, true)
+    });
+    assert!(!Value::Array(blocks).to_string().contains("Wrong project?"));
 }
 
 #[test]
@@ -191,6 +199,68 @@ fn the_button_names_the_project_and_fits_slack() {
     // The sentence is mrkdwn, so a name there cannot mention anyone.
     let (offer, _) = label("<!channel>");
     assert!(offer.contains("&lt;!channel&gt;"), "{offer}");
+}
+
+#[test]
+fn the_card_for_another_application_names_it_and_its_button_carries_it() {
+    let new = |name: &str, environment: Option<&str>| NewApplication {
+        name: Some(name.into()),
+        environment: environment.map(str::to_owned),
+    };
+    let shown = |application: NewApplication, another: bool| {
+        let facts = CardFacts {
+            application: Some(application),
+            another,
+            ..facts(true, true)
+        };
+        let (offer, blocks) = card(&facts);
+        let buttons = blocks.iter().find(|b| b["type"] == "actions").unwrap()["elements"].clone();
+        let pressed = Pressed::read(&buttons[0]["value"]).expect("the button's value");
+        assert_eq!(pressed.project, facts.project);
+        assert_eq!(id(&buttons[1]["value"]), Some(facts.project));
+        (
+            offer,
+            buttons[0]["text"]["text"].as_str().unwrap().to_owned(),
+            pressed,
+        )
+    };
+    let cloudflare = new("noodler-cloudflare", Some("production"));
+    let (offer, label, pressed) = shown(cloudflare.clone(), true);
+    assert_eq!(
+        offer,
+        "Signals is on for Payments. I can add `noodler-cloudflare` (production) as another application, open a thread that adds OpenTelemetry to `acme/card-check`, and tell you here when the first errors arrive."
+    );
+    assert_eq!(label, "Add noodler-cloudflare to Payments");
+    assert!(pressed.another && pressed.application == cloudflare);
+    let (_, label, _) = shown(NewApplication::default(), true);
+    assert_eq!(label, "Add another application to Payments");
+    // A name cannot mention anyone, and Slack takes the longest one.
+    let (offer, label, _) = shown(new("<!channel>", None), true);
+    assert!(offer.contains("`&lt;!channel&gt;`"), "{offer}");
+    assert_eq!(label, "Add <!channel> to Payments");
+    let (_, label, pressed) = shown(new(&"é".repeat(NAME_MAX), None), true);
+    assert_eq!(label, "Add another application to Payments");
+    assert_eq!(pressed.application.name.unwrap().chars().count(), NAME_MAX);
+
+    // The dialog has no qa, so the card does not offer it, but the button still carries it.
+    let (offer, label, pressed) = shown(new("jobs", Some("qa")), true);
+    assert!(
+        offer.contains("add `jobs` as another application"),
+        "{offer}"
+    );
+    assert_eq!(label, "Add jobs to Payments");
+    assert_eq!(pressed.application.environment.as_deref(), Some("qa"));
+
+    // The first application's card reads as it does without a name; only its dialog knows it.
+    let (offer, label, pressed) = shown(cloudflare.clone(), false);
+    assert_eq!(offer, card(&facts(true, true)).0);
+    assert_eq!(label, "Set up in Payments");
+    assert!(!pressed.another && pressed.application == cloudflare);
+    // A card from before carries the project alone.
+    let project = Uuid::new_v4();
+    let old = Pressed::read(&json!(project.to_string())).expect("a project");
+    assert!(old.project == project && old.application == NewApplication::default());
+    assert!(Pressed::read(&json!("nonsense")).is_none());
 }
 
 fn reply(host: Option<&Host>, github: bool) -> String {
@@ -1157,6 +1227,28 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         let metadata: Value =
             serde_json::from_str(view["private_metadata"].as_str().expect("metadata"))?;
         assert_eq!(metadata["request"]["TelemetrySetUp"]["card"], "2.0");
+
+        // The dialog opens with the application the person named, in its environment.
+        let mut named = click("2.0");
+        named["actions"][0]["value"] = json!(json!({"project":project,"another":true,
+            "application":{"name":"noodler-cloudflare","environment":"staging"}}).to_string());
+        let filled = form(&state, &loaded, "U1", &person, &named).await?;
+        assert_eq!(filled["blocks"][1]["element"]["initial_value"], "noodler-cloudflare");
+        assert_eq!(filled["blocks"][2]["element"]["initial_option"]["value"], "staging");
+        assert!(!filled.to_string().contains("Analyze new incidents"), "{filled}");
+        let metadata: Value =
+            serde_json::from_str(filled["private_metadata"].as_str().expect("metadata"))?;
+        assert_eq!(metadata["request"]["TelemetrySetUp"]["another"], true);
+        // An environment the dialog does not have: none is chosen, and the link has it.
+        named["actions"][0]["value"] = json!(json!({"project":project,"another":true,
+            "application":{"name":"noodler","environment":"qa"}}).to_string());
+        let qa = form(&state, &loaded, "U1", &person, &named).await?;
+        assert_eq!(qa["blocks"][1]["element"]["initial_value"], "noodler");
+        assert!(qa["blocks"][2]["element"]["initial_option"].is_null(), "{qa}");
+        let line = qa["blocks"][3]["elements"][0]["text"].as_str().expect("a line");
+        assert!(line.starts_with("This form does not have the `qa` environment."), "{line}");
+        assert!(line.contains("/telemetry?add=noodler&environment=qa|Settings → Telemetry>"), "{line}");
+        assert!(!qa.to_string().contains("Analyze new incidents"), "{qa}");
 
         // Another environment replaces the incident choices with one line, and production
         // brings them back. The rest of the dialog stays.

@@ -1,5 +1,6 @@
 //! Whether each application sends telemetry now. The setup guide, and so Slack, the web app and
 //! `read signals`, all say it from here.
+use super::application::{NewApplication, environment};
 use super::setups::{Reading, reading};
 use crate::chat::incident_notice::{code, production_environment};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -49,6 +50,19 @@ impl Application {
             "state": self.state.as_str(),
             "lastReceivedAt": self.last_received,
         })
+    }
+
+    /// Whether this is the application a person asked to add. Without an environment, the name
+    /// alone decides, so an application they have is not offered again.
+    pub(super) fn is(&self, asked: &NewApplication) -> bool {
+        asked
+            .name
+            .as_ref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&self.name))
+            && asked
+                .environment
+                .as_ref()
+                .is_none_or(|asked| *asked == plain_environment(&environment(&self.environment)))
     }
 
     pub(super) fn production(&self) -> bool {
