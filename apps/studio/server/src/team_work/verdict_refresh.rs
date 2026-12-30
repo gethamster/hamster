@@ -124,7 +124,36 @@ fn checkout_failure(cause: Option<&str>) -> &'static str {
     }
 }
 
+/// The repository refused a sandbox whose person may read it: the sandbox had no sign-in that
+/// the repository takes, and nobody's access is the cause.
+const NO_SIGN_IN: &str = "The delivery sandbox had no sign-in for the repository, so it could not fetch the latest commit. This is a fault in Hamster. Everyone's access is as it should be, and you do not need to change anything.";
+
+/// Whether the person who started the work may read the repository of `submission`. Only the
+/// sandbox that reports its check waits for this.
+async fn starter_reads(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    binding: &minion::Binding,
+    submission: Uuid,
+) -> AppResult<bool> {
+    let (project, repository): (Uuid, Uuid) =
+        sqlx::query_as("SELECT project_id,repository_id FROM source_submissions WHERE id=$1")
+            .bind(submission)
+            .fetch_one(&mut **tx)
+            .await?;
+    let (actor, org) = (binding.actor, binding.org);
+    let read = crate::source::require_our_git_access_in(
+        state, tx, actor, org, project, repository, "git_read",
+    );
+    match read.await {
+        Ok(()) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) async fn complete(
+    state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     binding: &minion::Binding,
     args: &Value,
@@ -149,7 +178,12 @@ pub(super) async fn complete(
     let record = &args["record"];
     if record.is_null() {
         let reason = match args["failure"].as_str() {
-            Some("checkout") => checkout_failure(args["cause"].as_str()),
+            Some("checkout") => match args["cause"].as_str() {
+                Some("access") if starter_reads(state, tx, binding, submission).await? => {
+                    NO_SIGN_IN
+                }
+                cause => checkout_failure(cause),
+            },
             Some("interrupted") => verdict_refresh::INTERRUPTED,
             Some("freeze") => {
                 "The original frozen contract is unavailable in the delivery sandbox."

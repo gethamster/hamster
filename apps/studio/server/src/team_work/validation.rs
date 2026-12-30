@@ -584,6 +584,7 @@ pub(super) mod tests {
         use crate::source::changes::verdict_refresh::tests::accepted_payload;
         use crate::team_work::verdict_refresh::complete;
 
+        let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
         let mut tx = pool.begin().await?;
         let pin = "a".repeat(64);
         let binding = task_fixture(&mut tx, &pin).await?;
@@ -622,25 +623,25 @@ pub(super) mod tests {
         args["record"]["verdictPayload"] = accepted_payload(&head, &pin);
         // The old head, a dirty checkout and a replacement freeze all fail the same claim.
         assert!(matches!(
-            complete(&mut tx, &binding, &args).await,
+            complete(&state, &mut tx, &binding, &args).await,
             Err(AppError::Conflict(_))
         ));
         args["record"]["revisions"]["/shop"]["commit"] = json!(head);
         args["record"]["revisions"]["/shop"]["dirty"] = json!(true);
         assert!(matches!(
-            complete(&mut tx, &binding, &args).await,
+            complete(&state, &mut tx, &binding, &args).await,
             Err(AppError::Conflict(_))
         ));
         args["record"]["revisions"]["/shop"]["dirty"] = json!(false);
         args["record"]["command"][1] = json!("freeze");
         assert!(matches!(
-            complete(&mut tx, &binding, &args).await,
+            complete(&state, &mut tx, &binding, &args).await,
             Err(AppError::Conflict(_))
         ));
         args["record"]["command"][1] = json!("run");
-        complete(&mut tx, &binding, &args).await?;
+        complete(&state, &mut tx, &binding, &args).await?;
         assert!(matches!(
-            complete(&mut tx, &binding, &args).await,
+            complete(&state, &mut tx, &binding, &args).await,
             Err(AppError::Conflict(_))
         ));
         let environment: Value = sqlx::query_scalar(
