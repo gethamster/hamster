@@ -186,7 +186,7 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "workspace_setup_help",
         "connect Slack, connect Claude Code, Codex, Cursor, Antigravity, Capy or OMP, invite teammates",
         "It is OpenTelemetry, never an SDK. Never ask for, repeat or store a token.",
-        "send the guide's `answer` as your whole reply, word for word with its links and env lines; add nothing before or after it, and no steps, settings, explanations or offers of your own. If it asks a question, your reply ends as it does. Ignore its `nextStep`.",
+        "send the guide's `answer` as your whole reply, word for word with its links and env lines; add nothing before or after it, and no steps, settings, explanations or offers of your own. If it asks a question, your reply ends as it does.",
         "Offer a thread only when the guide's `offerThread` is true;",
         "whether Signals is connected or receiving telemetry, call `workspace_setup_help` with topic `telemetry` each time (never answer from an earlier reply)",
         "call `incidents_list` when the person asks what is broken, failing or wrong in their running app now",
