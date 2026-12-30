@@ -1114,7 +1114,7 @@ pub(crate) fn tool_catalog(
             "incident_get",
             "incidents.get",
             Signals,
-            "Read what happened in one incident: what failed, since when, how often, and its link. Use it for \"what happened here?\" under an incident message (omit incident: the message can be about several), or when a person types an incident link or ID or picks one from a list. Send the returned `answer` as your whole reply, word for word, with nothing added before or after it, also when it is a list or a refusal."
+            "Read what happened in one incident: what failed, since when, how often, and its link. Use it for \"what happened here?\" under an incident message (omit incident: the message can be about several), or when a person types an incident link or ID (always send it as incident) or picks one from a list. Send the returned `answer` as your whole reply, word for word, with nothing added before or after it, also when it is a list or a refusal."
         );
     }
 
