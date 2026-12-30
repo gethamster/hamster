@@ -10,6 +10,8 @@ let generation = 0;
 let eventIndex = 0;
 const errors = [];
 const activeLabel = 'In progress';
+// The address of the conversation: a bare `#system` opens a new chat.
+const chiefRoute = 'system&conversation=activity-chief';
 const event = (type, data) => ({ type, meta: { id: `chief-event-${++eventIndex}` }, data });
 const created = (turnId = 'created-turn', id = threadId, toolName = 'create_thread') => event('action.result', {
   turnId, stepIndex: 0, result: { toolName, output: { threadId: id } },
@@ -43,9 +45,6 @@ try {
   await page.clock.install();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
-  await page.addInitScript(origin => {
-    if (location.origin === origin) sessionStorage.setItem('studio:owner:org:project:chief', 'activity-chief');
-  }, new URL(fixture.base).origin);
   const reference = () => page.locator(`[data-chief-thread-reference="${threadId}"]`);
   async function expectActivity(animate, label) {
     await reference().waitFor({ state: 'visible' });
@@ -82,7 +81,7 @@ try {
     fixture.setList([next]);
     fixture.setChief(events);
     await page.goto('about:blank');
-    await page.goto(`${fixture.base}#system`);
+    await page.goto(`${fixture.base}#${chiefRoute}`);
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).waitFor();
     await consumed(next);
     await until(() => fixture.chiefStreamCount > 0, 'Chief opens its conversation stream');
@@ -291,14 +290,14 @@ try {
   await refresh({ ...otherProject, version: missingVersion + 1, title: `Readable again ${missingVersion}` });
   await expectActivity(true, activeLabel);
 
-  // The semantic link navigates to the child, then an explicit failed retry is shared back to Chief.
+  // The semantic link navigates to the child. A comment's answer there names a new execution, which Chief shows once the list does.
   const failed = snapshot(outcomes[1]);
   await refresh(failed);
   await expectActivity(false, 'Execution failed');
   fixture.set(failed);
   const detailBefore = fixture.reads.detail;
   await reference().getByRole('link', { name: failed.title, exact: true }).click();
-  await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+  await page.getByRole('combobox', { name: 'Comment on the thread' }).waitFor();
   assert.equal(new URL(page.url()).hash, `#thread=${threadId}`);
   assert.ok(fixture.reads.detail > detailBefore, 'Clicking the actual child link loads that child detail');
   fixture.holdList();
@@ -307,12 +306,12 @@ try {
   fixture.command(retry);
   fixture.hold();
   const beforeRetry = fixture.commands.length;
-  await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this failed work in a new execution.');
-  await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await until(() => fixture.commands.length > beforeRetry, 'An explicit retry is sent as a thread message command');
-  assert.equal(fixture.commands.at(-1).action, 'message');
+  await page.getByRole('combobox', { name: 'Comment on the thread' }).fill('Retry this work in a new execution.');
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await until(() => fixture.commands.length > beforeRetry, 'A comment uses the actual command path');
+  assert.equal(fixture.commands.at(-1).action, 'comment');
   await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
-  await page.evaluate(() => { window.location.hash = 'system'; });
+  await page.evaluate(route => { window.location.hash = route; }, chiefRoute);
   await consumed(retry);
   const detailReadsAfterNavigation = fixture.reads.detail;
   // The reference keeps the list's own recent observation of the failed execution: navigation does
