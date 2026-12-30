@@ -50,6 +50,7 @@
     "test:web-search-settings": "node tests/web-search-settings.browser.mjs",
     "test:markdown-links": "node tests/markdown-links.browser.mjs",
     "test:markdown-spacing": "node tests/markdown-spacing.browser.mjs",
+    "test:markdown-image": "node tests/markdown-image.browser.mjs",
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",
     "test:provider-signin": "node tests/provider-signin.browser.mjs",
     "test:hosted-signin": "node tests/hosted-signin.browser.mjs",

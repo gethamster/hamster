@@ -471,7 +471,7 @@ pub(super) fn markdown(runs: &[Value]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -529,20 +529,17 @@ mod tests {
         assert_eq!(verdict_trusted(&cmd, &output, None), Some(false));
     }
 
-    #[tokio::test]
-    #[ignore = "requires TEST_DATABASE_URL"]
-    async fn postgres_task_judgment_needs_an_earlier_freeze_and_matching_tree() -> anyhow::Result<()>
-    {
-        let schema = studio_db::test_util::TestSchema::create("scope_receipt", 1).await?;
-        let pool = schema.pool();
-        let mut tx = pool.begin().await?;
+    async fn task_fixture(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pin: &str,
+    ) -> anyhow::Result<minion::Binding> {
         // Exercise the production validation table and queries with only the
         // thread, project variable and attempt columns needed by this test.
         sqlx::raw_sql("CREATE TEMP TABLE team_work(thread_id uuid, project_id uuid, scope_binding jsonb);
             CREATE TEMP TABLE project_variables(project_id uuid, name text, environment text, kind text, value text);
             CREATE TEMP TABLE team_coding_attempts(thread_id uuid, created_at timestamptz);
             CREATE TEMP TABLE team_validation_runs (LIKE team_validation_runs INCLUDING ALL);")
-            .execute(&mut *tx).await?;
+            .execute(&mut **tx).await?;
         let thread = Uuid::new_v4();
         let binding = minion::Binding {
             id: Uuid::new_v4(),
@@ -555,30 +552,133 @@ mod tests {
             sandbox_id: "local".into(),
             sandbox_name: "local".into(),
         };
-        let pin = "a".repeat(64);
         let scope = json!({"scope":{"contentSha256":pin,"path":"scopes/total.md"},
             "revision":"scope-revision","verdictContract":{"source":"chief_request","project":"shop"}});
         sqlx::query("INSERT INTO team_work VALUES ($1,$1,$2)")
             .bind(thread)
             .bind(scope)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         sqlx::query(
             "INSERT INTO project_variables VALUES ($1,'VERDICT_MODE','','variable','enforce')",
         )
         .bind(thread)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
+        Ok(binding)
+    }
+
+    fn task_run(pin: &str, op: &str, action: &str, store: &str, code: i32) -> Value {
         let program = "/sandbox/.system-agent/bin/oss-verdict";
         let file = "/sandbox/knowledge/scopes/total.md";
+        json!({
+            "operationId":op,"command":[program,action,"--contract",file],"generation":1,"exitCode":code,
+            "environment":{"workingDirectory":"/shop","verdictStoreSha256":store,"verdictTrusted":true},
+            "outputTail":format!("oss-verdict: contract source: {file} sha256:{pin}"),
+            "revisions":{"/shop":{"commit":"a".repeat(40),"tree":"b".repeat(40),"dirty":false}},
+            "startedAt":1800000000,"finishedAt":1800000001
+        })
+    }
+
+    pub(crate) async fn check_refresh_completion(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use crate::source::changes::verdict_refresh::tests::accepted_payload;
+        use crate::team_work::verdict_refresh::complete;
+
+        let mut tx = pool.begin().await?;
+        let pin = "a".repeat(64);
+        let binding = task_fixture(&mut tx, &pin).await?;
+        let store = "f".repeat(64);
+        let freeze = format!("scope-freeze:{pin}");
+        record(
+            &mut tx,
+            &binding,
+            &task_run(&pin, &freeze, "freeze", &store, 0),
+        )
+        .await?;
+        sqlx::query("INSERT INTO team_coding_attempts VALUES ($1,clock_timestamp())")
+            .bind(binding.thread)
+            .execute(&mut *tx)
+            .await?;
+
+        // A completed delivery has one claimed check and no opportunity to code again.
+        sqlx::raw_sql("CREATE TEMP TABLE source_submissions(id uuid, thread_id uuid, state text, head_sha text);
+            CREATE TEMP TABLE verdict_refresh_jobs (LIKE verdict_refresh_jobs INCLUDING ALL);")
+            .execute(&mut *tx).await?;
+        let submission = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        let head = "c".repeat(40);
+        sqlx::query("INSERT INTO source_submissions VALUES ($1,$2,'pending',$3)")
+            .bind(submission)
+            .bind(binding.thread)
+            .bind(&head)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO verdict_refresh_jobs(submission_id,desired_head,freeze_id,running_head,running_freeze_id,running_attempt,running_binding) VALUES ($1,$2,$3,$2,$3,$4,$5)")
+            .bind(submission).bind(&head).bind(&freeze).bind(attempt).bind(binding.id)
+            .execute(&mut *tx).await?;
+        let op = format!("verdict-refresh:{attempt}");
+        let mut args = json!({"submissionId":submission,"attemptId":attempt,
+            "record":task_run(&pin, &op, "run", &store, 0)});
+        args["record"]["verdictPayload"] = accepted_payload(&head, &pin);
+        // The old head, a dirty checkout and a replacement freeze all fail the same claim.
+        assert!(matches!(
+            complete(&mut tx, &binding, &args).await,
+            Err(AppError::Conflict(_))
+        ));
+        args["record"]["revisions"]["/shop"]["commit"] = json!(head);
+        args["record"]["revisions"]["/shop"]["dirty"] = json!(true);
+        assert!(matches!(
+            complete(&mut tx, &binding, &args).await,
+            Err(AppError::Conflict(_))
+        ));
+        args["record"]["revisions"]["/shop"]["dirty"] = json!(false);
+        args["record"]["command"][1] = json!("freeze");
+        assert!(matches!(
+            complete(&mut tx, &binding, &args).await,
+            Err(AppError::Conflict(_))
+        ));
+        args["record"]["command"][1] = json!("run");
+        complete(&mut tx, &binding, &args).await?;
+        assert!(matches!(
+            complete(&mut tx, &binding, &args).await,
+            Err(AppError::Conflict(_))
+        ));
+        let environment: Value = sqlx::query_scalar(
+            "SELECT environment FROM team_validation_runs WHERE operation_id=$1",
+        )
+        .bind(&op)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(environment["verdictTrusted"], true);
+        assert_eq!(environment["verdictFreeze"], freeze);
+        assert_eq!(
+            environment["verdictPayload"],
+            args["record"]["verdictPayload"]
+        );
+        let counts: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM team_validation_runs),
+            (SELECT count(*) FROM team_coding_attempts), (SELECT count(*) FROM verdict_refresh_jobs)")
+            .fetch_one(&mut *tx).await?;
+        assert_eq!(
+            counts,
+            (2, 1, 0),
+            "one freeze, one run, no new coding or pending check"
+        );
+        tx.rollback().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn postgres_task_judgment_needs_an_earlier_freeze_and_matching_tree() -> anyhow::Result<()>
+    {
+        let schema = studio_db::test_util::TestSchema::create("scope_receipt", 1).await?;
+        let pool = schema.pool();
+        let mut tx = pool.begin().await?;
+        let pin = "a".repeat(64);
+        let binding = task_fixture(&mut tx, &pin).await?;
+        let thread = binding.thread;
         let run = |op: &str, action: &str, store: &str, code: i32| {
-            json!({
-                "operationId":op,"command":[program,action,"--contract",file],"generation":1,"exitCode":code,
-                "environment":{"workingDirectory":"/shop","verdictStoreSha256":store,"verdictTrusted":true},
-                "outputTail":format!("oss-verdict: contract source: {file} sha256:{pin}"),
-                "revisions":{"/shop":{"commit":"a".repeat(40),"tree":"b".repeat(40),"dirty":false}},
-                "startedAt":1800000000,"finishedAt":1800000001
-            })
+            task_run(&pin, op, action, store, code)
         };
         let db = "f".repeat(64);
         let mut ordinary = run("check", "run", &db, 0);

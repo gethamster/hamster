@@ -6,10 +6,11 @@ import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { agentFailureReason, failureSentence, latestTurnFailure } from "./agent-delivery.mjs";
 import { startAgentConversation } from "./agent-conversation-poll.mjs";
 import type { PageAgent } from "./agent-intelligence";
+import type { RefusedKey } from "./components/FailedTurn";
 
 /** The thread's agent conversation. `failedTurn` is the sentence of a turn that failed on the live
  * stream (its typed failure's sentence and error id, never the event's `message`),
- * until the next turn starts. A refused read or stream (401, 403, 404) replaces the
+ * until the next turn starts; `refusedKey` is set when that turn's key was refused. A refused read or stream (401, 403, 404) replaces the
  * messages with `refusal` and stops reading. Any other failed read or stream shows nothing: the
  * 3 s read retries, and the messages already shown stay. `agent` is what the thread page's own
  * repeated read says about an agent: while that one sleeps, this reads no more than it must.
@@ -20,6 +21,7 @@ export function useAgentConversation(id?:string,agent?:PageAgent){
  const [loaded,setLoaded]=useState(false);
  const [failedTurn,setFailedTurn]=useState("");
  const [failedReason,setFailedReason]=useState("");
+ const [refusedKey,setRefusedKey]=useState<RefusedKey|undefined>();
  const [refusal,setRefusal]=useState("");
  // Cursor of the older stored page, when Studio's history holds more than one page.
  const [before,setBefore]=useState("");
@@ -30,7 +32,7 @@ export function useAgentConversation(id?:string,agent?:PageAgent){
   // The conversation this tab last showed appears at once on reload; the first read replaces it.
   const userId=apiSession()?.user.id;const tab=userId?tabCache(userId):null;
   const cached=id&&tab?tab.read<AgentMessage[]>(CONVERSATION_SLOT,id)??[]:[];
-  setMessages(cached);setLoaded(cached.length>0);setFailedTurn("");setFailedReason("");setRefusal("");setBefore("");if(!id)return;
+  setMessages(cached);setLoaded(cached.length>0);setFailedTurn("");setFailedReason("");setRefusedKey(undefined);setRefusal("");setBefore("");if(!id)return;
   const started=startAgentConversation({
    id,
    request,
@@ -48,7 +50,7 @@ export function useAgentConversation(id?:string,agent?:PageAgent){
    onMessages:(next:AgentMessage[],keep:boolean)=>{setMessages(next);if(keep)tab?.write(CONVERSATION_SLOT,id,next);},
    onLoaded:setLoaded,
    onBefore:setBefore,
-   onFailedTurn:(sentence:string,code="")=>{setFailedTurn(sentence);setFailedReason(code);},
+   onFailedTurn:(sentence:string,code="",refused?:RefusedKey)=>{setFailedTurn(sentence);setFailedReason(code);setRefusedKey(refused);},
    onRefusal:setRefusal,
    onForgetCache:()=>tab?.forget(CONVERSATION_SLOT,id),
   });
@@ -60,5 +62,5 @@ export function useAgentConversation(id?:string,agent?:PageAgent){
  const known=agent&&agent.id===id?agent:undefined;
  useEffect(()=>{session.current?.setAgent(known);},[id,known?.live,known?.storedThrough]);
  const expectMessage=():(()=>void)=>session.current?.expectMessage()??(()=>{});
- return {messages,loaded,failedTurn,failedReason,refusal,hasOlder:before!=="",loadOlder:()=>loadOlder.current(),expectMessage};
+ return {messages,loaded,failedTurn,failedReason,refusedKey,refusal,hasOlder:before!=="",loadOlder:()=>loadOlder.current(),expectMessage};
 }

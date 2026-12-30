@@ -552,6 +552,8 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         managed: true,
     };
     let origin = Origin {
+        delivery,
+        first: false,
         install,
         key: "C1:1.1".into(),
         conversation: "C1".into(),
@@ -753,6 +755,8 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             managed: true,
         };
         let dm_origin = Origin {
+            delivery: dm_delivery,
+            first: false,
             install: install_id,
             key: "D0123DM:100.1".into(),
             conversation: "D0123DM".into(),
@@ -766,6 +770,8 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             sync_link: None,
         };
         let mut shared_origin = Origin {
+            delivery: shared_delivery,
+            first: false,
             install: install_id,
             key: "C0123SHARED:200.1".into(),
             conversation: "C0123SHARED".into(),
@@ -1557,4 +1563,176 @@ fn a_review_stays_asked_until_the_review_ends() {
         review_ask::evidence(&json!({"evidenceCheck":{"state":"missing"}})),
         "Evidence missing."
     );
+}
+
+/// The chat thread of `origin`, as the link shows a card there.
+fn linked(origin: &Origin) -> Origin {
+    Origin {
+        delivery: origin.delivery,
+        first: true,
+        install: origin.install,
+        key: origin.key.clone(),
+        conversation: origin.conversation.clone(),
+        thread: origin.thread.clone(),
+        external: origin.external,
+        starter: origin.starter.clone(),
+        respondents: Vec::new(),
+        muted: false,
+        review: None,
+        controls: None,
+        sync_link: None,
+    }
+}
+
+/// The calls to `method` whose message shows `text`.
+fn sent(calls: &Calls, method: &str, text: &str) -> usize {
+    let calls = calls.lock().unwrap();
+    calls
+        .iter()
+        .filter(|(called, body)| called == method && body.contains(text))
+        .count()
+}
+
+/// An event that arrives while Slack still takes the link's card waits, then edits that card.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_event_during_the_links_card_makes_no_second_card() -> anyhow::Result<()> {
+    let calls = Calls::default();
+    let gate = std::sync::Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let (seen, hold) = (calls.clone(), gate.clone());
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+        let (seen, hold) = (seen.clone(), hold.clone());
+        async move {
+            let method = uri.path().trim_start_matches('/').to_owned();
+            seen.lock().unwrap().push((method.clone(), body));
+            if method == "chat.postMessage" {
+                hold.0.notify_one();
+                hold.1.notified().await;
+            }
+            axum::Json(json!({"ok": true, "channel": "C1", "ts": "7.1"}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("chat_notice_link_lock", |pool| async move {
+        let (install, origin) = origin_row(&pool).await?;
+        let first = linked(&origin);
+        let (started, completed) = (event("started"), event("completed"));
+        let later = async {
+            gate.0.notified().await;
+            let mut later = std::pin::pin!(handle(
+                &pool,
+                &install,
+                &origin,
+                "completed",
+                "completed::",
+                &completed,
+                20
+            ));
+            let waited =
+                tokio::time::timeout(std::time::Duration::from_millis(500), &mut later).await;
+            assert!(waited.is_err(), "the event waits for the card's post");
+            assert_eq!(sent(&calls, "chat.postMessage", ""), 1);
+            gate.1.notify_one();
+            later.await
+        };
+        let (shown, edited) = tokio::join!(
+            handle(
+                &pool,
+                &install,
+                &first,
+                "started",
+                "started::",
+                &started,
+                10
+            ),
+            later
+        );
+        assert!(shown? && edited?);
+        assert_eq!(sent(&calls, "chat.postMessage", ""), 1, "one card");
+        assert_eq!(sent(&calls, "chat.update", "*Done*"), 1);
+        let (card, _) = stored(&pool, &origin).await?;
+        assert_eq!(card.ts.as_deref(), Some("7.1"));
+        assert_eq!(
+            card.timeline.last().map(|(at, _)| at.as_str()),
+            Some("Done")
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// The card of the link is made from a reading of its own. It never replaces what an event showed,
+/// and an event read before it only stands until the next event says the newer state again.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_newer_state_stays_on_the_card() -> anyhow::Result<()> {
+    let (url, calls, _) = stub_slack().await;
+    // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("chat_notice_link_order", |pool| async move {
+        let (install, origin) = origin_row(&pool).await?;
+        let first = linked(&origin);
+        let show = |from: &'static str, change: &'static str| {
+            let (pool, install) = (&pool, &install);
+            let origin = if from == "link" { &first } else { &origin };
+            async move {
+                let key = format!("{change}::");
+                handle(pool, install, origin, change, &key, &event(change), 10).await
+            }
+        };
+        let stage = || async {
+            let (card, _) = stored(&pool, &origin).await?;
+            anyhow::Ok(card.timeline.last().map(|(stage, _)| stage.clone()))
+        };
+
+        // The event came first: the link's older reading changes nothing.
+        assert!(show("event", "completed").await?);
+        assert!(!show("link", "started").await?);
+        assert_eq!(stage().await?.as_deref(), Some("Done"));
+        assert_eq!(sent(&calls, "chat.postMessage", ""), 1);
+        assert_eq!(sent(&calls, "chat.update", ""), 0);
+
+        // The link came first, then an event that was read before it, then the event that says
+        // the newer state again.
+        sqlx::query("UPDATE intelligence_channel_threads SET notice_card=NULL,last_notice=NULL")
+            .execute(&pool)
+            .await?;
+        calls.lock().unwrap().clear();
+        assert!(show("link", "completed").await?);
+        assert!(!show("event", "completed").await?, "said once");
+        assert!(show("event", "started").await?);
+        assert!(show("event", "completed").await?);
+        assert_eq!(stage().await?.as_deref(), Some("Done"));
+        assert_eq!(sent(&calls, "chat.postMessage", ""), 1, "one card");
+
+        // The Slack thread follows a newer delivery by now: the older one's card stays away.
+        sqlx::query("UPDATE intelligence_channel_threads SET notice_card=NULL,last_notice=NULL")
+            .execute(&pool)
+            .await?;
+        calls.lock().unwrap().clear();
+        let older = Origin {
+            delivery: Uuid::new_v4(),
+            ..linked(&origin)
+        };
+        let started = event("started");
+        assert!(
+            !handle(
+                &pool,
+                &install,
+                &older,
+                "started",
+                "started::",
+                &started,
+                10
+            )
+            .await?
+        );
+        assert_eq!(sent(&calls, "chat.postMessage", ""), 0);
+        Ok(())
+    })
+    .await
 }
