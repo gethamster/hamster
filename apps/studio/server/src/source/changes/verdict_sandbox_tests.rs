@@ -2,7 +2,7 @@
 //! sandbox, because Studio places none for completed work.
 use super::Fixture;
 use crate::error::AppError;
-use crate::source::changes::verdict_refresh::{NO_SANDBOX, Queued, queue_current};
+use crate::source::changes::verdict_refresh::{NO_SANDBOX, Queued, queue_current, queue_merge};
 use crate::source::changes::{
     RefreshInput, detail_serialized, refresh_verdict, verdict_blocks_merge,
 };
@@ -43,6 +43,67 @@ async fn postgres_a_check_ends_when_its_wake_finds_the_sandbox_gone() -> anyhow:
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_trying_again_never_waits_long_for_a_held_environment() -> anyhow::Result<()> {
     studio_db::test_util::isolated("verdict_held_retry", held_environment).await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_check_that_keeps_failing_lets_its_sandbox_sleep() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_rests", rests).await
+}
+
+/// The change's check failed three times for one cause. Main moves again: no sandbox wakes,
+/// the change shows the check as unavailable with its cause and stays blocked as before. A
+/// person who tries again wakes the sandbox at once.
+async fn rests(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, id, head) = fixture.review("rests.md", "suspended", true).await?;
+    fixture.verdict_mode("enforce").await?;
+    fixture.waiting_check(id, &head).await?;
+    sqlx::query("UPDATE verdict_refresh_jobs SET failure='Cause.',repeated_failure='Cause.',repeated_count=3,repeated_at=now() WHERE submission_id=$1")
+        .bind(id).execute(&pool).await?;
+    let merged = "c".repeat(40);
+    let moved = |to: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE source_submissions SET head_sha=$2 WHERE id=$1")
+                .bind(id)
+                .bind(to)
+                .execute(&pool)
+                .await
+        }
+    };
+    moved(merged.clone()).await?;
+    let mut tx = pool.begin().await?;
+    assert_eq!(queue_merge(&mut tx, id, &head).await?, Queued::Rests);
+    tx.commit().await?;
+    assert!(!fixture.environment(thread).await?.2, "no wake is asked");
+    let (at, why) = fixture.job(id).await?;
+    assert_eq!(at, merged);
+    let why = why.unwrap_or_default();
+    assert!(
+        why.starts_with("This check failed 3 times for the same reason."),
+        "{why}"
+    );
+    assert!(why.ends_with("Cause."), "{why}");
+    assert!(
+        fixture.blocks(id, &merged).await?,
+        "the merge rule is as before"
+    );
+
+    moved(head.clone()).await?;
+    sqlx::query("UPDATE verdict_refresh_jobs SET desired_head=$2 WHERE submission_id=$1")
+        .bind(id)
+        .bind(&head)
+        .execute(&pool)
+        .await?;
+    let shown = fixture.shown(id).await?;
+    assert_eq!(shown["verdict"], "unavailable", "{shown}");
+    assert!(shown.to_string().contains("failed 3 times"), "{shown}");
+    fixture.try_again(id, &head).await?;
+    assert!(fixture.environment(thread).await?.2, "the sandbox wakes");
+    assert_eq!(fixture.job(id).await?, (head, None));
+    fixture.server.abort();
+    Ok(())
 }
 
 impl Fixture {

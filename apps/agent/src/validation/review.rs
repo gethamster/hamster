@@ -8,75 +8,214 @@ fn valid_head(head: &str) -> bool {
     matches!(head.len(), 40 | 64) && head.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Why the commit to check could not be made ready. Studio turns the code into words for a
+/// person. Git's own words stay here: they can hold an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    /// Files in the checkout were never committed. They can be the only copy.
+    ChangedFiles,
+    /// The repository refused the fetch, or Studio refused this sandbox its credential.
+    Access,
+    /// The sandbox holds no credential for the repository, as before its owner attached one.
+    Credential,
+    /// The commit did not arrive: no answer, a timeout, or a commit the repository lacks.
+    Fetch,
+    /// A Git command in the checkout failed.
+    Git,
+}
+
+impl Cause {
+    fn code(self) -> &'static str {
+        match self {
+            Self::ChangedFiles => "changed_files",
+            Self::Access => "access",
+            Self::Credential => "credential",
+            Self::Fetch => "fetch",
+            Self::Git => "git",
+        }
+    }
+}
+
+/// Why a check gave no result: the `reason` Studio knows and, for a checkout, its cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Failure {
+    reason: &'static str,
+    cause: Option<Cause>,
+}
+
+impl From<&'static str> for Failure {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            cause: None,
+        }
+    }
+}
+
+impl From<Cause> for Failure {
+    fn from(cause: Cause) -> Self {
+        Self {
+            reason: "checkout",
+            cause: Some(cause),
+        }
+    }
+}
+
+const FETCH_TRIES: u32 = 3;
+const FETCH_PAUSE: Duration = Duration::from_secs(2);
+
 /// Use the frozen checkout only if it is clean. Fetch and detach without moving a branch;
-/// never reset or remove a person's files to make the checkout appear clean.
-async fn prepare_checkout(directory: &Path, head: &str) -> anyhow::Result<()> {
-    ensure!(valid_head(head), "Invalid review commit");
-    let status = git(
-        directory,
-        &["status", "--porcelain", "--untracked-files=normal"],
-    )
-    .context("The review checkout could not be verified")?;
-    ensure!(status.trim().is_empty(), "The review checkout is not clean");
-    if verify_checkout(directory, head).is_ok() {
+/// never reset, overwrite or remove a person's files to make the checkout appear clean.
+async fn prepare_checkout(directory: &Path, head: &str) -> Result<(), Cause> {
+    if !valid_head(head) {
+        return Err(Cause::Git);
+    }
+    ensure_clean(directory)?;
+    if at_commit(directory, head)? {
         return Ok(());
     }
     let commit = format!("{head}^{{commit}}");
     if git(directory, &["cat-file", "-e", &commit]).is_none() {
-        git_step(directory, &["fetch", "--no-tags", "origin", head])
-            .await
-            .context("The requested review commit could not be fetched")?;
+        fetch(directory, head).await?;
     }
+    // Without `--no-overwrite-ignore` Git replaces an ignored file the commit also has.
     git_step(
         directory,
         &[
             "-c",
             "core.hooksPath=/dev/null",
             "checkout",
+            "--no-overwrite-ignore",
             "--detach",
             head,
         ],
     )
     .await
-    .context("The requested review commit could not be checked out")?;
+    .map_err(|said| {
+        if said.contains("would be overwritten") {
+            Cause::ChangedFiles
+        } else {
+            Cause::Git
+        }
+    })?;
     verify_checkout(directory, head)
 }
 
-async fn git_step(directory: &Path, args: &[&str]) -> anyhow::Result<()> {
+/// Fetch one commit. Only a refusal is final at once: a repository may give no answer for a
+/// moment, and a sandbox that just woke may get its credential a moment later.
+async fn fetch(directory: &Path, head: &str) -> Result<(), Cause> {
+    let mut attempt = 1;
+    loop {
+        let Err(said) = git_step(directory, &["fetch", "--no-tags", "origin", head]).await else {
+            return Ok(());
+        };
+        let cause = fetch_cause(&said);
+        if cause == Cause::Access || attempt == FETCH_TRIES {
+            return Err(cause);
+        }
+        attempt += 1;
+        tokio::time::sleep(FETCH_PAUSE).await;
+    }
+}
+
+/// Why a fetch failed, from what Git and its credential helper wrote.
+fn fetch_cause(said: &str) -> Cause {
+    use crate::source_checkout::{CREDENTIAL_ABSENT, CREDENTIAL_UNANSWERED};
+    let any = |signs: &[&str]| signs.iter().any(|sign| said.contains(sign));
+    if any(&[CREDENTIAL_UNANSWERED]) {
+        Cause::Fetch
+    } else if any(&[CREDENTIAL_ABSENT]) {
+        Cause::Credential
+    } else if any(&[
+        "told us to quit",
+        "Authentication failed",
+        "could not read Username",
+        "could not read Password",
+        "returned error: 401",
+        "returned error: 403",
+    ]) {
+        Cause::Access
+    } else {
+        Cause::Fetch
+    }
+}
+
+/// Run one Git command. A failure carries what Git wrote, only to find its cause.
+async fn git_step(directory: &Path, args: &[&str]) -> Result<(), String> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg("-C")
         .arg(directory)
         .args(args)
+        .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
-        .await
-        .context("Git timed out")??;
-    ensure!(
-        output.status.success(),
-        "Git refused the checkout operation"
-    );
-    Ok(())
+    match tokio::time::timeout(Duration::from_secs(60), cmd.output()).await {
+        Ok(Ok(output)) if output.status.success() => Ok(()),
+        Ok(Ok(output)) => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("timed out".into()),
+    }
 }
 
-/// Verify exactly the revision Studio requested, including untracked files.
-fn verify_checkout(directory: &Path, expected: &str) -> anyhow::Result<()> {
-    ensure!(valid_head(expected), "Invalid review commit");
-    let head = git(directory, &["rev-parse", "HEAD"])
-        .context("The review checkout could not be verified")?;
-    ensure!(
-        head.trim().eq_ignore_ascii_case(expected),
-        "The review checkout is not at the requested commit"
-    );
+/// Nothing in the checkout is uncommitted, untracked files included.
+fn ensure_clean(directory: &Path) -> Result<(), Cause> {
     let status = git(
         directory,
         &["status", "--porcelain", "--untracked-files=normal"],
     )
-    .context("The review checkout could not be verified")?;
-    ensure!(status.trim().is_empty(), "The review checkout is not clean");
-    Ok(())
+    .ok_or(Cause::Git)?;
+    if status.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(Cause::ChangedFiles)
+    }
+}
+
+fn at_commit(directory: &Path, expected: &str) -> Result<bool, Cause> {
+    let head = git(directory, &["rev-parse", "HEAD"]).ok_or(Cause::Git)?;
+    Ok(head.trim().eq_ignore_ascii_case(expected))
+}
+
+/// Verify exactly the revision Studio requested, including untracked files.
+fn verify_checkout(directory: &Path, expected: &str) -> Result<(), Cause> {
+    if !valid_head(expected) || !at_commit(directory, expected)? {
+        return Err(Cause::Git);
+    }
+    ensure_clean(directory)
+}
+
+/// The branch the coding session left the checkout on.
+fn current_branch(directory: &Path) -> Option<String> {
+    git(directory, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|branch| branch.trim().to_owned())
+        .filter(|branch| !branch.is_empty())
+}
+
+/// Give the checkout its branch back after a check, so work that starts again on this thread
+/// can commit and push as before. A checkout that something moved or changed meanwhile stays
+/// as it is.
+async fn put_back(directory: &Path, branch: Option<&str>, head: &str) {
+    let Some(branch) = branch else { return };
+    if current_branch(directory).is_some() || verify_checkout(directory, head).is_err() {
+        return;
+    }
+    let switched = git_step(
+        directory,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "switch",
+            "--no-overwrite-ignore",
+            "--no-guess",
+            branch,
+        ],
+    )
+    .await;
+    if switched.is_err() {
+        tracing::warn!("The checkout stays on the checked commit after a Verdict check");
+    }
 }
 
 /// Run the pinned contract only, returning the runtime-observed record for the
@@ -86,9 +225,9 @@ async fn execute_review(
     attempt: &str,
     head: &str,
     replay: bool,
-) -> Result<Value, &'static str> {
+) -> Result<Value, Failure> {
     if !scope::required(status) {
-        return Err("freeze");
+        return Err("freeze".into());
     }
     let receipt = scope::receipt(status).map_err(|_| "freeze")?;
     let (root, workspace) = crate::coding::sandbox_dirs();
@@ -108,26 +247,32 @@ async fn execute_review(
         return Ok(report);
     }
     scope::snapshot(&root, status, &receipt["environment"]).map_err(|_| "freeze")?;
-    prepare_checkout(directory, head)
-        .await
-        .map_err(|_| "checkout")?;
+    let branch = current_branch(directory);
+    let report = check_commit(&root, &workspace, &command, status, directory, head).await;
+    put_back(directory, branch.as_deref(), head).await;
+    report
+}
+
+/// Bring the checkout to `head`, run the frozen contract there and save the record.
+async fn check_commit(
+    root: &Path,
+    workspace: &Path,
+    command: &Run,
+    status: &Value,
+    directory: &Path,
+    head: &str,
+) -> Result<Value, Failure> {
+    prepare_checkout(directory, head).await?;
     let binding = crate::minion::binding()
         .map_err(|_| "unavailable")?
         .ok_or("unavailable")?;
     let trace = crate::coding::validation_trace(binding.thread_id, std::env::vars());
-    let mut record = run_with_scope(
-        &root,
-        &workspace,
-        SANDBOX_PATH,
-        &trace,
-        &command,
-        Some(status),
-    )
-    .await
-    .map_err(|_| "unavailable")?;
+    let mut record = run_with_scope(root, workspace, SANDBOX_PATH, &trace, command, Some(status))
+        .await
+        .map_err(|_| "unavailable")?;
     record.environment["model"] = status["codingModel"].clone();
     record.environment["harness"] = status["codingAgent"].clone();
-    store(&root, &record).map_err(|_| "unavailable")?;
+    store(root, &record).map_err(|_| "unavailable")?;
     let mut report = serde_json::to_value(record).map_err(|_| "unavailable")?;
     report["generation"] = json!(binding.generation);
     Ok(report)
@@ -234,7 +379,18 @@ async fn poll(client: &StudioClient) -> anyhow::Result<()> {
     let mut done = json!({"submissionId":submission,"attemptId":attempt});
     match result {
         Ok(record) => done["record"] = record,
-        Err(reason) => done["failure"] = json!(reason),
+        Err(failure) => {
+            let cause = failure.cause.map(Cause::code);
+            tracing::warn!(
+                reason = failure.reason,
+                cause,
+                "A Verdict check gave no result"
+            );
+            done["failure"] = json!(failure.reason);
+            if let Some(cause) = cause {
+                done["cause"] = json!(cause);
+            }
+        }
     }
     client
         .execute("team.verdict_refresh.complete", done)
@@ -472,5 +628,172 @@ mod tests {
         assert!(verify_checkout(repo.path(), &"0".repeat(40)).is_err());
         std::fs::write(repo.path().join("untracked"), "change").unwrap();
         assert!(verify_checkout(repo.path(), head.trim()).is_err());
+    }
+
+    /// A checkout as a coding session leaves it: on its branch, with one commit pushed to
+    /// `origin`, which then moves on to a merge the checkout has never seen.
+    struct Slept {
+        root: tempfile::TempDir,
+        merge: String,
+    }
+
+    impl Slept {
+        fn new() -> Self {
+            let slept = Self {
+                root: tempfile::tempdir().unwrap(),
+                merge: String::new(),
+            };
+            let origin = slept.root.path().join("origin");
+            std::fs::create_dir(&origin).unwrap();
+            run(&origin, &["init", "-q", "--initial-branch=main"]);
+            std::fs::write(origin.join("kept"), "one").unwrap();
+            std::fs::write(origin.join(".gitignore"), "local.env\n").unwrap();
+            run(&origin, &["add", "."]);
+            run(&origin, &["commit", "-qm", "first"]);
+            run(&origin, &["branch", "work"]);
+            run(
+                slept.root.path(),
+                &["clone", "-q", "--branch", "work", "origin", "checkout"],
+            );
+            std::fs::write(origin.join("local.env"), "from main").unwrap();
+            run(&origin, &["add", "-f", "local.env"]);
+            run(&origin, &["commit", "-qm", "main moved"]);
+            run(&origin, &["checkout", "-q", "work"]);
+            run(
+                &origin,
+                &["merge", "-q", "--no-ff", "-m", "Merge main", "main"],
+            );
+            let merge = run(&origin, &["rev-parse", "HEAD"]);
+            Self { merge, ..slept }
+        }
+
+        fn checkout(&self) -> PathBuf {
+            self.root.path().join("checkout")
+        }
+    }
+
+    fn run(directory: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(directory)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn review_after_sleep_fetches_the_merge_and_gives_the_branch_back() {
+        let slept = Slept::new();
+        let checkout = slept.checkout();
+        let before = run(&checkout, &["rev-parse", "work"]);
+        let branch = current_branch(&checkout);
+        assert_eq!(branch.as_deref(), Some("work"));
+        assert_eq!(prepare_checkout(&checkout, &slept.merge).await, Ok(()));
+        assert_eq!(run(&checkout, &["rev-parse", "HEAD"]), slept.merge);
+
+        // Something a check or a person left there keeps the checkout where it is.
+        std::fs::write(checkout.join("note"), "only copy").unwrap();
+        put_back(&checkout, branch.as_deref(), &slept.merge).await;
+        assert_eq!(current_branch(&checkout), None);
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("note")).unwrap(),
+            "only copy"
+        );
+        std::fs::remove_file(checkout.join("note")).unwrap();
+
+        put_back(&checkout, branch.as_deref(), &slept.merge).await;
+        assert_eq!(current_branch(&checkout).as_deref(), Some("work"));
+        assert_eq!(run(&checkout, &["rev-parse", "HEAD"]), before);
+    }
+
+    #[tokio::test]
+    async fn review_after_sleep_names_files_nobody_committed_and_keeps_them() {
+        let slept = Slept::new();
+        let checkout = slept.checkout();
+        let asleep = run(&checkout, &["rev-parse", "HEAD"]);
+        // Git ignores this file here, and the merge has one of the same name.
+        std::fs::write(checkout.join("local.env"), "only copy").unwrap();
+        assert_eq!(
+            prepare_checkout(&checkout, &slept.merge).await,
+            Err(Cause::ChangedFiles)
+        );
+        std::fs::write(checkout.join("note"), "only copy").unwrap();
+        assert_eq!(
+            prepare_checkout(&checkout, &slept.merge).await,
+            Err(Cause::ChangedFiles)
+        );
+        for name in ["local.env", "note"] {
+            assert_eq!(
+                std::fs::read_to_string(checkout.join(name)).unwrap(),
+                "only copy"
+            );
+        }
+        assert_eq!(run(&checkout, &["rev-parse", "HEAD"]), asleep);
+    }
+
+    /// The state behind the repeated failures: the merge is on a repository that asks for a
+    /// credential, and the helper answers as `source_checkout::credential` does when Studio
+    /// refuses this sandbox.
+    #[tokio::test]
+    async fn review_after_sleep_names_refused_access_and_an_absent_repository() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let slept = Slept::new();
+        let checkout = slept.checkout();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0; 8192];
+                let _ = stream.read(&mut request).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        let remote = format!("http://{address}/team/repo.git");
+        run(&checkout, &["remote", "set-url", "origin", &remote]);
+        run(
+            &checkout,
+            &["config", "credential.helper", "!echo quit=1; :"],
+        );
+        assert_eq!(
+            prepare_checkout(&checkout, &slept.merge).await,
+            Err(Cause::Access)
+        );
+        server.abort();
+        let _ = server.await;
+        assert_eq!(
+            prepare_checkout(&checkout, &slept.merge).await,
+            Err(Cause::Fetch)
+        );
+        assert_eq!(
+            prepare_checkout(slept.root.path(), &slept.merge).await,
+            Err(Cause::Git)
+        );
+        let quit = "fatal: credential helper '!helper' told us to quit";
+        for (helper, cause) in [
+            (crate::source_checkout::CREDENTIAL_REFUSED, Cause::Access),
+            (crate::source_checkout::CREDENTIAL_ABSENT, Cause::Credential),
+            (crate::source_checkout::CREDENTIAL_UNANSWERED, Cause::Fetch),
+        ] {
+            assert_eq!(fetch_cause(&format!("{helper}\n{quit}")), cause);
+        }
+        let failure = Failure::from(Cause::Access);
+        assert_eq!(
+            (failure.reason, failure.cause.map(Cause::code)),
+            ("checkout", Some("access"))
+        );
     }
 }

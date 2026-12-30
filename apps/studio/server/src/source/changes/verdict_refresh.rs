@@ -15,6 +15,9 @@ pub(crate) struct Target {
 pub(crate) const NO_SANDBOX: &str =
     "The delivery sandbox was deleted, so this check cannot run again.";
 
+/// Why a check that its sandbox began and did not end gave no result.
+pub(crate) const INTERRUPTED: &str = "The Verdict check was interrupted. Try again.";
+
 /// What a request to check the current head came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Queued {
@@ -25,6 +28,37 @@ pub(super) enum Queued {
     NoSandbox,
     /// The check has no trusted contract to run against, or Verdict is off.
     Refused,
+    /// The check kept failing for one cause, so this merge of main does not start it.
+    Rests,
+}
+
+/// What asks for a check of the current head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ask<'a> {
+    /// A person who chose "Try again".
+    Person,
+    /// Studio merged main into the change, whose head was this one.
+    Merge(&'a str),
+    /// Anything else.
+    Head,
+}
+
+/// After this many failures in a row for one cause, a merge of main starts the check again
+/// only `REST` after the last one ended.
+const REPEATS: i64 = 3;
+const REST: &str = "6 hours";
+
+/// Why a check gave no result, as people read it: the cause, and once it repeats, that the
+/// check waits.
+fn shown(count: i64, cause: &str) -> String {
+    let text = if count < REPEATS {
+        cause.to_owned()
+    } else {
+        format!(
+            "This check failed {count} times for the same reason. Hamster tries again later, or you can try again now. {cause}"
+        )
+    };
+    text.chars().take(500).collect()
 }
 
 #[cfg(test)]
@@ -56,11 +90,7 @@ mod tests {
             CREATE TABLE team_validation_runs(thread_id uuid,operation_id text,command jsonb,exit_code bigint,missing_toolchain text,environment jsonb);
             CREATE TABLE team_delivery_environments(thread_id uuid,phase text,sandbox_id text,sandbox_name text,route_url text,retire_reason text,lost_reason text,wake_requested_at timestamptz,updated_at timestamptz);")
             .execute(&pool).await?;
-        sqlx::query(include_str!(
-            "../../../crates/studio-db/migrations/20261217234404_verdict_refresh_jobs.sql"
-        ))
-        .execute(&pool)
-        .await?;
+        jobs_table(&pool).await?;
         let (submission, thread, project, repo, binding) = (
             uuid::Uuid::new_v4(),
             uuid::Uuid::new_v4(),
@@ -200,11 +230,7 @@ mod tests {
         let pool = schema.pool();
         sqlx::query("CREATE TABLE source_submissions (id uuid PRIMARY KEY, state text NOT NULL, head_sha text NOT NULL)")
             .execute(&pool).await?;
-        sqlx::query(include_str!(
-            "../../../crates/studio-db/migrations/20261217234404_verdict_refresh_jobs.sql"
-        ))
-        .execute(&pool)
-        .await?;
+        jobs_table(&pool).await?;
         let id = uuid::Uuid::new_v4();
         let attempt = uuid::Uuid::new_v4();
         let binding = uuid::Uuid::new_v4();
@@ -214,7 +240,7 @@ mod tests {
             .await?;
         let first = target("first");
         let mut tx = pool.begin().await?;
-        queue(&mut tx, id, &first, false).await?;
+        queue(&mut tx, id, &first, Ask::Head).await?;
         sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,running_attempt=$4,running_binding=$5 WHERE submission_id=$1")
             .bind(id).bind(&first.head).bind(&first.freeze).bind(attempt).bind(binding)
             .execute(&mut *tx).await?;
@@ -224,7 +250,7 @@ mod tests {
                 .bind(head)
                 .execute(&mut *tx)
                 .await?;
-            queue(&mut tx, id, &target(head), true).await?;
+            queue(&mut tx, id, &target(head), Ask::Person).await?;
         }
         assert!(finish_claim(&mut tx, id, &first, attempt).await?);
         let row: (String, Option<String>, i64) = sqlx::query_as(
@@ -250,19 +276,19 @@ mod tests {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        queue(&mut tx, id, &next, false).await?;
+        queue(&mut tx, id, &next, Ask::Head).await?;
         sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,running_attempt=$4,running_binding=$5 WHERE submission_id=$1")
             .bind(id).bind(&next.head).bind(&next.freeze).bind(next_attempt).bind(binding)
             .execute(&mut *tx).await?;
         assert!(fail_claim(&mut tx, id, &next, next_attempt, &"x".repeat(600)).await?);
-        queue(&mut tx, id, &next, false).await?;
+        queue(&mut tx, id, &next, Ask::Head).await?;
         let failure: Option<String> =
             sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
                 .bind(id)
                 .fetch_one(&mut *tx)
                 .await?;
         assert_eq!(failure.unwrap().chars().count(), 500);
-        queue(&mut tx, id, &next, true).await?;
+        queue(&mut tx, id, &next, Ask::Person).await?;
         let failure: Option<String> =
             sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
                 .bind(id)
@@ -275,11 +301,230 @@ mod tests {
         Ok(())
     }
 
+    /// The job table alone, as its migrations make it.
+    async fn jobs_table(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+        for migration in [
+            include_str!(
+                "../../../crates/studio-db/migrations/20261217234404_verdict_refresh_jobs.sql"
+            ),
+            include_str!(
+                "../../../crates/studio-db/migrations/20261230005855_verdict_refresh_repeats.sql"
+            ),
+        ] {
+            sqlx::query(migration).execute(pool).await?;
+        }
+        Ok(())
+    }
+
     fn target(head: &str) -> Target {
         Target {
             head: head.into(),
             freeze: "original-freeze".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn verdict_refresh_same_cause_rests_after_three_failures() -> anyhow::Result<()> {
+        let server = crate::verdict_test_postgres::Server::start()?;
+        repeats_exercise(&server.url).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated TEST_DATABASE_URL"]
+    async fn postgres_a_check_failing_for_one_cause_rests() -> anyhow::Result<()> {
+        repeats_exercise(&std::env::var("TEST_DATABASE_URL")?).await
+    }
+
+    /// Main moves the change again and again, and the check ends the same way each time.
+    async fn repeats_exercise(url: &str) -> anyhow::Result<()> {
+        let schema = studio_db::test_util::TestSchema::empty_at("verdict_repeats", 2, url).await?;
+        let pool = schema.pool();
+        sqlx::query("CREATE TABLE source_submissions (id uuid PRIMARY KEY, state text NOT NULL, head_sha text NOT NULL)")
+            .execute(&pool).await?;
+        jobs_table(&pool).await?;
+        let mut tx = pool.begin().await?;
+
+        let id = failed_three_times(&mut tx).await?;
+        let failure = failure_of(&mut tx, id).await?.unwrap();
+        assert_eq!(
+            failure,
+            "This check failed 3 times for the same reason. Hamster tries again later, or you can try again now. no access"
+        );
+        // Main moves twice more: the check rests at each new head and still says why.
+        for (from, head) in [("m3", "m4"), ("m4", "m5")] {
+            assert!(!queue(&mut tx, id, &target(head), Ask::Merge(from)).await?);
+            assert_eq!(failure_of(&mut tx, id).await?.as_ref(), Some(&failure));
+        }
+        // Six hours after the last failure one merge starts it, and one failure more rests it.
+        later(&mut tx, id).await?;
+        assert!(queue(&mut tx, id, &target("m6"), Ask::Merge("m5")).await?);
+        run(&mut tx, id, "m6", Some("no access")).await?;
+        assert!(
+            failure_of(&mut tx, id)
+                .await?
+                .unwrap()
+                .contains("failed 4 times")
+        );
+        assert!(!queue(&mut tx, id, &target("m7"), Ask::Merge("m6")).await?);
+
+        // Each of these starts the count again, so the next merge starts the check.
+        let id = failed_three_times(&mut tx).await?;
+        assert!(
+            queue(&mut tx, id, &target("m3"), Ask::Person).await?,
+            "try again"
+        );
+        assert_counts_again(&mut tx, id, "m3").await?;
+
+        let id = failed_three_times(&mut tx).await?;
+        assert!(
+            queue(&mut tx, id, &target("m4"), Ask::Merge("pushed")).await?,
+            "main was merged into a commit somebody pushed"
+        );
+        assert_counts_again(&mut tx, id, "m4").await?;
+
+        let id = failed_three_times(&mut tx).await?;
+        let contract = Target {
+            freeze: "another-freeze".into(),
+            ..target("m4")
+        };
+        assert!(
+            queue(&mut tx, id, &contract, Ask::Merge("m3")).await?,
+            "contract"
+        );
+
+        let id = failed_three_times(&mut tx).await?;
+        later(&mut tx, id).await?;
+        queue(&mut tx, id, &target("m4"), Ask::Merge("m3")).await?;
+        run(&mut tx, id, "m4", Some("other cause")).await?;
+        assert_eq!(failure_of(&mut tx, id).await?.unwrap(), "other cause");
+        assert!(
+            queue(&mut tx, id, &target("m5"), Ask::Merge("m4")).await?,
+            "cause"
+        );
+
+        let id = failed_three_times(&mut tx).await?;
+        later(&mut tx, id).await?;
+        queue(&mut tx, id, &target("m4"), Ask::Merge("m3")).await?;
+        // Main moves while the check runs, and the check gives a result.
+        begin(&mut tx, id, "m4").await?;
+        queue(&mut tx, id, &target("m5"), Ask::Merge("m4")).await?;
+        end(&mut tx, id, "m4", None).await?;
+        assert_eq!(failure_of(&mut tx, id).await?, None, "result");
+        assert_counts_again(&mut tx, id, "m5").await?;
+
+        // Main moves while the third attempt runs: its failure rests the newer head too.
+        let id = failed(&mut tx, 2).await?;
+        queue(&mut tx, id, &target("m3"), Ask::Merge("m2")).await?;
+        begin(&mut tx, id, "m3").await?;
+        queue(&mut tx, id, &target("m4"), Ask::Merge("m3")).await?;
+        end(&mut tx, id, "m3", Some("no access")).await?;
+        assert!(
+            failure_of(&mut tx, id)
+                .await?
+                .unwrap()
+                .contains("failed 3 times")
+        );
+
+        tx.commit().await?;
+        pool.close().await;
+        schema.drop().await?;
+        Ok(())
+    }
+
+    type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+
+    async fn failed_three_times(tx: &mut Tx<'_>) -> anyhow::Result<uuid::Uuid> {
+        failed(tx, 3).await
+    }
+
+    /// A review whose check failed at `m1` to `m<times>`, each the last one plus main.
+    async fn failed(tx: &mut Tx<'_>, times: u32) -> anyhow::Result<uuid::Uuid> {
+        let id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO source_submissions VALUES($1,'pending','m0')")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        for time in 1..=times {
+            let from = format!("m{}", time - 1);
+            let head = format!("m{time}");
+            assert!(
+                queue(tx, id, &target(&head), Ask::Merge(&from)).await?,
+                "{head}"
+            );
+            run(tx, id, &head, Some("no access")).await?;
+            let repeats = failure_of(tx, id).await?.unwrap() != "no access";
+            assert_eq!(repeats, time >= 3, "{head}");
+        }
+        Ok(id)
+    }
+
+    /// The count began again: two more failures at merges of main do not rest the check.
+    async fn assert_counts_again(
+        tx: &mut Tx<'_>,
+        id: uuid::Uuid,
+        head: &str,
+    ) -> anyhow::Result<()> {
+        run(tx, id, head, Some("no access")).await?;
+        assert!(queue(tx, id, &target("n1"), Ask::Merge(head)).await?);
+        run(tx, id, "n1", Some("no access")).await?;
+        assert!(queue(tx, id, &target("n2"), Ask::Merge("n1")).await?);
+        Ok(())
+    }
+
+    async fn failure_of(tx: &mut Tx<'_>, id: uuid::Uuid) -> anyhow::Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await?,
+        )
+    }
+
+    /// The last failure was more than six hours ago.
+    async fn later(tx: &mut Tx<'_>, id: uuid::Uuid) -> anyhow::Result<()> {
+        sqlx::query("UPDATE verdict_refresh_jobs SET repeated_at=now()-interval '361 minutes' WHERE submission_id=$1")
+            .bind(id).execute(&mut **tx).await?;
+        Ok(())
+    }
+
+    /// One attempt at `head`: with a cause it fails, else it gives a result.
+    async fn run(
+        tx: &mut Tx<'_>,
+        id: uuid::Uuid,
+        head: &str,
+        cause: Option<&str>,
+    ) -> anyhow::Result<()> {
+        begin(tx, id, head).await?;
+        end(tx, id, head, cause).await
+    }
+
+    async fn begin(tx: &mut Tx<'_>, id: uuid::Uuid, head: &str) -> anyhow::Result<()> {
+        sqlx::query("UPDATE source_submissions SET head_sha=$2 WHERE id=$1")
+            .bind(id)
+            .bind(head)
+            .execute(&mut **tx)
+            .await?;
+        let begun = sqlx::query("UPDATE verdict_refresh_jobs SET running_head=desired_head,running_freeze_id=freeze_id,running_attempt=$2,running_binding=$2 WHERE submission_id=$1 AND desired_head=$3 AND failure IS NULL")
+            .bind(id).bind(id).bind(head).execute(&mut **tx).await?;
+        anyhow::ensure!(begun.rows_affected() == 1, "no check waits at {head}");
+        Ok(())
+    }
+
+    async fn end(
+        tx: &mut Tx<'_>,
+        id: uuid::Uuid,
+        head: &str,
+        cause: Option<&str>,
+    ) -> anyhow::Result<()> {
+        // The change is at the newest head Studio asked for.
+        sqlx::query("UPDATE source_submissions s SET head_sha=j.desired_head FROM verdict_refresh_jobs j WHERE j.submission_id=s.id AND s.id=$1")
+            .bind(id).execute(&mut **tx).await?;
+        let ended = match cause {
+            Some(cause) => fail_claim(tx, id, &target(head), id, cause).await?,
+            None => finish_claim(tx, id, &target(head), id).await?,
+        };
+        anyhow::ensure!(ended, "the attempt at {head} was not running");
+        Ok(())
     }
 
     #[tokio::test]
@@ -353,26 +598,51 @@ mod tests {
 
 /// Keep the latest requested head for a submission, without changing a check already running.
 /// The submission row is locked by the caller, so the requested head is the current review head.
+/// Returns whether the check is to run; it is not when this head already failed, or when main
+/// moved and the check rests (`REPEATS`).
+///
+/// The count goes on only while main alone moves the change. A person, a new contract, or a
+/// head that is not the last checked one plus main starts it again.
 pub(super) async fn queue(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     target: &Target,
-    retry: bool,
-) -> Result<(), sqlx::Error> {
+    ask: Ask<'_>,
+) -> Result<bool, sqlx::Error> {
+    type Before = (String, String, Option<String>, Option<String>, i64, bool);
+    let before: Option<Before> = sqlx::query_as(&format!(
+        "SELECT desired_head,freeze_id,failure,repeated_failure,repeated_count, \
+         COALESCE(repeated_at>now()-interval '{REST}',false) \
+         FROM verdict_refresh_jobs WHERE submission_id=$1 FOR UPDATE"
+    ))
+    .bind(submission)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let before = before.filter(|(_, freeze, ..)| ask != Ask::Person && *freeze == target.freeze);
+    let (goes_on, failure) = match before {
+        Some((head, _, failure, ..)) if head == target.head => (true, failure),
+        Some((head, _, _, Some(cause), count, recent)) if ask == Ask::Merge(&head) => {
+            let rests = recent && count >= REPEATS;
+            (true, rests.then(|| shown(count, &cause)))
+        }
+        _ => (false, None),
+    };
     sqlx::query(
         "INSERT INTO verdict_refresh_jobs(submission_id,desired_head,freeze_id) VALUES($1,$2,$3) \
          ON CONFLICT (submission_id) DO UPDATE SET desired_head=EXCLUDED.desired_head, \
-         failure=CASE WHEN $4 OR verdict_refresh_jobs.desired_head<>EXCLUDED.desired_head \
-           OR verdict_refresh_jobs.freeze_id<>EXCLUDED.freeze_id THEN NULL ELSE verdict_refresh_jobs.failure END, \
-         freeze_id=EXCLUDED.freeze_id,updated_at=now()",
+         freeze_id=EXCLUDED.freeze_id,failure=$4, \
+         repeated_failure=CASE WHEN $5 THEN verdict_refresh_jobs.repeated_failure END, \
+         repeated_count=CASE WHEN $5 THEN verdict_refresh_jobs.repeated_count ELSE 0 END, \
+         repeated_at=CASE WHEN $5 THEN verdict_refresh_jobs.repeated_at END,updated_at=now()",
     )
     .bind(submission)
     .bind(&target.head)
     .bind(&target.freeze)
-    .bind(retry)
+    .bind(&failure)
+    .bind(goes_on)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(failure.is_none())
 }
 
 /// Queue the actual pending head against the original trusted pre-coding freeze. This is
@@ -382,6 +652,24 @@ pub(super) async fn queue_current(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     retry: bool,
+) -> Result<Queued, sqlx::Error> {
+    let ask = if retry { Ask::Person } else { Ask::Head };
+    queue_asked(tx, submission, ask).await
+}
+
+/// `queue_current` after Studio merged main into the change, whose head was `from`.
+pub(super) async fn queue_merge(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    submission: uuid::Uuid,
+    from: &str,
+) -> Result<Queued, sqlx::Error> {
+    queue_asked(tx, submission, Ask::Merge(from)).await
+}
+
+async fn queue_asked(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    submission: uuid::Uuid,
+    ask: Ask<'_>,
 ) -> Result<Queued, sqlx::Error> {
     let target: Option<(String, String, uuid::Uuid)> = sqlx::query_as(
         "SELECT s.head_sha, f.operation_id, s.thread_id FROM source_submissions s \
@@ -410,10 +698,12 @@ pub(super) async fn queue_current(
     if let Some((head, freeze, thread)) = target {
         let target = Target { head, freeze };
         if crate::team_work::check_has_no_sandbox(tx, thread).await? {
-            refuse(tx, submission, &target, NO_SANDBOX).await?;
+            refuse(tx, submission, &target, ask, NO_SANDBOX).await?;
             return Ok(Queued::NoSandbox);
         }
-        queue(tx, submission, &target, retry).await?;
+        if !queue(tx, submission, &target, ask).await? && matches!(ask, Ask::Merge(_)) {
+            return Ok(Queued::Rests);
+        }
         crate::team_work::wake_verdict_refresh(tx, thread).await?;
         Ok(Queued::Waits)
     } else {
@@ -448,7 +738,7 @@ pub(super) async fn queue_current(
             let freeze = pin
                 .map(|pin| format!("scope-freeze:{pin}"))
                 .unwrap_or_else(|| "unresolved".to_owned());
-            refuse(tx, submission, &Target { head, freeze }, &reason).await?;
+            refuse(tx, submission, &Target { head, freeze }, ask, &reason).await?;
         }
         Ok(Queued::Refused)
     }
@@ -459,9 +749,10 @@ async fn refuse(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     target: &Target,
+    ask: Ask<'_>,
     reason: &str,
 ) -> Result<(), sqlx::Error> {
-    queue(tx, submission, target, false).await?;
+    queue(tx, submission, target, ask).await?;
     sqlx::query("UPDATE verdict_refresh_jobs SET failure=$2 WHERE submission_id=$1")
         .bind(submission)
         .bind(reason)
@@ -542,14 +833,16 @@ pub(crate) async fn finish_claim(
             .execute(&mut **tx)
             .await?;
     } else {
-        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() WHERE submission_id=$1")
+        // The check gave a result, so no cause repeats and the newer head runs at once.
+        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,failure=NULL,repeated_failure=NULL,repeated_count=0,repeated_at=NULL,updated_at=now() WHERE submission_id=$1")
             .bind(submission).execute(&mut **tx).await?;
     }
     Ok(true)
 }
 
 /// Retain a failed automatic attempt as an actionable blocker, without retrying it in a loop.
-/// A newer desired head remains eligible; a person can explicitly retry a failed target.
+/// A newer desired head remains eligible until the cause repeats (`REPEATS`); a person can
+/// explicitly retry a failed target.
 pub(crate) async fn fail_claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
@@ -558,19 +851,56 @@ pub(crate) async fn fail_claim(
     reason: &str,
 ) -> Result<bool, sqlx::Error> {
     let reason: String = reason.chars().take(500).collect();
-    let affected = sqlx::query(
-        "UPDATE verdict_refresh_jobs SET failure=CASE WHEN desired_head=$2 AND freeze_id=$3 \
-         THEN $5 ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() \
-         WHERE submission_id=$1 AND running_head=$2 AND running_freeze_id=$3 AND running_attempt=$4",
+    let failed: Option<(i64, bool)> = sqlx::query_as(
+        "UPDATE verdict_refresh_jobs SET \
+         repeated_count=CASE WHEN repeated_failure=$5 THEN repeated_count+1 ELSE 1 END, \
+         repeated_failure=$5,repeated_at=now(), \
+         running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() \
+         WHERE submission_id=$1 AND running_head=$2 AND running_freeze_id=$3 AND running_attempt=$4 \
+         RETURNING repeated_count,desired_head=$2 AND freeze_id=$3",
     )
     .bind(submission)
     .bind(&target.head)
     .bind(&target.freeze)
     .bind(attempt)
-    .bind(reason)
-    .execute(&mut **tx)
+    .bind(&reason)
+    .fetch_optional(&mut **tx)
     .await?;
-    Ok(affected.rows_affected() == 1)
+    let Some((count, current)) = failed else {
+        return Ok(false);
+    };
+    let failure = (current || count >= REPEATS).then(|| shown(count, &reason));
+    sqlx::query("UPDATE verdict_refresh_jobs SET failure=$2 WHERE submission_id=$1")
+        .bind(submission)
+        .bind(failure)
+        .execute(&mut **tx)
+        .await?;
+    Ok(true)
+}
+
+/// Fail the checks of `thread` that a sandbox before `binding` began and cannot end any more.
+/// A replaced sandbox cannot safely repeat an interrupted check.
+pub(crate) async fn fail_interrupted(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: uuid::Uuid,
+    binding: uuid::Uuid,
+) -> Result<(), sqlx::Error> {
+    let lost: Vec<(uuid::Uuid, String, String, uuid::Uuid)> = sqlx::query_as(
+        "SELECT j.submission_id,j.running_head,j.running_freeze_id,j.running_attempt \
+         FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id \
+         WHERE s.thread_id=$1 AND j.running_binding IS NOT NULL AND j.running_binding<>$2 \
+           AND NOT EXISTS(SELECT 1 FROM team_delivery_bindings old WHERE old.id=j.running_binding AND old.state='active') \
+         ORDER BY j.submission_id FOR UPDATE OF j",
+    )
+    .bind(thread)
+    .bind(binding)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (submission, head, freeze, attempt) in lost {
+        let target = Target { head, freeze };
+        fail_claim(tx, submission, &target, attempt, INTERRUPTED).await?;
+    }
+    Ok(())
 }
 
 /// Show a blocker only for the exact current head and bound freeze.
