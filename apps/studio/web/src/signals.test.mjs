@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceErrorNote, traceRows, traceSpanKey, thresholdComparison, productFailure, evidenceTitle, errorRowKey, sourceChoices, unitLabel } from "./signals.mjs";
+import { answerIncident, feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceErrorNote, traceRows, traceSpanKey, thresholdComparison, productFailure, evidenceTitle, errorRowKey, sourceChoices, unitLabel } from "./signals.mjs";
 
 test("Signals detail routes preserve the selected view and trace across navigation", () => {
   const key = "abc123:def456";
@@ -107,4 +107,13 @@ test("source choices offer only the sources the project can read", () => {
   assert.deepEqual(sourceChoices({ items: [{ scope: "product", environment: "prod" }], scopes: ["product"] }), ["product"]);
   assert.deepEqual(sourceChoices({ items: [{ scope: "system", environment: "prod" }], scopes: ["system", "inference", "delivery", "product"] }),
     ["system", "inference", "delivery", "product"]);
+});
+
+test("An answer links only the incident of its own project that Studio's last line names", () => {
+  const [project, incident] = ["11111111-1111-4111-8111-111111111111", "7d1f6a0c-3b52-4c0e-9a51-2f7c8e4b1d90"];
+  const answer = (text, owner = project) => `${text}\n\nIncident: https://hamster.example/projects/${owner}/incidents/${incident}`;
+  assert.deepEqual(answerIncident(answer("Claims fail."), project), { text: "Claims fail.", incident });
+  for (const text of ["Claims fail.", answer("Theirs", incident), `${answer("Quoted")} says the log`, "Claims fail.\n\nIncident: https://evil.example/"]) {
+    assert.deepEqual(answerIncident(text, project), { text, incident: "" });
+  }
 });

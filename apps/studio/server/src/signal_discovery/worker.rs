@@ -179,7 +179,7 @@ pub(super) async fn tick(
     let (signals, job, feedback) = tokio::join!(
         ingest_signals(state, org, project, grant_id, worker_started_at),
         run_one(state, &grant),
-        ingest_feedback(state, org, project, grant_id)
+        ingest_feedback(state, &grant)
     );
     signals?;
     job?;
@@ -673,27 +673,55 @@ pub(super) fn feedback_job(
     }
 }
 
-async fn ingest_feedback(
-    state: &AppState,
-    org: Uuid,
-    project: Uuid,
-    grant_id: Uuid,
-) -> AppResult<()> {
+/// Takes the project's oldest waiting report in, once no other report waits as a job: a job
+/// expires after [`MAX_JOB_AGE`], a queued report does not.
+async fn ingest_feedback(state: &AppState, grant: &agent_access::Grant) -> AppResult<()> {
+    let (org, project) = (grant.org_id, grant.project_id);
+    // `advance` refuses the job without this, also for an operator's hand-off.
+    match state
+        .authz
+        .check(grant.actor_id, org, project, "execute")
+        .await
+    {
+        Ok(()) => {}
+        Err(AppError::Forbidden) => return Ok(()),
+        Err(error) => return Err(error),
+    }
     let mut tx = state.pool.begin().await?;
-    if !super::handoff_held(&mut tx, project, grant_id).await? {
+    if !super::handoff_held(&mut tx, project, grant.id).await? {
         return Ok(());
     }
-    let events = sqlx::query(
+    // Two Studios would each see no waiting job and take one in.
+    let alone: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("signals-feedback:{project}"))
+            .fetch_one(&mut *tx)
+            .await?;
+    if !alone {
+        return Ok(());
+    }
+    let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM signals_discovery_jobs WHERE project_id=$1
+         AND kind='feedback' AND state='pending' AND (grant_id IS NULL OR grant_id=$2))",
+    )
+    .bind(project)
+    .bind(grant.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if waiting {
+        return Ok(());
+    }
+    let event = sqlx::query(
         "SELECT id,payload FROM intelligence_events
          WHERE org_id=$1 AND resource_id=$2 AND producer='studio:signals.feedback'
          AND direction='inbox' AND kind='signals.feedback.received' AND state='queued'
-         ORDER BY cursor LIMIT 12 FOR UPDATE SKIP LOCKED",
+         ORDER BY cursor LIMIT 1 FOR UPDATE SKIP LOCKED",
     )
     .bind(org)
     .bind(project)
-    .fetch_all(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    for event in events {
+    if let Some(event) = event {
         let id: Uuid = event.get("id");
         let payload: Value = event.get("payload");
         let request = feedback_job(org, project, format!("feedback:{id}"), &payload);

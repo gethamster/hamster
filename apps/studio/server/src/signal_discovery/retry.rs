@@ -22,7 +22,8 @@ fn report(source_key: &str) -> Option<Uuid> {
         .ok()
 }
 
-/// Which of these failed jobs the member can try again: feedback with no retry yet.
+/// Which of these failed jobs the member can try again: feedback with no retry yet
+/// whose report was not withdrawn.
 pub(super) async fn retryable(
     state: &AppState,
     actor: Uuid,
@@ -47,12 +48,22 @@ pub(super) async fn retryable(
     }
     Ok(sqlx::query_scalar(
         "SELECT job.id FROM signals_discovery_jobs job
-         WHERE job.id=ANY($1) AND job.project_id=$2 AND NOT EXISTS (
+         LEFT JOIN (
+             SELECT DISTINCT ON (payload->>'feedbackId')
+                 payload->>'feedbackId' AS feedback, payload->>'status' AS status
+             FROM intelligence_events
+             WHERE org_id=$3 AND resource_id=$2 AND producer='studio:feedback.entry'
+               AND payload->>'status' IS NOT NULL
+             ORDER BY payload->>'feedbackId',cursor DESC
+         ) latest ON latest.feedback=job.reference->>'feedbackId'
+         WHERE job.id=ANY($1) AND job.project_id=$2
+         AND latest.status IS DISTINCT FROM 'withdrawn' AND NOT EXISTS (
              SELECT 1 FROM signals_discovery_jobs retry WHERE retry.project_id=$2
              AND retry.source_key='feedback:'||split_part(job.source_key,':',2)||':retry:'||job.id)",
     )
     .bind(&failed)
     .bind(project)
+    .bind(org)
     .fetch_all(&state.pool)
     .await?)
 }

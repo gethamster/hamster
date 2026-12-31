@@ -25,6 +25,7 @@ const incident = { id: "incident-1", issue_id: "issue-1", status: "open", opened
 const suggestion = { id: "suggestion-1", kind: "metric", title: "Investigate queue latency", status: "suggested", summary: "p95 increased in QA.\n\nHypotheses\n\n- A slow consumer\n- A smaller pool" };
 let proposal;
 let extraSuggestions = [];
+const citedIncident = "7d1f6a0c-3b52-4c0e-9a51-2f7c8e4b1d90";
 let suggestionReads = 0;
 let handoff;
 let failRetry = 0;
@@ -430,7 +431,8 @@ try {
   await page.waitForTimeout(4500);
   assert.equal(suggestionReads, settledSuggestionReads, "suggestions polling stops once all items are settled");
   // A failed report says why and when, and Try again asks once. A failed trace has no Try again.
-  extraSuggestions = [failedReport, { ...failedReport, id: "suggestion-old", kind: "trace", title: "Old trace", finished_at: null, can_retry: false }];
+  extraSuggestions = [failedReport, { ...failedReport, id: "suggestion-old", kind: "trace", title: "Old trace", finished_at: null, can_retry: false },
+    { ...failedReport, id: "suggestion-cited", kind: "trace", status: "suggested", title: "Claims fail", summary: `Claims fail.\n\nIncident: https://hamster.example/projects/${projectId}/incidents/${citedIncident}`, can_retry: false }];
   handoff = { on: false, canManage: true };
   const row = title => detailPanel.locator("li.signal-suggestion").filter({ hasText: title });
   const reopen = async () => {
@@ -449,6 +451,8 @@ try {
   assert.equal(await tryAgain.count(), 1, "only the failed report offers Try again");
   assert.match(await row("Export stops").innerText(), /Investigation failed .*\d.*\n+This investigation took longer than 5 minutes/, "a failed row says when and why");
   assert.match(await row("Old trace").innerText(), /Investigation failed · Asked /, "a row with no saved end says when it was asked");
+  assert.match(await row("Claims fail").getByRole("link", { name: "View incident", exact: true }).getAttribute("href"), new RegExp(`${projectId}.*${citedIncident}|${citedIncident}.*${projectId}`), "the answer opens the incident it names");
+  assert.doesNotMatch(await row("Claims fail").innerText(), /https:/, "the address is a link, not text");
   failRetry = 409;
   await tryAgain.click();
   await toastWith(page, "was withdrawn").waitFor();

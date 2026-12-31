@@ -35,6 +35,15 @@ export function inferenceReference(reference) {
   return match ? `${match[1]}:${match[2]}` : "";
 }
 
+/** An answer, and the incident of this project that Studio's last line names. The rest of the answer is the model's, so no
+ * address in it becomes a link.
+ * @param {string} summary
+ * @param {string} project */
+export function answerIncident(summary, project) {
+  const line = /\n\nIncident: \S+\/projects\/([0-9a-f-]{36})\/incidents\/([0-9a-f-]{36})$/i.exec(summary);
+  return line && line[1] === project ? { text: summary.slice(0, line.index), incident: line[2] } : { text: summary, incident: "" };
+}
+
 export function signalLabel(value = "") {
   const labels = {
     "github": "GitHub",
