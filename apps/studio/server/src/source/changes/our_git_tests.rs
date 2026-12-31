@@ -257,6 +257,47 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(count, 1, "idempotent resubmit must keep exactly 1 row");
 
+    // 4. A correction pushed while the change waits for approval moves that same change to the
+    // new head. The earlier code can no longer be approved, and nothing is approved for the new.
+    let corrected_head = commit(&repo, "one more correction")?;
+    let corrected = changes::submit_thread_head(
+        &state,
+        &context,
+        generation,
+        thread,
+        &json!({"headSha": corrected_head, "repositoryId": repository}),
+    )
+    .await?;
+    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        rows,
+        vec![(
+            rows[0].0,
+            "pending".to_owned(),
+            corrected_head.clone(),
+            false
+        )],
+        "a corrected change stays one change"
+    );
+    assert_eq!(corrected["changeId"], first_change_id, "{corrected}");
+    let earlier = crate::source::submissions::approve_as(
+        &state,
+        actor,
+        org,
+        project,
+        rows[0].0,
+        crate::source::submissions::Approval {
+            head_sha: resolved_head,
+        },
+    )
+    .await;
+    assert!(matches!(earlier, Err(AppError::Conflict(_))), "{earlier:?}");
+
     server.abort();
     Ok(())
 }
