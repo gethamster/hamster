@@ -654,11 +654,9 @@ fn also(harness: Harness) -> String {
     }
 }
 
-/// Whether delivery may start Cursor sessions. Off since Foundry, November 2026: every Cursor
-/// start in a thread sandbox failed with "Start coding provider: Permission denied", and a
-/// connected Cursor was chosen before the built-in session. Claude and Codex come first in
-/// [`Effects::connected`] in any case; turn this on again once a thread runs Cursor end to end.
-const CURSOR_ON: bool = false;
+/// Whether delivery may start Cursor sessions, the switch Studio's offer follows too. Claude and
+/// Codex come first in [`Effects::connected`] in any case.
+const CURSOR_ON: bool = system_identity::CURSOR_CODING;
 
 /// The harness of a new session: the connected one the request names, or the first the member has
 /// connected, the built-in coding session last (`connected` lists it last when Studio offers

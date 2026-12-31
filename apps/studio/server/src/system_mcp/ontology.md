@@ -179,7 +179,7 @@ asked with that advice, and asks no question.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `discovery?key=<key>[&codingAgent=<claude\|codex\|cursor>]` | required: what you want done or answered, with the context it needs | Starts an ask and waits for it, usually returning its answer. Use it for new research, a knowledge change the person's edit permission allows or new delivery the person asked for, not to look something up. `codingAgent` names the coding agent the threads this ask starts use, only when the person named one; without it they use the person's preferred coding agent. |
+| create | `discovery?key=<key>[&codingAgent=<claude\|codex>]` | required: what you want done or answered, with the context it needs | Starts an ask and waits for it, usually returning its answer. Use it for new research, a knowledge change the person's edit permission allows or new delivery the person asked for, not to look something up. `codingAgent` names the coding agent the threads this ask starts use, only when the person named one; without it they use the person's preferred coding agent. |
 | message | `discovery/<invocationId>?key=<key>` | required: the follow-up | Follows up a finished ask in the same conversation, so the agent keeps its context. |
 | read | `discovery[?q=<words>][&startedBy=studio\|own_agent\|teammate_agent\|automation][&waiting=true][&limit=1-100]` | none | Your conversations with Chief in this project, newest first, as {productName}'s search shows them: each `conversations` item has `invocationId`, `title`, `startedBy`, `client` (your agent connection's name), `createdAt`, `firstAsk`, `produced` (threads and documents with `studioUrl`), `waiting`, `endedQuestions`, `state` (`waiting`, `ended` or `active`) and, while one waits, `question` (its one-line `question`, `options`, collapsed `details` and `links`). `q` matches the title, first ask and what it produced. Asks made over MCP carry `readWith`. |
 | read | `discovery/<invocationId>` | none | The ask's state. While your ask is working, the read waits up to about 50 seconds and returns as soon as it completes, fails or asks a question. |
@@ -1136,7 +1136,7 @@ approve it.
 
 Reuse the member's connected subscription. If none exists and `read source` says one is needed (`hostedCoding` is false), start the sign-in in the same step as GitHub, not after it.
 When `hostedCoding` is true, start it only when the person asks to connect their own subscription.
-Use the provider they already named, or ask which they use (Claude, Codex or Cursor).
+Use the provider they already named, or ask which they use (Claude or Codex).
 Do not infer their subscription from this chat app or recommend one without being asked.
 Start the sign-in with these paths and send `authorizationUrl`.
 What comes next depends on the returned fields, not on the provider. When `userCode` is
@@ -1152,13 +1152,13 @@ code. When the sign-in finishes, here or in {productName} Settings → Personal 
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
 need not tell you; `read webhook` shows it as the latest delivery. An API key does not count.
 When an attempt ends in `error` or `cancelled`, tell the person its message and start a new
-one, offering another of `claude`, `codex` or `cursor` if that one failed. A code belongs to
+one, offering the other of `claude` and `codex` if that one failed. A code belongs to
 its own attempt: after `retry`, or one copied from {productName} Settings, it does not finish this
 attempt.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| update | `providers/subscription[?via=card]` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). Only the card's Connect button sends `via=card`; leave it out. |
+| update | `providers/subscription[?via=card]` | `claude` or `codex` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). Only the card's Connect button sends `via=card`; leave it out. |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code[?attempt=<attemptId>]` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. Without attempt, the code goes to your newest sign-in waiting for one. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
 

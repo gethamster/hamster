@@ -30,8 +30,8 @@ use crate::{
 #[cfg(test)]
 pub(crate) use oauth::attempts_for;
 pub(crate) use oauth::{
-    SUBSCRIPTIONS, rollout_hold_seconds, start_for_member, status_for_member, submit_for_member,
-    subscription,
+    CURSOR_UNUSED, offered, rollout_hold_seconds, start_for_member, status_for_member,
+    submit_for_member, subscription, used_for_coding,
 };
 pub(crate) use oauth_codex::models as codex_models;
 pub(crate) use recipes::refresh_selected;

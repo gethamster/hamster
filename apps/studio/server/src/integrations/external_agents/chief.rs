@@ -1869,6 +1869,12 @@ pub(super) async fn execute(
             let text = message(args)?;
             let media_ids = crate::media::payload_ids(args)?;
             let coding_agent = crate::team_work::coding_agent(args)?;
+            if coding_agent.is_some_and(|agent| !crate::providers::used_for_coding(agent)) {
+                return Err(AppError::Invalid(format!(
+                    "{} Send the ask without codingAgent, or name claude or codex.",
+                    crate::providers::CURSOR_UNUSED
+                )));
+            }
             let continued = args
                 .get("continueInvocationId")
                 .is_some_and(|v| !v.is_null());
