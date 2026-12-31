@@ -684,14 +684,83 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
     if !requests.is_empty() {
         return ("input_required", None);
     }
-    let answered = turn.iter().rev().find(|e| e["type"] == "message.completed");
     let waiting = turn.last().is_some_and(|e| {
         e["type"] == "session.waiting" && e["data"]["wait"] == "next-user-message"
     });
-    match answered {
-        Some(reply) if waiting => ("completed", Some(reply["data"]["message"].clone())),
-        _ => ("working", None),
+    if !waiting {
+        return ("working", None);
     }
+    match ending(turn) {
+        Some(Ending::Answered(text)) => ("completed", Some(json!(text))),
+        Some(Ending::Unanswered(code)) => {
+            let event =
+                json!({"type":"turn.failed","data":{"failure":{"code":code,"retryable":true}}});
+            let failed = TurnFailure::from_event(&event).expect("a failed turn");
+            ("failed", Some(failed_error(&failed)))
+        }
+        // It waits for a person, or for something else than its next message.
+        None => match turn.iter().rev().find_map(written) {
+            Some(text) => ("completed", Some(json!(text))),
+            None => ("working", None),
+        },
+    }
+}
+
+/// How an ask's turn ended.
+enum Ending<'a> {
+    Answered(&'a str),
+    /// The code of the failure to report (`turn-failures.json`).
+    Unanswered(&'static str),
+}
+
+/// The text of a `message.completed` event, unless it is blank.
+fn written(event: &Value) -> Option<&str> {
+    (event["type"] == "message.completed")
+        .then(|| event["data"]["message"].as_str())
+        .flatten()
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// How the turn of an ask that waits for its next message ended; `None` when it did not end but
+/// waits for a person. A question splits the turn into runs, each up to a `session.waiting`, and
+/// a finished task can add a run after the answer. The answer is the last text of a run that
+/// ended by itself. The harness marks text before a tool call `tool-calls`: that is no answer.
+fn ending(turn: &[Value]) -> Option<Ending<'_>> {
+    let has = |run: &[Value], kinds: &[&str]| {
+        run.iter()
+            .any(|e| e["type"].as_str().is_some_and(|kind| kinds.contains(&kind)))
+    };
+    let stopped = |run: &[Value]| has(run, &["turn.cancelled"]);
+    let finished = |run: &[Value]| {
+        has(run, &["turn.completed"])
+            && !stopped(run)
+            && !has(run, &["input.requested", "authorization.required"])
+    };
+    let runs: Vec<&[Value]> = turn
+        .split(|e| e["type"] == "session.waiting")
+        .filter(|run| !run.is_empty())
+        .collect();
+    let last = runs.last()?;
+    if !stopped(last) && !finished(last) {
+        return None;
+    }
+    let answer = runs
+        .iter()
+        .rev()
+        .filter(|run| finished(run))
+        .find_map(|run| {
+            run.iter()
+                .rev()
+                .find(|e| {
+                    e["type"] == "message.completed" && e["data"]["finishReason"] != "tool-calls"
+                })
+                .and_then(written)
+        });
+    Some(match answer {
+        Some(text) => Ending::Answered(text),
+        None if stopped(last) => Ending::Unanswered("turn_stopped"),
+        None => Ending::Unanswered("model_reply_empty"),
+    })
 }
 
 /// The text Chief wrote before asking a question in this turn: the last non-empty
@@ -1559,11 +1628,30 @@ async fn invocation_with(
                 .collect::<Vec<_>>()
         );
     }
-    let cancelled = match ask {
+    let mut cancelled = match ask {
         Some(ask) => cancel::recorded(&state.pool, id, &ask.operation).await?,
         None => None,
     };
-    match status(events, &requests) {
+    let mut outcome = status(events, &requests);
+    // A cancel stops the turn first and records itself after, under the send lock. While the
+    // lock is held the turn may be one being cancelled, so it is not a failure yet.
+    if let Some(ask) = ask
+        && cancelled.is_none()
+        && outcome.0 == "failed"
+        && TurnFailure::latest(events).is_none()
+    {
+        let settled: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("agent-send:{id}"))
+                .fetch_one(&state.pool)
+                .await?;
+        if settled {
+            cancelled = cancel::recorded(&state.pool, id, &ask.operation).await?;
+        } else {
+            outcome = ("working", None);
+        }
+    }
+    match outcome {
         // A cancelled ask reads cancelled however its turn ended.
         _ if cancelled.is_some() => {
             let cancellation = cancelled.as_ref().expect("checked above");
@@ -3164,6 +3252,81 @@ mod tests {
             status(&failed, &[]).1.unwrap()["message"],
             "Hamster stopped before it finished. Send a message to continue."
         );
+    }
+
+    /// The events the harness records for a turn that ends without an answer. Blank text gets no
+    /// `message.completed`, and text before a tool call finishes with `tool-calls`.
+    #[test]
+    fn a_turn_that_ended_without_an_answer_fails_the_ask() {
+        let received = json!({"type":"message.received"});
+        let said = |text: Value, finish: &str| json!({"type":"message.completed","data":{"message":text,"finishReason":finish}});
+        let line = said(json!("Let me look."), "tool-calls");
+        let answer = said(json!("Ship on Friday."), "stop");
+        let nothing = said(Value::Null, "stop");
+        let completed = json!({"type":"turn.completed"});
+        let cancelled = json!({"type":"turn.cancelled"});
+        let asked = json!({"type":"input.requested","data":{"requests":[{"requestId":"q"}]}});
+        let sign_in = json!({"type":"authorization.required"});
+        let resolved = json!({"type":"input.resolved"});
+        let waiting = json!({"type":"session.waiting","data":{"wait":"next-user-message"}});
+        let code = |events: &[&Value]| {
+            let turn: Vec<Value> = events.iter().map(|e| (*e).clone()).collect();
+            let (state, detail) = status(&turn, &[]);
+            assert_eq!(state, "failed", "{turn:?}");
+            let error = detail.unwrap();
+            assert_eq!(error["failure"]["retryable"], true);
+            assert!(!error["message"].as_str().unwrap().contains("Chief"));
+            error["failure"]["code"].as_str().unwrap().to_owned()
+        };
+        for empty in [
+            vec![&received, &completed, &waiting],
+            vec![&received, &nothing, &completed, &waiting],
+            vec![&received, &line, &completed, &waiting],
+            // The person answered a question, then the turn said nothing.
+            vec![
+                &received, &line, &asked, &completed, &waiting, &resolved, &completed, &waiting,
+            ],
+        ] {
+            assert_eq!(code(&empty), "model_reply_empty");
+        }
+        for stopped in [
+            vec![&received, &cancelled, &waiting],
+            vec![&received, &line, &cancelled, &waiting],
+            vec![
+                &received, &asked, &completed, &waiting, &cancelled, &waiting,
+            ],
+        ] {
+            assert_eq!(code(&stopped), "turn_stopped");
+        }
+
+        let reads = |events: &[&Value]| {
+            let turn: Vec<Value> = events.iter().map(|e| (*e).clone()).collect();
+            status(&turn, &[])
+        };
+        let answered = ("completed", Some(json!("Ship on Friday.")));
+        assert_eq!(
+            reads(&[&received, &line, &answer, &completed, &waiting]),
+            answered
+        );
+        // A later turn of the same ask that had nothing to add leaves the answer.
+        assert_eq!(
+            reads(&[
+                &received, &answer, &completed, &waiting, &nothing, &completed, &waiting
+            ]),
+            answered
+        );
+        // A turn that waits for a person has not ended, also for a reader who is not asked.
+        assert_eq!(
+            reads(&[&received, &asked, &completed, &waiting]),
+            ("working", None)
+        );
+        assert_eq!(
+            reads(&[&received, &sign_in, &completed, &waiting]),
+            ("working", None)
+        );
+        // Still running.
+        assert_eq!(reads(&[&received, &line]), ("working", None));
+        assert_eq!(reads(&[&received, &completed]), ("working", None));
     }
 
     #[test]
