@@ -4594,7 +4594,9 @@ CREATE TABLE public.team_questions (
     answered_by uuid,
     answer_operation text,
     answered_at timestamp with time zone,
-    wait_for_answer boolean DEFAULT true NOT NULL
+    wait_for_answer boolean DEFAULT true NOT NULL,
+    asks_for text,
+    CONSTRAINT team_questions_asks_for_check CHECK ((asks_for = 'coding_subscription'::text))
 );
 
 --

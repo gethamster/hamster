@@ -749,8 +749,16 @@ async fn finish_native(
         )
         .await;
         if ok {
-            crate::team_work::resume::after_subscription(&state, attempt.user.user_id, provider)
-                .await;
+            crate::team_work::resume::after_subscription(
+                &state,
+                &crate::team_work::resume::SignIn {
+                    member: attempt.user.user_id,
+                    library: &attempt.request.library_id,
+                    provider,
+                    operation: attempt.request.operation_id,
+                },
+            )
+            .await;
         }
     }
 }

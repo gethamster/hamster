@@ -489,11 +489,15 @@ pub(crate) struct ExecutionView<'a> {
 }
 /// One question of a thread's status. `answerOperation` names the operation that answered
 /// it (`subscription-connected:<question>` when Studio answered after a coding subscription
-/// connected); it is absent while the question has no answer.
+/// connected); it is absent while the question has no answer. `asksFor` names what settles the
+/// question without a person's words (`resume::CODING_SUBSCRIPTION`); most have none.
 fn question_view(r: &sqlx::postgres::PgRow, stopped: bool) -> Value {
     let mut view = json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")});
     if let Some(operation) = r.get::<Option<String>, _>("answer_operation") {
         view["answerOperation"] = json!(operation);
+    }
+    if let Some(reason) = r.get::<Option<String>, _>("asks_for") {
+        view["asksFor"] = json!(reason);
     }
     view
 }
@@ -582,7 +586,7 @@ pub(crate) async fn status_with(
         .fetch_optional(&mut *conn)
         .await?;
         let sandbox = sandbox_shape(&mut conn, thread).await?;
-        let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation FROM team_questions WHERE thread_id=$1 ORDER BY id")
+        let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation,asks_for FROM team_questions WHERE thread_id=$1 ORDER BY id")
             .bind(thread)
             .fetch_all(&mut *conn)
             .await?;
@@ -2659,6 +2663,21 @@ pub(crate) async fn native(
             Some(Value::Bool(value)) => *value,
             Some(_) => return Err(AppError::Invalid("waitForAnswer must be a boolean.".into())),
         };
+        // Level 56 of studio-agent-api: why the agent asks, when Studio can settle it.
+        let asks_for = match args.get("asksFor") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(reason))
+                if reason == resume::CODING_SUBSCRIPTION && wait_for_answer =>
+            {
+                Some(resume::CODING_SUBSCRIPTION)
+            }
+            Some(_) => {
+                return Err(AppError::Invalid(
+                    "asksFor must be coding_subscription, on a question that waits for its answer."
+                        .into(),
+                ));
+            }
+        };
         if !current.audience.contains(&respondent) {
             return Err(AppError::Forbidden);
         }
@@ -2672,8 +2691,10 @@ pub(crate) async fn native(
                 "comment",
             )
             .await?;
-        if let Some(old) = sqlx::query("SELECT question,respondent_id,wait_for_answer FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
-            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer { return Err(AppError::Conflict("This question changed. Reload the page and try again.".into())); }
+        // The question that is open after this call.
+        let mut asked = op.to_owned();
+        if let Some(old) = sqlx::query("SELECT question,respondent_id,wait_for_answer,asks_for FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
+            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer || old.get::<Option<String>,_>("asks_for").as_deref() != asks_for { return Err(AppError::Conflict("This question changed. Reload the page and try again.".into())); }
         } else {
             // Done reopens when a question is asked. Closed does not, and failed work still cannot ask.
             if crate::workspace::lifecycle::closed_as(&mut tx, thread).await?.is_some() {
@@ -2686,9 +2707,17 @@ pub(crate) async fn native(
                     "Finished work cannot ask a question.".into(),
                 ));
             }
-            sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,$3,$4,$5,$6)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).bind(wait_for_answer).execute(&mut *tx).await?;
+            // A thread asks for a subscription once: another round, or a repeat after a lost
+            // reply, finds the open question. The work row locked above orders the two.
+            let open: Option<String> = sqlx::query_scalar("SELECT operation_id FROM team_questions WHERE thread_id=$1 AND respondent_id=$2 AND asks_for=$3 AND answer IS NULL ORDER BY id LIMIT 1")
+                .bind(thread).bind(respondent).bind(asks_for).fetch_optional(&mut *tx).await?;
+            if let Some(open) = open {
+                asked = open;
+            } else {
+                sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer,asks_for) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).bind(wait_for_answer).bind(asks_for).execute(&mut *tx).await?;
+            }
         }
-        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','stopped') AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)").bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','stopped') AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)").bind(thread).bind(&asked).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         // Ended work keeps what it last read, as a question is refused above.
@@ -6543,6 +6572,8 @@ mod readable_proposals_tests;
 mod record_thread_tests;
 #[cfg(test)]
 mod send_lock_tests;
+#[cfg(test)]
+mod subscription_notice_tests;
 pub mod workspace;
 
 /// The project's own names for what this work touches, for the delegation message:
