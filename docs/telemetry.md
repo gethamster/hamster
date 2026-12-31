@@ -225,6 +225,8 @@ later does not turn Start work off or touch a thread that already has work.
 The hand-off also queues suggestions for project feedback, opt-in metric
 rules, and trace or metric selections sent
 through **Investigate**.
+A failed one says why and when. **Try again** investigates a failed feedback report
+once more; it needs create and execute permission.
 Members with project create permission can start a suggested Thread. Revoking
 the connection pauses its jobs. A replacement grant consumes new events under
 its own identity.

@@ -5,6 +5,7 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Button, buttonVariants } from "./components/ui/button";
 import { runAction } from "./run-action";
 import "./uncertain-line.css";
+import { useInvestigateNotice } from "./SignalInvestigate";
 import { SignalTime } from "./SignalList";
 import { SignalResults } from "./SignalResults";
 import { feedbackAbout, metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
@@ -56,6 +57,7 @@ export function SignalSuggestions({ base, project, configured, maintenance, queu
   const feedback = useSignalRead<MaintenanceReport[]>(maintenance ? `${base}/feedback` : null, 4000);
   const items = data.data?.items ?? [];
   const visible = data.refused ? [] : queued && !items.some(item => item.id === queued.id) ? [queued, ...items] : items;
+  const investigate = useInvestigateNotice(visible.some(item => item.can_retry) ? base : null);
   return <section className="signal-detail" aria-label="Suggested Threads">
     <PanelContentHeader title={<h2 className="panel-title-typography" tabIndex={-1} ref={element => { if (element && onFocus) { element.focus({ preventScroll: true }); onFocus(); } }}>Suggested Threads</h2>}
       actions={<Button variant="ghost" size="icon-sm" aria-label="Close suggested Threads" onClick={onClose}><X aria-hidden="true" /></Button>} />
@@ -70,8 +72,12 @@ export function SignalSuggestions({ base, project, configured, maintenance, queu
     </section>}
     <SignalResults loading={data.loading && !visible.length} error={data.error} refresh={data.refresh}
       empty={data.data && !visible.length ? "No suggested Threads yet." : undefined}>
+      {investigate.notice}
       {visible.length > 0 && <ul className="signal-suggestions" aria-label="Thread suggestions">
-        {visible.map(item => <Suggestion key={item.id} item={item} project={project} base={base} onChanged={() => data.refreshAfter("Thread started, but the latest suggestions could not be loaded. Refresh to see them.")} />)}
+        {visible.map(item => <Suggestion key={item.id} item={item} project={project} base={base}
+          canRetry={!!item.can_retry && !investigate.notice && !investigate.loading}
+          onChanged={() => data.refreshAfter("Thread started, but the latest suggestions could not be loaded. Refresh to see them.")}
+          onRetried={() => data.refreshAfter("Investigation started, but the latest suggestions could not be loaded. Refresh to see them.")} />)}
       </ul>}
     </SignalResults>
   </section>;
@@ -110,48 +116,67 @@ function FeedbackReport({ report, path, refresh }: {
   </li>;
 }
 
-function Suggestion({ item, base, project, onChanged }: {
+function Suggestion({ item, base, project, canRetry, onChanged, onRetried }: {
   item: SignalSuggestion;
   base: string;
   project: string;
+  canRetry: boolean;
   onChanged: () => void;
+  onRetried: () => void;
 }) {
+  const [retried, setRetried] = useState(false);
   const [started, setStarted] = useState<SignalSuggestion>();
   const [busy, setBusy] = useState(false);
-  // A start whose outcome is not known; the suggestions read settles it, since the row leaves "Suggested" once a thread starts.
+  // A start or a retry whose outcome is not known; the suggestions read settles it, since its button leaves the row once it went through.
   const [uncertain, setUncertain] = useState("");
   const active = useRef(false);
   const display = started ?? item;
   const evidence = evidenceLink(display, project);
+  const showStart = display.status === "suggested";
+  const showRetry = canRetry && !retried;
 
-  async function start() {
+  async function act(toastId: string, work: () => Promise<void>) {
     if (active.current) return;
     active.current = true;
     setBusy(true);
     setUncertain("");
     try {
-      let next: SignalSuggestion | undefined;
-      if (await runAction(async () => { next = await signalMutation<SignalSuggestion>(`${base}/suggestions/${encodeURIComponent(item.id)}/start`, {}); },
-        { toastId: "signals:start-thread", onUncertain: setUncertain }) !== "ok") return;
-      setStarted(next);
-      onChanged();
+      await runAction(work, { toastId, onUncertain: setUncertain });
     } finally {
       active.current = false;
       setBusy(false);
     }
   }
+  const start = () => act("signals:start-thread", async () => {
+    setStarted(await signalMutation<SignalSuggestion>(`${base}/suggestions/${encodeURIComponent(item.id)}/start`, {}));
+    onChanged();
+  });
+  const retry = () => act("signals:retry-investigation", async () => {
+    await signalMutation(`${base}/investigate`, { kind: "feedback", evidence: { investigationId: item.id } });
+    setRetried(true);
+    onRetried();
+  });
 
   return <li className="signal-suggestion">
     <h3>{display.title || `${signalLabel(display.kind)} investigation`}</h3>
-    <p className="signal-evidence">{[signalLabel(display.kind), suggestionLabels[display.status] ?? signalLabel(display.status)].filter(Boolean).join(" · ")}</p>
+    <p className="signal-evidence">{[signalLabel(display.kind), suggestionLabels[display.status] ?? signalLabel(display.status)].filter(Boolean).join(" · ")}<SuggestionTime item={display} /></p>
     {display.summary && <p className="whitespace-pre-wrap wrap-anywhere">{display.summary}</p>}
     <div className="flex flex-wrap gap-2">
       {display.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={threadUrl({ thread: display.thread_id })}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
-      {display.status === "suggested" && <Button size="sm" disabled={busy} onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
+      {showStart && <Button size="sm" disabled={busy} onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
+      {showRetry && <Button size="sm" variant="outline" disabled={busy} onClick={() => void retry()}>{busy ? "Starting…" : "Try again"}</Button>}
       {evidence && <a className={buttonVariants({ size: "sm", variant: "ghost" })} href={evidence.href}>{evidence.label}</a>}
     </div>
-    {uncertain && display.status === "suggested" && <p className="uncertain-line" role="alert">{uncertain}</p>}
+    {uncertain && (showStart || showRetry) && <p className="uncertain-line" role="alert">{uncertain}</p>}
   </li>;
+}
+
+/** When the investigation ended, or when it was asked for if that is not saved. */
+function SuggestionTime({ item }: { item: SignalSuggestion }) {
+  if (item.finished_at) {
+    return <>{item.status === "failed" ? " " : " · Finished "}<SignalTime value={item.finished_at} /></>;
+  }
+  return item.created_at ? <> · Asked <SignalTime value={item.created_at} /></> : null;
 }
 
 function evidenceLink(item: SignalSuggestion, project: string) {

@@ -10,14 +10,14 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(super) const TRACE: &str = "8064630b537c44d3bd71503187fa9e7d";
+pub(crate) const TRACE: &str = "8064630b537c44d3bd71503187fa9e7d";
 
 /// Signals' answer to the incident list; `None` makes that read fail.
 type Incidents = Arc<Mutex<Option<Vec<Value>>>>;
 
 /// A signed-in member of two projects; `project` has its hand-off on.
 #[allow(dead_code, reason = "each test uses the parts it needs")]
-pub(super) struct World {
+pub(crate) struct World {
     pub state: AppState,
     pub org: Uuid,
     pub project: Uuid,
@@ -35,14 +35,27 @@ impl World {
 
     /// One click on Investigate: a new operation each time, as the page sends it.
     pub async fn investigate(&self, trace: &str) -> anyhow::Result<Uuid> {
-        let (org, project) = (self.org, self.project);
-        let path = format!("/api/v1/organizations/{org}/projects/{project}/telemetry/investigate");
         let evidence = json!({"traceId":trace,"scope":"product","environment":"production",
             "start":"2026-12-30T07:00:00Z","end":"2026-12-30T07:10:00Z"});
         let request = json!({"operationId":Uuid::new_v4(),"kind":"trace","evidence":evidence});
-        let (status, item) = self.browser.send("POST", &path, Some(request)).await?;
+        let (status, item) = self
+            .send(self.project, "POST", "investigate", Some(request))
+            .await?;
         anyhow::ensure!(status == StatusCode::OK, "{status} {item}");
         Ok(serde_json::from_value(item["id"].clone())?)
+    }
+
+    /// A request to a project's telemetry API, as the page sends it.
+    pub async fn send(
+        &self,
+        project: Uuid,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> anyhow::Result<(StatusCode, Value)> {
+        let org = self.org;
+        let path = format!("/api/v1/organizations/{org}/projects/{project}/telemetry/{path}");
+        self.browser.send(method, &path, body).await
     }
 
     pub async fn evidence(&self, job: Uuid) -> anyhow::Result<Value> {
@@ -65,7 +78,7 @@ impl World {
 }
 
 /// Runs `test` in a schema of its own. Needs `TEST_DATABASE_URL`.
-pub(super) async fn investigations(
+pub(crate) async fn investigations(
     name: &str,
     test: impl AsyncFnOnce(&World) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
@@ -123,6 +136,8 @@ pub(super) async fn investigations(
             .bind(grant).bind(actor).bind(org).bind(project).execute(&pool).await?;
         sqlx::query("INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by) VALUES($1,$2,$3,$4)")
             .bind(project).bind(org).bind(grant).bind(actor).execute(&pool).await?;
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+            .bind(project).bind(grant).execute(&pool).await?;
         let other = projects[1];
         test(&World { state, org, project, other, actor, browser, incidents }).await
     }

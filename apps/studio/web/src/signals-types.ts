@@ -93,6 +93,10 @@ export type SignalSuggestion = {
   status: string;
   thread_id?: string;
   evidence?: unknown;
+  created_at?: string;
+  finished_at?: string | null;
+  /** The member can investigate this failed feedback report again. */
+  can_retry?: boolean;
 };
 
 export type IncidentWork = {

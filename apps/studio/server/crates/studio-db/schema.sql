@@ -3872,6 +3872,9 @@ CREATE TABLE public.signals_discovery_jobs (
     github_thread_id uuid,
     github_repository_id bigint,
     github_subject text,
+    analysis_failure_code text,
+    analysis_finished_at timestamp with time zone,
+    CONSTRAINT signals_discovery_jobs_analysis_failure_code_check CHECK (((char_length(analysis_failure_code) >= 1) AND (char_length(analysis_failure_code) <= 128))),
     CONSTRAINT signals_discovery_jobs_analysis_outcome_check CHECK ((analysis_outcome = ANY (ARRAY['suggested'::text, 'insufficient_evidence'::text, 'failed'::text]))),
     CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
 );

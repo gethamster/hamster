@@ -524,7 +524,8 @@ pub(crate) async fn start_work(
 
 /// Turns the hand-off off, ending its connection unless thread work was started under it
 /// (`release`). Its cursor goes, so turning it on again starts at the current Signals event,
-/// and incidents still waiting for analysis or a thread end with it.
+/// and incidents still waiting for analysis or a thread end with it. A finished analysis keeps
+/// its outcome, its reason and its time.
 pub(super) async fn turn_off(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -553,10 +554,14 @@ pub(super) async fn turn_off(
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "UPDATE signals_discovery_jobs SET state='failed',analysis_input=NULL
+            "UPDATE signals_discovery_jobs SET state='failed',analysis_input=NULL,
+                 analysis_outcome=CASE WHEN state='pending' THEN 'failed' ELSE analysis_outcome END,
+                 analysis_failure_code=CASE WHEN state='pending' THEN $2 ELSE analysis_failure_code END,
+                 analysis_finished_at=CASE WHEN state='pending' THEN now() ELSE analysis_finished_at END
              WHERE project_id=$1 AND state IN ('pending','thread_pending')",
         )
         .bind(project)
+        .bind(super::failure::HANDOFF_OFF)
         .execute(&mut *tx)
         .await?;
     }
