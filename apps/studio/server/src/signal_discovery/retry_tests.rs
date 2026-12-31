@@ -12,21 +12,35 @@ type Ended = (String, Option<String>, Option<String>, bool);
 impl World {
     /// A feedback report whose investigation failed, and that investigation.
     async fn failed_report(&self, code: Option<&str>) -> anyhow::Result<(Uuid, Uuid)> {
-        let event = Uuid::new_v4();
-        sqlx::query("INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state,thread_key) VALUES($1,$2,$3,'studio:signals.feedback',$1::text,'inbox','signals.feedback.received','fixture',$4,'complete','project-feedback:reporter')")
-            .bind(event).bind(self.org).bind(self.project)
-            .bind(json!({"title":"Export stops","summary":"The export stops at half.",
-                "evidence":{"feedbackId":event,"body":"The export stops at half of the rows."}}))
-            .execute(&self.state.pool).await?;
+        let event = self.report("complete").await?;
         let job = self
             .job(&format!("feedback:{event}"), "feedback", "failed")
             .await?;
-        sqlx::query("UPDATE signals_discovery_jobs SET analysis_failure_code=$2 WHERE id=$1")
-            .bind(job)
-            .bind(code)
-            .execute(&self.state.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE signals_discovery_jobs SET analysis_failure_code=$2,reference=$3 WHERE id=$1",
+        )
+        .bind(job)
+        .bind(code)
+        .bind(json!({"feedbackId":event}))
+        .execute(&self.state.pool)
+        .await?;
         Ok((event, job))
+    }
+
+    async fn report(&self, state: &str) -> anyhow::Result<Uuid> {
+        let event = Uuid::new_v4();
+        sqlx::query("INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state,thread_key) VALUES($1,$2,$3,'studio:signals.feedback',$1::text,'inbox','signals.feedback.received','fixture',$4,$5,'project-feedback:reporter')")
+            .bind(event).bind(self.org).bind(self.project)
+            .bind(json!({"title":"Export stops","summary":"The export stops at half.",
+                "evidence":{"feedbackId":event,"body":"The export stops at half of the rows."}}))
+            .bind(state).execute(&self.state.pool).await?;
+        Ok(event)
+    }
+
+    /// The jobs made from these reports, oldest report first; `None` for a report still queued.
+    async fn taken(&self, reports: &[Uuid]) -> anyhow::Result<Vec<Option<Uuid>>> {
+        Ok(sqlx::query_scalar("SELECT job.id FROM intelligence_events event LEFT JOIN signals_discovery_jobs job ON job.source_key='feedback:'||event.id AND event.state='complete' WHERE event.id=ANY($1) ORDER BY event.cursor")
+            .bind(reports).fetch_all(&self.state.pool).await?)
     }
 
     async fn job(&self, key: &str, kind: &str, state: &str) -> anyhow::Result<Uuid> {
@@ -104,6 +118,14 @@ async fn postgres_a_failed_investigation_says_why_and_when() -> anyhow::Result<(
         assert!(item["summary"].as_str().is_some_and(|text| text.starts_with("Hamster could not use the model")), "{item}");
         assert!(item["finished_at"].is_string() && item["created_at"].is_string(), "{item}");
         assert!(!item.to_string().contains("private upstream text"));
+
+        // A good run keeps its time too, and has no reason.
+        let good = world.job("feedback:good", "feedback", "pending").await?;
+        let analysis = serde_json::from_value(json!({"outcome":"suggested","summary":"Exports stop.",
+            "observations":["Half of the rows"],"hypotheses":[],"evidenceIds":["evidence-1"]}))?;
+        worker::settle(state, &load_job(state, good).await?, Ok(analysis)).await?;
+        assert_eq!(world.ended(good).await?, ("suggested".into(), Some("suggested".into()), None, true));
+        assert!(world.listed(good).await?["finished_at"].is_string());
 
         // A job from before reasons were saved says so.
         let old = world.job("feedback:old", "feedback", "failed").await?;
@@ -217,7 +239,9 @@ async fn postgres_a_retry_that_cannot_run_is_refused() -> anyhow::Result<()> {
         };
         entry("withdrawn").await?;
         world.refused(world.project, failed, conflict, "was withdrawn").await?;
+        assert_eq!(world.listed(failed).await?["can_retry"], false, "a withdrawn report");
         entry("new").await?;
+        assert_eq!(world.listed(failed).await?["can_retry"], true, "the latest status counts");
         let gone = world.job(&format!("feedback:{}", Uuid::new_v4()), "feedback", "failed").await?;
         world.refused(world.project, gone, conflict, "no longer saved").await?;
         let (elsewhere, theirs) = world.failed_report(None).await?;
@@ -286,6 +310,77 @@ async fn postgres_a_retry_that_cannot_run_is_refused() -> anyhow::Result<()> {
             .bind(owner).bind(role).execute(pool).await?;
         assert_eq!(world.listed(failed).await?["can_retry"], false);
         world.refused(world.project, failed, StatusCode::FORBIDDEN, "").await?;
+        // So does one who may create work but not run it.
+        sqlx::query("UPDATE authz_roles SET actions=ARRAY['read','create'] WHERE id=$1")
+            .bind(role).execute(pool).await?;
+        world.state.authz.check(owner, world.org, world.project, "create").await?;
+        world.refused(world.project, failed, StatusCode::FORBIDDEN, "").await?;
+        assert_eq!(world.listed(failed).await?["can_retry"], false);
+        Ok(())
+    })
+    .await
+}
+
+/// Nothing here answers for the assistant, so a report that became a job stays waiting.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_reports_become_jobs_one_at_a_time() -> anyhow::Result<()> {
+    investigations("one_report_at_a_time", async |world| {
+        let pool = &world.state.pool;
+        let grant: Uuid = sqlx::query_scalar("SELECT grant_id FROM signals_discovery_cursors")
+            .fetch_one(pool).await?;
+        // The pass fails on the assistant; what it took in is what counts.
+        let pass = || worker::tick(&world.state, world.project, grant, chrono::Utc::now());
+        let mut reports = vec![];
+        for _ in 0..3 {
+            reports.push(world.report("queued").await?);
+        }
+
+        // An operator's hand-off whose member may not run agents takes nothing in.
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe {
+            std::env::set_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+                json!([{"project_id":world.project,"grant_id":grant}]).to_string());
+        }
+        let (role, held): (Uuid, Uuid) = (Uuid::new_v4(), sqlx::query_scalar(
+            "SELECT role_id FROM authz_grants WHERE subject_id=$1").bind(world.actor).fetch_one(pool).await?);
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Creates',ARRAY['read','create'])")
+            .bind(role).bind(world.org).execute(pool).await?;
+        let run_with = async |role: Uuid| {
+            sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE subject_id=$1")
+                .bind(world.actor).bind(role).execute(pool).await
+        };
+        run_with(role).await?;
+        let _ = pass().await;
+        assert_eq!(world.taken(&reports).await?, [None; 3], "nobody could investigate them");
+        run_with(held).await?;
+
+        // Two Studios at once take in one report, the oldest, and the rest stay queued.
+        let _ = tokio::join!(pass(), pass());
+        let _ = pass().await;
+        let taken = world.taken(&reports).await?;
+        assert!(matches!(taken[..], [Some(_), None, None]), "{taken:?}");
+
+        // Try again and an incident do not wait for it.
+        let (_, failed) = world.failed_report(None).await?;
+        let (status, retry) = world.try_again(world.project, failed).await?;
+        assert_eq!(status, StatusCode::OK, "{retry}");
+        let retry: Uuid = serde_json::from_value(retry["id"].clone())?;
+        let incident = world.job("incident:between", "incident", "pending").await?;
+        let connection = crate::agent_access::active_grant(&world.state, grant, world.project).await?;
+        for _ in 0..2 {
+            let claimed = worker::claim(&mut *pool.acquire().await?, &connection).await?
+                .expect("a job that is not the waiting report");
+            assert!([retry, incident].contains(&claimed.id));
+            worker::settle(&world.state, &claimed, Err("deadline_expired".into())).await?;
+        }
+
+        // Once the report's job ends, the next one is taken in.
+        let first = load_job(&world.state, taken[0].expect("a job")).await?;
+        worker::settle(&world.state, &first, Err("deadline_expired".into())).await?;
+        let _ = pass().await;
+        let taken = world.taken(&reports).await?;
+        assert!(matches!(taken[..], [Some(_), Some(_), None]), "{taken:?}");
         Ok(())
     })
     .await

@@ -8,10 +8,10 @@ import "./uncertain-line.css";
 import { useInvestigateNotice } from "./SignalInvestigate";
 import { SignalTime } from "./SignalList";
 import { SignalResults } from "./SignalResults";
-import { feedbackAbout, metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
+import { answerIncident, feedbackAbout, metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
 import { useSignalRead } from "./signals-requests";
 import type { SignalSuggestion } from "./signals-types";
-import { threadUrl } from "./navigation.mjs";
+import { signalsUrl, threadUrl } from "./navigation.mjs";
 
 const suggestionLabels: Record<string, string> = {
   pending: "Investigating", suggested: "Suggested", insufficient_evidence: "Insufficient evidence",
@@ -132,6 +132,7 @@ function Suggestion({ item, base, project, canRetry, onChanged, onRetried }: {
   const active = useRef(false);
   const display = started ?? item;
   const evidence = evidenceLink(display, project);
+  const { text, incident } = answerIncident(display.summary ?? "", project);
   const showStart = display.status === "suggested";
   const showRetry = canRetry && !retried;
 
@@ -160,12 +161,13 @@ function Suggestion({ item, base, project, canRetry, onChanged, onRetried }: {
   return <li className="signal-suggestion">
     <h3>{display.title || `${signalLabel(display.kind)} investigation`}</h3>
     <p className="signal-evidence">{[signalLabel(display.kind), suggestionLabels[display.status] ?? signalLabel(display.status)].filter(Boolean).join(" · ")}<SuggestionTime item={display} /></p>
-    {display.summary && <p className="whitespace-pre-wrap wrap-anywhere">{display.summary}</p>}
+    {text && <p className="whitespace-pre-wrap wrap-anywhere">{text}</p>}
     <div className="flex flex-wrap gap-2">
       {display.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={threadUrl({ thread: display.thread_id })}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
       {showStart && <Button size="sm" disabled={busy} onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
       {showRetry && <Button size="sm" variant="outline" disabled={busy} onClick={() => void retry()}>{busy ? "Starting…" : "Try again"}</Button>}
       {evidence && <a className={buttonVariants({ size: "sm", variant: "ghost" })} href={evidence.href}>{evidence.label}</a>}
+      {incident && <a className={buttonVariants({ size: "sm", variant: "ghost" })} href={signalsUrl("incidents", incident, { project })}>View incident</a>}
     </div>
     {uncertain && (showStart || showRetry) && <p className="uncertain-line" role="alert">{uncertain}</p>}
   </li>;
