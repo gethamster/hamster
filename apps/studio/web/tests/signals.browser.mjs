@@ -26,6 +26,10 @@ const suggestion = { id: "suggestion-1", kind: "metric", title: "Investigate que
 let proposal;
 let extraSuggestions = [];
 let suggestionReads = 0;
+let handoff;
+let failRetry = 0;
+const retries = [];
+const failedReport = { id: "suggestion-failed", kind: "feedback", title: "Export stops", status: "failed", summary: "This investigation took longer than 5 minutes, so Hamster stopped it.", created_at: "2026-12-30T07:00:00Z", finished_at: "2026-12-30T07:05:00Z", can_retry: true };
 const traceRequests = [];
 const metricRequests = [];
 const base = "/api/v1/organizations/org-1/projects/11111111-1111-4111-8111-111111111111/telemetry";
@@ -134,9 +138,16 @@ await page.route(url => url.pathname.startsWith(base), async route => {
           { timestamp: new Date(Date.parse(params.start) + 120000).toISOString(), value: null },
           { timestamp: new Date(Date.parse(params.start) + 180000).toISOString(), value: 35 },
         ] }] });
-    case "/handoff": return reply(route, { on: true, operator: true, canManage: false, active: true, stopped: null });
+    case "/handoff": return reply(route, handoff ?? { on: true, operator: true, canManage: false, active: true, stopped: null });
     case "/investigate": {
       const input = route.request().postDataJSON();
+      if (input.kind === "feedback") {
+        retries.push(input.evidence);
+        if (failRetry) return failure(route, failRetry, failRetry === 504 ? "The new investigation may have started. Check the suggestions before asking again." : "This feedback report was withdrawn, so it cannot be investigated again.");
+        const retry = { ...failedReport, id: "suggestion-retry", status: "pending", summary: "The export stops.", finished_at: null, can_retry: false };
+        extraSuggestions = [retry, ...extraSuggestions.map(item => item.id === input.evidence.investigationId ? { ...item, can_retry: false } : item)];
+        return reply(route, retry);
+      }
       assert.equal(input.kind, "metric");
       assert.equal(input.evidence.group_by, "service.name");
       assert.equal(input.evidence.aggregation, "p99");
@@ -418,6 +429,40 @@ try {
   const settledSuggestionReads = suggestionReads;
   await page.waitForTimeout(4500);
   assert.equal(suggestionReads, settledSuggestionReads, "suggestions polling stops once all items are settled");
+  // A failed report says why and when, and Try again asks once. A failed trace has no Try again.
+  extraSuggestions = [failedReport, { ...failedReport, id: "suggestion-old", kind: "trace", title: "Old trace", finished_at: null, can_retry: false }];
+  handoff = { on: false, canManage: true };
+  const row = title => detailPanel.locator("li.signal-suggestion").filter({ hasText: title });
+  const reopen = async () => {
+    await page.reload();
+    await page.getByRole("button", { name: /Suggested Threads/ }).click();
+    await row("Export stops").first().waitFor();
+  };
+  await reopen();
+  await detailPanel.getByRole("link", { name: "Telemetry settings" }).waitFor();
+  assert.equal(await detailPanel.getByRole("link", { name: "Telemetry settings" }).getAttribute("href"), `#settings/projects/${projectId}/telemetry`, "the notice opens the page that turns investigations on");
+  assert.equal(await detailPanel.getByRole("button", { name: "Try again", exact: true }).count(), 0, "no Try again while nothing would run it");
+  handoff = undefined;
+  await reopen();
+  const tryAgain = detailPanel.getByRole("button", { name: "Try again", exact: true });
+  await tryAgain.waitFor();
+  assert.equal(await tryAgain.count(), 1, "only the failed report offers Try again");
+  assert.match(await row("Export stops").innerText(), /Investigation failed .*\d.*\n+This investigation took longer than 5 minutes/, "a failed row says when and why");
+  assert.match(await row("Old trace").innerText(), /Investigation failed · Asked /, "a row with no saved end says when it was asked");
+  failRetry = 409;
+  await tryAgain.click();
+  await toastWith(page, "was withdrawn").waitFor();
+  failRetry = 504;
+  await tryAgain.click();
+  await row("Export stops").locator('.uncertain-line[role="alert"]').filter({ hasText: "may have started" }).waitFor();
+  failRetry = 0;
+  retries.length = 0;
+  await tryAgain.dblclick();
+  await row("Export stops").filter({ hasText: "Investigating" }).waitFor();
+  await painted();
+  assert.deepEqual(retries, [{ investigationId: "suggestion-failed" }], "two clicks ask once");
+  assert.equal(await tryAgain.count(), 0, "a report that was tried again has no second Try again");
+  extraSuggestions = [];
   // The Feedback poll keeps its list the same way: a failed poll is quiet, a refusal replaces it.
   const feedbackList = detailPanel.getByRole("region", { name: "Feedback", exact: true });
   feedbackReports = [feedbackReport];

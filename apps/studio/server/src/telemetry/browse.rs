@@ -490,6 +490,18 @@ async fn investigate(
         .check(user.user_id, org, project, "create")
         .await?;
     let mut query = input.evidence;
+    if input.kind == "feedback" {
+        let failed = query
+            .get("investigationId")
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| {
+                AppError::Invalid("Choose a failed investigation to try again.".into())
+            })?;
+        return Ok(private(
+            crate::signal_discovery::retry_feedback(&state, user.user_id, org, project, failed)
+                .await?,
+        ));
+    }
     let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
     if Clients::configured(org)?
         .within_signals_project(project)
