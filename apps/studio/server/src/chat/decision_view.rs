@@ -595,6 +595,7 @@ pub(crate) struct DecisionModalData {
     pub(crate) reviewers: Vec<String>,
     pub(crate) receipts: Vec<String>,
     pub(crate) can_approve: bool,
+    pub(crate) link_warning: Option<String>,
     pub(crate) build_thread: Option<(Uuid, String)>,
     pub(crate) canonical_url: String,
     pub(crate) status_note: Option<String>,
@@ -851,6 +852,13 @@ pub(crate) fn render_decision_modal(data: &DecisionModalData) -> Value {
                 "text": {"type": "mrkdwn", "text": api::bounded_section(&section_text)},
             }));
         }
+    }
+
+    if let Some(warning) = &data.link_warning {
+        blocks.push(json!({
+            "type": "context",
+            "elements": [{"type": "plain_text", "text": warning}],
+        }));
     }
 
     // 7. Interactive decision buttons for eligible deciders on pending proposals.
@@ -1814,6 +1822,7 @@ async fn load_decision_modal_data(
         reviewers,
         receipts,
         can_approve,
+        link_warning: graph.link_warning(doc_id),
         build_thread,
         canonical_url,
         status_note: status_note.map(str::to_owned),
@@ -2057,6 +2066,7 @@ mod tests {
             reviewers: vec!["Max Tuzzolino".into(), "Edwin Chow".into()],
             receipts: vec!["Accepted by Edwin Chow on 2026-12-14 — > Looks solid".into()],
             can_approve: true,
+            link_warning: Some("1 link in this document does not open: notes/gone.md.".into()),
             build_thread: Some((thread_id, "Slack, reimagined".into())),
             canonical_url: format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
             status_note: None,
@@ -2107,6 +2117,7 @@ mod tests {
         let serialized = view.to_string();
         assert!(serialized.contains("Max Tuzzolino, Edwin Chow"));
         assert!(serialized.contains("v2 · 2026-12-15"));
+        assert!(serialized.contains("1 link in this document does not open: notes/gone.md."));
         assert!(serialized.contains("Open in "));
         assert!(!elements.iter().any(|e| e["action_id"] == "open_link"));
     }
@@ -2133,6 +2144,7 @@ mod tests {
             reviewers: Vec::new(),
             receipts: Vec::new(),
             can_approve: false,
+            link_warning: None,
             build_thread: None,
             canonical_url: format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
             status_note: None,
@@ -2410,6 +2422,7 @@ mod tests {
             reviewers: Vec::new(),
             receipts: Vec::new(),
             can_approve: false,
+            link_warning: None,
             build_thread: None,
             canonical_url: format!(
                 "https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"

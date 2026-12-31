@@ -172,6 +172,34 @@ fn a_link_written_as_a_root_path_resolves_to_that_document() {
         graph.links(thread)["unresolved"],
         json!([{"rel":"references","target":"references/missing.md"}])
     );
+    assert_eq!(
+        graph.summary(thread)["linkWarning"],
+        "1 link in this document does not open: references/missing.md."
+    );
+}
+
+#[test]
+fn only_a_proposal_warns_about_links_that_do_not_open() {
+    let (proposed, accepted, whole) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let doc = |status: &str, body: &str| {
+        format!("---\ntype: decision\ntitle: T\nsupabuild:\n  status: {status}\n---\n{body}\n")
+    };
+    let dead = "[a](a.md) [b](b.md) [a again](a.md#part) [c](c.md) [d](d.md)";
+    let graph = graph::Graph::build(
+        Uuid::new_v4(),
+        vec![
+            (proposed, "decisions/x.md".into(), doc("proposed", dead)),
+            (accepted, "decisions/y.md".into(), doc("accepted", dead)),
+            (whole, "decisions/z.md".into(), doc("proposed", "[x](x.md)")),
+        ],
+    );
+    assert_eq!(
+        graph.link_warning(proposed).as_deref(),
+        Some("4 links in this document do not open: a.md, b.md, c.md and 1 more.")
+    );
+    assert_eq!(graph.link_warning(accepted), None);
+    assert_eq!(graph.link_warning(whole), None);
+    assert!(graph.summary(whole).get("linkWarning").is_none());
 }
 
 fn local_root() -> Uuid {

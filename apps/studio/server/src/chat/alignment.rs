@@ -782,6 +782,10 @@ async fn on_files_published_inner(
         .await?;
     let origin = super::public_origin(state);
 
+    // The card is posted without the link warning when the graph cannot be read.
+    let graph = crate::knowledge_files::current_graph(state, actor_id, project_id)
+        .await
+        .ok();
     let mut woke = false;
     for (doc_id, concept, revises, old_content, new_content) in changed_proposals {
         match classify_decision_audience(&concept.deciders, &approvers) {
@@ -808,7 +812,7 @@ async fn on_files_published_inner(
                         channel_id,
                     )
                     .await?;
-                    let detail = build_card_detail(
+                    let mut detail = build_card_detail(
                         &concept,
                         actor_id,
                         actor_name.as_deref(),
@@ -817,6 +821,8 @@ async fn on_files_published_inner(
                         thread_info.as_ref(),
                         revises,
                     );
+                    detail["card"]["linkWarning"] =
+                        json!(graph.as_ref().and_then(|g| g.link_warning(doc_id)));
                     upsert_open_card(
                         &state.pool,
                         *install_id,

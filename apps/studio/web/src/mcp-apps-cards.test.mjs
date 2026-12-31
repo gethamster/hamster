@@ -167,6 +167,13 @@ test("decision cards carry canDecide and the reviewed revision", () => {
   assert.equal(cardModel("decision", ok({ document })).revision, "");
 });
 
+test("a proposal's links that do not open are said on its card", () => {
+  const document = { ...summary(DOC, "Ship CSV export", "proposed"), content: "" };
+  const linkWarning = "1 link in this document does not open: notes/gone.md.";
+  assert.equal(cardModel("decision", ok({ document: { ...document, linkWarning } })).document.linkWarning, linkWarning);
+  assert.equal(cardModel("decision", ok({ document })).document.linkWarning, "");
+});
+
 test("scope links show Depends on chips", () => {
   const card = cardModel("decision", ok({
     document: { ...summary(DOC, "Ship CSV export", "proposed"), content: "" },

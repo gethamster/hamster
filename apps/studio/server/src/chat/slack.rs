@@ -2625,6 +2625,9 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
     if let Some(source) = words("source") {
         blocks.push(json!({"type": "context", "elements": [plain(source.trim())]}));
     }
+    if let Some(warning) = words("linkWarning") {
+        blocks.push(json!({"type": "context", "elements": [plain(warning)]}));
+    }
     blocks
 }
 
@@ -6058,6 +6061,7 @@ mod tests {
                 reviewers: vec!["Max".into()],
                 receipts: vec!["Accepted by Max — > ok".into()],
                 can_approve: true,
+                link_warning: Some("1 link in this document does not open: notes/gone.md.".into()),
                 build_thread: None,
                 canonical_url: "https://foundry.tryhamster.com/projects/p/knowledge/d".into(),
                 status_note: Some("> Settled".into()),

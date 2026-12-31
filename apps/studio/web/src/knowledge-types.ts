@@ -18,7 +18,8 @@ export type Term = {
   instruction?: string | null;
 };
 export type TermRelation = { rel: "kind_of" | "part_of" | "same_as_in"; says?: string; termId?: string; term?: string; preferred?: string; project?: string };
-export type Summary = { id: string; updatedAt?: string | null; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number; term?: Term };
+export type Summary = { id: string; updatedAt?: string | null; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number; term?: Term;
+  /** A proposal's links that do not open, said before a person accepts it. */ linkWarning?: string };
 type Link = { rel: string; document: Summary };
 export type HistoryEntry = { maintenance?: boolean; revision: string; path: string; actor: string; actorId?: string; at: string; status?: "proposed" | "accepted" | "rejected" | "superseded" | "retired" | null;
   /** Why this version changed: its change note, on the version that wrote it. */ reason?: string | null };
@@ -39,7 +40,7 @@ export type DocumentView = {
   historyComplete?: boolean;
   /** A pending version of this accepted document: accepting it makes it the current version. */
   pending?: {
-    id: string; revision: string; content: string; rationale?: string | null;
+    id: string; revision: string; content: string; rationale?: string | null; linkWarning?: string | null;
     /** What it changes against the accepted text: title before and after, sections, lines. */ changes?: PendingChanges | null;
     /** Why: its change note, or what an older one's rationale added. */ reason?: string | null;
     /** Who published its current text. */ proposedBy?: { actor: string; actorId?: string | null; at?: string | null } | null;

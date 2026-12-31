@@ -214,6 +214,7 @@ export function decisionCard(data) {
       rationale: inlineText(doc.rationale),
       appliesTo: list(doc.appliesTo).map(text).filter(Boolean),
       body: body.trim(),
+      linkWarning: text(doc.linkWarning),
       status: text(meta.find(([key]) => key === "supabuild.status")?.[1]),
       studioUrl,
     },
