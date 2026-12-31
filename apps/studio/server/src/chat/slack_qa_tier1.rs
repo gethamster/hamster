@@ -119,6 +119,7 @@ fn main() {
         media_id: Some(Uuid::new_v4()),
         url: "https://studio.example/m/p/preview/1/sig".into(),
         caption: "Dashboard poster".into(),
+        slack_file: None,
     };
     let action = AskActionButton {
         action_id: "open_source_setup",
@@ -557,16 +558,19 @@ fn invariant_6_non_image_file_upload_workaround_and_image_caption_formatting() {
             media_id: Some(Uuid::new_v4()),
             url: "https://studio.example/m/1/preview/1/sig".into(),
             caption: "Before vs after".into(),
+            slack_file: None,
         },
         Image {
             media_id: Some(Uuid::new_v4()),
             url: "https://studio.example/m/2/preview/1/sig".into(),
             caption: "   ".into(),
+            slack_file: None,
         },
         Image {
             media_id: Some(Uuid::new_v4()),
             url: "https://studio.example/m/3/preview/1/sig".into(),
             caption: long_caption,
+            slack_file: None,
         },
     ];
     let blocks = slack::image_blocks("Screenshots:", &images).expect("image blocks");

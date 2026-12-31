@@ -175,6 +175,7 @@ fn body(
                 media_id: None,
                 url: url.clone(),
                 caption: caption.clone(),
+                slack_file: None,
             },
         ));
     }

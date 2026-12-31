@@ -1,6 +1,7 @@
 //! The private Slack channel an install uses as its thread list.
 
 mod backfill;
+pub(crate) mod pictures;
 
 use super::setup;
 use crate::{
@@ -3569,19 +3570,29 @@ async fn show_in_list_with_cache(
         // tens of MB apiece. A video posts as its caption and a link to the thread page, where
         // it plays.
         other.push_str(&video_fallback_links(&public, thread_id, &videos));
-        let can_upload_images = super::slack::writes_files(install.app_version)
-            && !images.is_empty()
-            && everyone_reads_thread(state, install, list_channel, thread_id).await;
-        // Member links are minted on the instance origin. Slack fetches and shows the public host.
+        let not_uploaded = if images.is_empty() {
+            None
+        } else {
+            pictures::not_uploaded(install, list_channel).await
+        };
+        if let Some(reason) = not_uploaded {
+            pictures::record_not_uploaded(install.id, reason, images.len());
+        }
         for image in &mut images {
-            image.url = for_slack(&public, &image.url);
+            if not_uploaded.is_some_and(|reason| !reason.shows_member_link()) {
+                *image = pictures::with_lasting_link(&public, image);
+            } else {
+                // Member links are minted on the instance origin. Slack fetches and shows the
+                // public host.
+                image.url = for_slack(&public, &image.url);
+            }
         }
         let other = slack_member_urls(&public, &other);
         let Some(mut reply) = build_activity_reply(event, &public, project_id, images, &other)
         else {
             return Ok(());
         };
-        reply.native_images = can_upload_images && !reply.images.is_empty();
+        reply.native_images = not_uploaded.is_none() && !reply.images.is_empty();
         reply.mirrored_media_ids = event_media
             .into_iter()
             .filter(|id| !already_mirrored.contains(id))
@@ -3665,7 +3676,7 @@ async fn show_in_list_with_cache(
     if replies.is_empty() {
         return Ok(());
     }
-    for reply in replies {
+    for mut reply in replies {
         let already: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM slack_thread_list_events \
              WHERE install_id=$1 AND resource_id=$2 AND event_key=$3",
@@ -3752,10 +3763,6 @@ async fn show_in_list_with_cache(
             }
             ReplyKind::RawMrkdwn | ReplyKind::Standard | ReplyKind::Formatted { .. } => {
                 let raw_mrkdwn = matches!(reply.kind, ReplyKind::RawMrkdwn);
-                let formatted_blocks = match &reply.kind {
-                    ReplyKind::Formatted { blocks } => Some(blocks.as_slice()),
-                    _ => None,
-                };
                 let mut post_images = reply.images;
                 let mut delivered_comment = false;
                 if !raw_mrkdwn && reply.native_images && !post_images.is_empty() {
@@ -3842,6 +3849,17 @@ async fn show_in_list_with_cache(
                         }
                     }
                 }
+                // An upload that failed leaves links that do not end, in the blocks too.
+                if reply.native_images
+                    && let ReplyKind::Formatted { blocks } = &mut reply.kind
+                {
+                    blocks.retain(|block| block["type"] != json!("image"));
+                    blocks.extend(post_images.iter().map(super::slack::image_block));
+                }
+                let formatted_blocks = match &reply.kind {
+                    ReplyKind::Formatted { blocks } => Some(blocks.as_slice()),
+                    _ => None,
+                };
                 if !delivered_comment && !(reply.video_only && !reply.videos.is_empty()) {
                     let send: AppResult<Option<String>> = if raw_mrkdwn {
                         super::slack::api::post_in_thread_raw_mrkdwn(
@@ -4037,52 +4055,6 @@ pub(crate) fn video_fallback_links(origin: &str, thread_id: Uuid, videos: &[Vide
     out
 }
 
-/// Enforces the 4-part private-channel audience rule (`super::audience::may_inline_in_project`)
-/// before natively uploading thread images into a Slack 2-way sync channel (otherwise they
-/// stay signed `image_url` blocks; videos upload without this rule):
-/// 1. Private channel or group DM,
-/// 2. Not shared outside the workspace (no Slack Connect),
-/// 3. At most 50 members (`conversations.members`),
-/// 4. Every human member (excluding app/bots) has a live chat link and can read `thread_id`.
-///
-/// Fails closed (`false`) on any missing org/project or Slack/DB error.
-async fn everyone_reads_thread(
-    state: &AppState,
-    install: &super::Install,
-    list_channel: &str,
-    thread_id: Uuid,
-) -> bool {
-    let owner: Option<(Uuid, Option<Uuid>)> = match sqlx::query_as(
-        "SELECT r.org_id, r.project_id \
-         FROM resources r \
-         JOIN chat_installs i ON i.id=$2 AND i.org_id=r.org_id AND i.revoked_at IS NULL \
-         WHERE r.id=$1 AND r.kind='thread'",
-    )
-    .bind(thread_id)
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await
-    {
-        Ok(owner) => owner,
-        Err(error) => {
-            tracing::warn!(%error, %thread_id, install = %install.id, "image upload channel check failed to load thread owner; keeping image links");
-            return false;
-        }
-    };
-    let Some((org_id, Some(project_id))) = owner else {
-        return false;
-    };
-    super::audience::may_inline_in_project(
-        state,
-        install,
-        org_id,
-        project_id,
-        list_channel,
-        &[thread_id],
-    )
-    .await
-}
-
 /// Whether `media_id` is still actively attached to `thread_id` and ready.
 async fn is_media_active_on_thread(
     pool: &PgPool,
@@ -4162,7 +4134,7 @@ async fn persist_or_cleanup_uploaded_file(
 /// Safe per-message file batch size for `files.completeUploadExternal`.
 const MAX_EXTERNAL_FILES_PER_MESSAGE: usize = 10;
 
-/// Maximum image size uploaded natively to Slack (larger images fall back to signed `image_url`).
+/// Maximum image size uploaded natively to Slack (a larger image posts as a sign-in link).
 const MAX_SLACK_IMAGE_UPLOAD_BYTES: u64 = 20 << 20;
 
 /// Builds a Slack-safe filename for a natively uploaded image with its extension.
@@ -4212,6 +4184,10 @@ fn image_title(caption: &str) -> String {
         line.to_owned()
     }
 }
+
+/// How often one image is sent to Slack before its message goes out with a link instead.
+const UPLOAD_TRIES: u32 = 3;
+const UPLOAD_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 struct StagedImage {
     media_id: Uuid,
@@ -4299,8 +4275,8 @@ async fn stage_image_for_slack(
 /// `files.getUploadURLExternal` + streamed binary `POST` + batched `files.completeUploadExternal`
 /// (up to [`MAX_EXTERNAL_FILES_PER_MESSAGE`] files per call). Preserves ordering, captions, and
 /// `initial_comment`; skips already-detached images and cleans up orphans on DB or Slack errors.
-/// Any images that cannot be uploaded natively are returned in `fallback_images` so callers can
-/// fall back to signed `image_url` blocks without silently dropping media.
+/// An image whose upload fails is tried again, then returned in `fallback_images` with a sign-in
+/// link that does not end. [`pictures::repair`] adds the picture to that message later.
 #[allow(clippy::too_many_arguments)]
 async fn upload_images_to_thread(
     state: &AppState,
@@ -4315,6 +4291,20 @@ async fn upload_images_to_thread(
 ) -> AppResult<ImageUploadOutcome> {
     let mut staged: Vec<StagedImage> = Vec::with_capacity(images.len());
     let mut fallback_images: Vec<super::media::Image> = Vec::new();
+    let mut reason = pictures::NotUploaded::UploadFailed;
+    let done = |uploaded_count, fallback_images: Vec<super::media::Image>, reason| {
+        if !fallback_images.is_empty() {
+            pictures::record_not_uploaded(install.id, reason, fallback_images.len());
+        }
+        let origin = super::public_origin(state);
+        ImageUploadOutcome::Done {
+            uploaded_count,
+            fallback_images: fallback_images
+                .iter()
+                .map(|image| pictures::with_lasting_link(&origin, image))
+                .collect(),
+        }
+    };
 
     for (idx, image) in images.iter().enumerate() {
         if let Some(media_id) = image.media_id
@@ -4322,7 +4312,19 @@ async fn upload_images_to_thread(
         {
             continue;
         }
-        match stage_image_for_slack(state, install, image).await {
+        // Slack's own calls retry inside `api::request`; sending the file does not.
+        let mut attempt = 1;
+        let result = loop {
+            match stage_image_for_slack(state, install, image).await {
+                Err(error) if attempt < UPLOAD_TRIES && !is_permanent_list_error(&error) => {
+                    tracing::warn!(%error, attempt, "thread list image upload failed; trying again");
+                    tokio::time::sleep(UPLOAD_RETRY_WAIT * attempt).await;
+                    attempt += 1;
+                }
+                result => break result,
+            }
+        };
+        match result {
             Ok(item) => staged.push(item),
             Err(error) if posting_problem(&error.to_string()).is_some() => {
                 tracing::warn!(%error, "thread list stopped posting");
@@ -4333,8 +4335,9 @@ async fn upload_images_to_thread(
                 tracing::warn!(
                     %error,
                     install = %install.id,
-                    "Slack install lacks files:write for native image upload; falling back to image_url"
+                    "Slack install lacks files:write for native image upload; posting sign-in links"
                 );
+                reason = pictures::NotUploaded::MissingScope;
                 cleanup_staged_files(&install.token, &staged).await;
                 for prev in staged.drain(..) {
                     fallback_images.push(prev.original);
@@ -4346,7 +4349,7 @@ async fn upload_images_to_thread(
                 tracing::warn!(
                     %error,
                     media = ?image.media_id,
-                    "thread list native image upload failed; falling back to image_url"
+                    "thread list native image upload failed; posting a sign-in link"
                 );
                 fallback_images.push(image.clone());
             }
@@ -4354,10 +4357,7 @@ async fn upload_images_to_thread(
     }
 
     if staged.is_empty() {
-        return Ok(ImageUploadOutcome::Done {
-            uploaded_count: 0,
-            fallback_images,
-        });
+        return Ok(done(0, fallback_images, reason));
     }
 
     let mut uploaded_count = 0usize;
@@ -4431,7 +4431,7 @@ async fn upload_images_to_thread(
                 tracing::warn!(
                     %error,
                     count = chunk.len(),
-                    "thread list files.completeUploadExternal failed for images; falling back to image_url"
+                    "thread list files.completeUploadExternal failed for images; posting sign-in links"
                 );
                 cleanup_staged_files(&install.token, &staged[start..]).await;
                 for item in &staged[start..] {
@@ -4442,10 +4442,7 @@ async fn upload_images_to_thread(
         }
     }
 
-    Ok(ImageUploadOutcome::Done {
-        uploaded_count,
-        fallback_images,
-    })
+    Ok(done(uploaded_count, fallback_images, reason))
 }
 
 /// Extracts `(actor_key, actor_display_name)` from a `thread.activity` payload for grouping
@@ -5303,6 +5300,7 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
                 media_id,
                 url: shown.to_owned(),
                 caption: caption.to_owned(),
+                slack_file: None,
             });
             if !page {
                 continue;
@@ -5456,6 +5454,7 @@ pub(crate) async fn activity_images(
                 media_id: Some(id),
                 url,
                 caption: caption.to_owned(),
+                slack_file: None,
             });
         }
         let inline_url = if media_type == "image/gif" {
@@ -5475,6 +5474,7 @@ pub(crate) async fn activity_images(
                 media_id: Some(id),
                 url,
                 caption: caption.to_owned(),
+                slack_file: None,
             });
         } else if kind == "video" {
             let id_str = id.to_string();
@@ -6904,6 +6904,7 @@ pub(crate) mod tests {
             media_id: None,
             url: "https://studio.example/m/preview".into(),
             caption: String::new(),
+            slack_file: None,
         };
         assert_eq!(
             reply_text("Edwin commented on the thread with an image", ""),
@@ -7916,11 +7917,13 @@ pub(crate) mod tests {
                 media_id: None,
                 url: public_preview_url.clone(),
                 caption: "Before".into(),
+                slack_file: None,
             },
             super::super::media::Image {
                 media_id: None,
                 url: format!("{origin}/m/{image2_id}/preview/999/sig"),
                 caption: "After".into(),
+                slack_file: None,
             },
         ];
         let multi_text = reply_text("Max added 2 images to the thread", "");
@@ -7970,6 +7973,7 @@ pub(crate) mod tests {
             media_id: None,
             url: public_preview_url,
             caption: "  ".into(),
+            slack_file: None,
         }];
         let empty_blocks = super::super::slack::transcript_image_blocks(
             "Max added an image to the thread",
@@ -8036,6 +8040,7 @@ pub(crate) mod tests {
             media_id: None,
             url: format!("{origin}/images/legacy.png"),
             caption: "Legacy shot".into(),
+            slack_file: None,
         };
         assert_eq!(
             fallback_reply_text(origin, "Posted", std::slice::from_ref(&legacy_img), ""),
@@ -9006,6 +9011,7 @@ pub(crate) mod tests {
             media_id: Uuid::parse_str(id).ok(),
             url: format!("https://foundry.tryhamster.com/m/{id}/preview/999/sig"),
             caption: caption.to_owned(),
+            slack_file: None,
         };
         let i1 = img("11111111-1111-1111-1111-111111111111", "First screenshot");
         let i2 = img("22222222-2222-2222-2222-222222222222", "Second screenshot");
@@ -11710,12 +11716,12 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     super::super::media::Image {
                         media_id: Some(img_a),
                         url: format!("https://foundry.example/m/{img_a}/preview/1/sig"),
-                        caption: "First shot".into(),
+                        caption: "First shot".into(), slack_file: None,
                     },
                     super::super::media::Image {
                         media_id: Some(img_b),
                         url: format!("https://foundry.example/m/{img_b}/preview/1/sig"),
-                        caption: "Second shot".into(),
+                        caption: "Second shot".into(), slack_file: None,
                     },
                 ];
                 record_mirrored_images(
@@ -11785,7 +11791,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     &[super::super::media::Image {
                         media_id: Some(img_gone),
                         url: format!("https://foundry.example/m/{img_gone}/preview/1/sig"),
-                        caption: "Already deleted".into(),
+                        caption: "Already deleted".into(), slack_file: None,
                     }],
                 )
                 .await?;
@@ -11814,7 +11820,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     &[super::super::media::Image {
                         media_id: Some(img_comment),
                         url: format!("https://foundry.example/m/{img_comment}/preview/1/sig"),
-                        caption: "Trace screenshot".into(),
+                        caption: "Trace screenshot".into(), slack_file: None,
                     }],
                 )
                 .await?;
@@ -11903,12 +11909,12 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     super::super::media::Image {
                         media_id: Some(img_c1),
                         url: format!("https://foundry.example/m/{img_c1}/preview/1/sig"),
-                        caption: "Concurrent 1".into(),
+                        caption: "Concurrent 1".into(), slack_file: None,
                     },
                     super::super::media::Image {
                         media_id: Some(img_c2),
                         url: format!("https://foundry.example/m/{img_c2}/preview/1/sig"),
-                        caption: "Concurrent 2".into(),
+                        caption: "Concurrent 2".into(), slack_file: None,
                     },
                 ];
                 record_mirrored_images(
@@ -12042,17 +12048,19 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                             "ok": true,
                             "channel": {"id": "C_EXT", "is_private": true, "is_ext_shared": true}
                         })),
+                        "C_DOWN" => Json(json!({"ok": false, "error": "internal_error"})),
                         other => Json(json!({
                             "ok": true,
                             "channel": {"id": other, "is_private": true, "is_ext_shared": false}
                         })),
                     },
                     "conversations.members" => match channel.as_str() {
-                        "C_OK" => Json(json!({
+                        // Only its sharing keeps C_EXT out: every person there is linked.
+                        "C_OK" | "C_EXT" => Json(json!({
                             "ok": true,
                             "members": ["UBOT", "U_OWNER", "U_OTHER_BOT"]
                         })),
-                        "C_UNLINKED" | "C_EXT" => Json(json!({
+                        "C_UNLINKED" => Json(json!({
                             "ok": true,
                             "members": ["UBOT", "U_OWNER", "U_STRANGER"]
                         })),
@@ -12189,34 +12197,34 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
                     managed: true,
                 };
 
-                // --- Part A: 4-part channel check for native image uploads ---
-                assert!(
-                    everyone_reads_thread(&state, &install, "C_OK", thread_id).await,
-                    "private non-shared channel <=50 members where all humans are linked readers must allow native image upload"
-                );
-                assert!(
-                    !everyone_reads_thread(&state, &install, "C_PUB", thread_id).await,
-                    "public channel must fail closed"
-                );
-                assert!(
-                    !everyone_reads_thread(&state, &install, "C_EXT", thread_id).await,
-                    "Slack Connect with an unlinked member must fail closed"
-                );
-                assert!(
-                    !everyone_reads_thread(&state, &install, "C_BIG", thread_id).await,
-                    "channel with >50 members must fail closed"
-                );
-                assert!(
-                    !everyone_reads_thread(&state, &install, "C_UNLINKED", thread_id).await,
-                    "channel with an unlinked human must fail closed"
-                );
-                assert!(
-                    !everyone_reads_thread(&state, &install, "C_NOREAD", thread_id).await,
-                    "channel with a linked member lacking thread read access must fail closed"
+                // --- Part A: the sync channel decides, not each person in it ---
+                use pictures::NotUploaded;
+                for (channel, expected) in [
+                    ("C_OK", None),
+                    ("C_UNLINKED", None),
+                    ("C_NOREAD", None),
+                    ("C_PUB", Some(NotUploaded::Public)),
+                    ("C_EXT", Some(NotUploaded::Shared)),
+                    ("C_BIG", Some(NotUploaded::TooManyPeople)),
+                    ("C_DOWN", Some(NotUploaded::ChannelCheckFailed)),
+                ] {
+                    assert_eq!(
+                        pictures::not_uploaded(&install, channel).await,
+                        expected,
+                        "{channel}"
+                    );
+                }
+                let old_app = Install {
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE - 1,
+                    ..install.clone()
+                };
+                assert_eq!(
+                    pictures::not_uploaded(&old_app, "C_OK").await,
+                    Some(NotUploaded::OldApp)
                 );
 
                 // --- Part B: DB insert failure cleans up orphaned Slack file ---
@@ -14344,6 +14352,13 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
         let fail_upload_missing_scope = Arc::new(AtomicBool::new(false));
         let fail_upload_server_err = Arc::new(AtomicBool::new(false));
         let stranger_in_channel = Arc::new(AtomicBool::new(false));
+        let upload_posts = Arc::new(AtomicUsize::new(0));
+        // Slack is still processing a new file: it refuses this many edits that name one.
+        let edits_refused = Arc::new(AtomicUsize::new(0));
+        // Messages as Slack keeps them: ts -> fields of the last post or edit.
+        let messages: Arc<Mutex<HashMap<String, HashMap<String, String>>>> = Arc::default();
+        let recorded = pictures::tests::Recorded::default();
+        let _recording = recorded.start();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -14386,10 +14401,13 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 post({
                     let bin_uploads = bin_uploads.clone();
                     let fail_upload_server_err = fail_upload_server_err.clone();
+                    let upload_posts = upload_posts.clone();
                     move |Path(fid): Path<String>, headers: HeaderMap, body: Bytes| {
                         let bin_uploads = bin_uploads.clone();
                         let fail_upload_server_err = fail_upload_server_err.clone();
+                        let upload_posts = upload_posts.clone();
                         async move {
+                            upload_posts.fetch_add(1, Ordering::SeqCst);
                             if fail_upload_server_err.load(Ordering::SeqCst) {
                                 return (StatusCode::INTERNAL_SERVER_ERROR, "upload boom");
                             }
@@ -14411,12 +14429,16 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     let file_seq = file_seq.clone();
                     let fail_upload_missing_scope = fail_upload_missing_scope.clone();
                     let stranger_in_channel = stranger_in_channel.clone();
+                    let edits_refused = edits_refused.clone();
+                    let messages = messages.clone();
                     move |Path(method): Path<String>, body: String| {
                         let calls = calls.clone();
                         let ts_seq = ts_seq.clone();
                         let file_seq = file_seq.clone();
                         let fail_upload_missing_scope = fail_upload_missing_scope.clone();
                         let stranger_in_channel = stranger_in_channel.clone();
+                        let edits_refused = edits_refused.clone();
+                        let messages = messages.clone();
                         async move {
                             let fields: HashMap<String, String> =
                                 url::form_urlencoded::parse(body.as_bytes())
@@ -14462,6 +14484,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                                 "chat.postMessage" => {
                                     let n = ts_seq.fetch_add(1, Ordering::SeqCst);
                                     let ch = fields.get("channel").cloned().unwrap_or_default();
+                                    messages.lock().unwrap().insert(format!("1700.{n}"), fields);
                                     (
                                         StatusCode::OK,
                                         Json(json!({
@@ -14470,6 +14493,38 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                                             "ts": format!("1700.{n}")
                                         })),
                                     )
+                                }
+                                "conversations.replies" => {
+                                    let ts = fields["ts"].clone();
+                                    let kept = messages.lock().unwrap();
+                                    let found: Vec<Value> = kept
+                                        .get(&ts)
+                                        .map(|m| {
+                                            json!({
+                                                "ts": ts,
+                                                "text": m.get("text"),
+                                                "blocks": m.get("blocks").and_then(|b| {
+                                                    serde_json::from_str::<Value>(b).ok()
+                                                }),
+                                            })
+                                        })
+                                        .into_iter()
+                                        .collect();
+                                    (StatusCode::OK, Json(json!({"ok": true, "messages": found})))
+                                }
+                                "chat.update" => {
+                                    if edits_refused.load(Ordering::SeqCst) > 0 {
+                                        edits_refused.fetch_sub(1, Ordering::SeqCst);
+                                        return (
+                                            StatusCode::OK,
+                                            Json(json!({"ok": false, "error": "invalid_blocks"})),
+                                        );
+                                    }
+                                    messages
+                                        .lock()
+                                        .unwrap()
+                                        .insert(fields["ts"].clone(), fields);
+                                    (StatusCode::OK, Json(json!({ "ok": true })))
                                 }
                                 "files.getUploadURLExternal" => {
                                     if fail_upload_missing_scope.load(Ordering::SeqCst) {
@@ -14527,6 +14582,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             let fail_upload_missing_scope = fail_upload_missing_scope.clone();
             let fail_upload_server_err = fail_upload_server_err.clone();
             let stranger_in_channel = stranger_in_channel.clone();
+            let (upload_posts, edits_refused) = (upload_posts.clone(), edits_refused.clone());
+            let (messages, recorded) = (messages.clone(), recorded.clone());
             async move {
                 let state = test_state(pool.clone()).await;
                 let owner = Uuid::new_v4();
@@ -15032,12 +15089,18 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
                     assert_eq!(blocks[0]["type"], "context");
                     assert_eq!(blocks[1]["type"], "section");
-                    assert_eq!(blocks[2]["type"], "image");
+                    assert!(
+                        blocks[2]["text"]["text"].as_str().unwrap()
+                            .contains(&format!("/api/v1/media/{m1}|First screenshot>")),
+                        "a sign-in link that does not end: {blocks}"
+                    );
+                    assert!(!post.1["blocks"].contains("image_url"), "{blocks}");
                 }
 
                 calls.lock().unwrap().clear();
                 fail_upload_missing_scope.store(false, Ordering::SeqCst);
                 fail_upload_server_err.store(true, Ordering::SeqCst);
+                upload_posts.store(0, Ordering::SeqCst);
                 let m4 = insert_png(
                     pool.clone(),
                     storage.clone(),
@@ -15084,24 +15147,26 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
                         .expect("upload POST 500 must fall back to chat.postMessage");
                     let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
-                    assert_eq!(blocks[1]["type"], "image");
+                    assert!(
+                        blocks[1]["text"]["text"].as_str().unwrap()
+                            .contains(&format!("/api/v1/media/{m4}|Fallback shot>")),
+                        "a sign-in link that does not end: {blocks}"
+                    );
+                    assert!(!post.1["blocks"].contains("image_url"), "{blocks}");
+                }
+                assert_eq!(
+                    upload_posts.load(Ordering::SeqCst),
+                    3,
+                    "a failed upload is tried again before the link"
+                );
+                for reason in ["old_app", "missing_scope", "upload_failed"] {
+                    assert_eq!(recorded.count(reason), 1, "{reason} is recorded once");
                 }
 
-                // 5. A channel person without a Hamster link: the video posts as a link to the
-                //    thread page, and the image keeps its image_url block.
-                calls.lock().unwrap().clear();
-                bin_uploads.lock().unwrap().clear();
+                // 5. Who is in the private sync channel never decides it: a person who joins later
+                //    with no Hamster link, and then a member whose link lapsed, both still get
+                //    uploaded pictures. The first event also carries a video, which stays a link.
                 fail_upload_server_err.store(false, Ordering::SeqCst);
-                stranger_in_channel.store(true, Ordering::SeqCst);
-                // A member_joined event drops the cached membership, as Slack ingress does.
-                super::super::slack::invalidate_channel_caches("C_SYNC");
-                let m5 = insert_png(
-                    pool.clone(),
-                    storage.clone(),
-                    "Mixed shot".into(),
-                    b"png-5".to_vec(),
-                )
-                .await?;
                 let v1 = Uuid::new_v4();
                 let video_obj = storage
                     .put(&format!("media/{org}/{project}/{v1}"), b"mp4-1".to_vec())
@@ -15128,68 +15193,89 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 .bind(owner)
                 .execute(&pool)
                 .await?;
-                let mixed_event = json!({
-                    "eventId": "evt-mixed-1",
-                    "name": "thread.activity",
-                    "data": {
-                        "entryId": "entry-mixed-1",
-                        "threadId": thread_id.to_string(),
-                        "change": "media",
-                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
-                        "line": "Edwin Chow added an image and a video to the thread",
-                        "media": [
-                            {
-                                "id": m5.to_string(),
-                                "kind": "image",
-                                "caption": "Mixed shot",
-                                "access": true,
-                                "url": format!("http://localhost/m/{m5}/original/999/sig5"),
-                                "previewUrl": format!("http://localhost/m/{m5}/preview/999/sig5")
-                            },
-                            {
-                                "id": v1.to_string(),
-                                "kind": "video",
-                                "caption": "Walkthrough",
-                                "access": true,
-                                "url": format!("http://localhost/m/{v1}/original/999/sigv")
-                            }
-                        ]
+                for case in ["joined-later", "lapsed-link"] {
+                    if case == "joined-later" {
+                        stranger_in_channel.store(true, Ordering::SeqCst);
+                    } else {
+                        stranger_in_channel.store(false, Ordering::SeqCst);
+                        sqlx::query("UPDATE agent_connections SET expires_at=now() - interval '1 day' WHERE id=$1")
+                            .bind(owner_conn)
+                            .execute(&pool)
+                            .await?;
                     }
-                });
-                show_in_list(
-                    &state,
-                    &install_v9,
-                    "C_SYNC",
-                    thread_id,
-                    Some(project),
-                    "Native images",
-                    "building",
-                    &thread_link,
-                    &parent_card,
-                    &mixed_event,
-                )
-                .await?;
-                {
+                    // A member_joined event drops the cached membership, as Slack ingress does.
+                    super::super::slack::invalidate_channel_caches("C_SYNC");
+                    calls.lock().unwrap().clear();
+                    bin_uploads.lock().unwrap().clear();
+                    let shot = insert_png(
+                        pool.clone(),
+                        storage.clone(),
+                        format!("Shot {case}"),
+                        b"png-5".to_vec(),
+                    )
+                    .await?;
+                    let mut media = vec![json!({
+                        "id": shot.to_string(),
+                        "kind": "image",
+                        "caption": format!("Shot {case}"),
+                        "access": true,
+                        "url": format!("http://localhost/m/{shot}/original/999/sig5"),
+                        "previewUrl": format!("http://localhost/m/{shot}/preview/999/sig5")
+                    })];
+                    if case == "joined-later" {
+                        media.push(json!({
+                            "id": v1.to_string(),
+                            "kind": "video",
+                            "caption": "Walkthrough",
+                            "access": true,
+                            "url": format!("http://localhost/m/{v1}/original/999/sigv")
+                        }));
+                    }
+                    let event = json!({
+                        "eventId": format!("evt-{case}"),
+                        "name": "thread.activity",
+                        "data": {
+                            "entryId": format!("entry-{case}"),
+                            "threadId": thread_id.to_string(),
+                            "change": "media",
+                            "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                            "line": "Edwin Chow added media to the thread",
+                            "media": media
+                        }
+                    });
+                    show_in_list(
+                        &state,
+                        &install_v9,
+                        "C_SYNC",
+                        thread_id,
+                        Some(project),
+                        "Native images",
+                        "building",
+                        &thread_link,
+                        &parent_card,
+                        &event,
+                    )
+                    .await?;
                     let log = calls.lock().unwrap();
-                    assert!(
-                        !log.iter().any(|(m, _)| m.starts_with("files.")),
-                        "nothing uploads: {log:?}"
-                    );
-                    let image_post = log
+                    let complete = log
                         .iter()
-                        .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
-                        .expect("image keeps its image_url block");
-                    let blocks: Value = serde_json::from_str(image_post.1.get("blocks").unwrap())?;
-                    assert_eq!(blocks[0]["text"]["type"], "mrkdwn");
-                    assert!(blocks[0]["text"]["text"].as_str().unwrap()
-                        .contains(&format!("/threads/{thread_id}|Walkthrough>")),
-                        "the video links its thread page: {blocks}");
+                        .find(|(m, _)| m == "files.completeUploadExternal")
+                        .unwrap_or_else(|| panic!("{case}: the picture must upload: {log:?}"));
+                    if case == "joined-later" {
+                        assert!(
+                            complete.1["initial_comment"]
+                                .contains(&format!("/threads/{thread_id}|Walkthrough>")),
+                            "the video links its thread page: {complete:?}"
+                        );
+                    }
                     assert!(
-                        blocks.as_array().unwrap().iter().any(|b| b["type"] == "image"),
-                        "image block expected: {blocks}"
+                        !log.iter().any(|(_, f)| f.values().any(|v| v.contains("image_url")
+                            || v.contains("/m/"))),
+                        "{case}: no picture goes out as a link that ends: {log:?}"
                     );
+                    drop(log);
+                    assert_eq!(bin_uploads.lock().unwrap().len(), 1, "{case}");
                 }
-                assert!(bin_uploads.lock().unwrap().is_empty());
                 let tracked_video: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1",
                 )
@@ -15197,6 +15283,97 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 .fetch_one(&pool)
                 .await?;
                 assert_eq!(tracked_video, 0, "a link leaves no Slack file to track");
+
+                // 6. Three messages above hold no Slack file: one member link that ends (old
+                //    app) and two sign-in links. A fourth holds a picture removed since. The
+                //    repair puts a Slack file into the three and takes the fourth out.
+                let gone = insert_png(pool.clone(), storage.clone(), "Gone".into(), b"png-6".to_vec()).await?;
+                sqlx::query("UPDATE media_attachments SET removed_at=now(), removed_by=$2 WHERE media_id=$1")
+                    .bind(gone)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                record_mirrored_images(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    "C_SYNC",
+                    "1600.1",
+                    true,
+                    None,
+                    Some("Edwin Chow"),
+                    &[super::super::media::Image {
+                        media_id: Some(gone),
+                        url: format!("http://localhost/m/{gone}/preview/999/sig6"),
+                        caption: "Gone".into(),
+                        slack_file: None,
+                    }],
+                )
+                .await?;
+                let age = || {
+                    sqlx::query("UPDATE slack_thread_list_media SET created_at=now()-interval '9 days', updated_at=now()-interval '9 days'")
+                        .execute(&pool)
+                };
+                assert_eq!(pictures::repair(&state).await?, 0, "nothing is due yet");
+                age().await?;
+                calls.lock().unwrap().clear();
+                // Another Studio is at it: this one leaves it alone.
+                let other = crate::db_lock::Exclusive::try_take(&pool, "studio.slack-picture-repair")
+                    .await?
+                    .expect("free");
+                assert_eq!(pictures::repair(&state).await?, 0);
+                assert!(calls.lock().unwrap().is_empty());
+                other.release().await?;
+
+                edits_refused.store(2, Ordering::SeqCst);
+                pictures::repair(&state).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let count = |method: &str| log.iter().filter(|(m, _)| m == method).count();
+                    // The first screenshot is in the channel as a file already: no second upload.
+                    assert_eq!(count("files.getUploadURLExternal"), 1, "{log:?}");
+                    let complete = log
+                        .iter()
+                        .find(|(m, _)| m == "files.completeUploadExternal")
+                        .expect("one upload");
+                    assert!(!complete.1.contains_key("channel_id"), "posts no message: {complete:?}");
+                    assert_eq!(count("chat.update"), 5, "three edits, two tried again: {log:?}");
+                    assert_eq!(count("chat.postMessage"), 0);
+                    assert!(
+                        log.iter().any(|(m, f)| m == "chat.delete" && f["ts"] == "1600.1"),
+                        "a removed picture never comes back: {log:?}"
+                    );
+                }
+                {
+                    let kept = messages.lock().unwrap();
+                    let with_files: Vec<&String> = kept
+                        .values()
+                        .filter_map(|m| m.get("blocks"))
+                        .filter(|blocks| blocks.contains("slack_file"))
+                        .collect();
+                    assert_eq!(with_files.len(), 3);
+                    for blocks in with_files {
+                        assert!(!blocks.contains("image_url") && !blocks.contains("/api/v1/media/"), "{blocks}");
+                    }
+                    assert!(
+                        kept.values().any(|m| m.get("blocks").is_some_and(|b| b.contains("slack_file")
+                            && b.contains("Legacy app without files:write"))),
+                        "the words stay"
+                    );
+                }
+                // Again, as after a restart: nothing left to do.
+                age().await?;
+                calls.lock().unwrap().clear();
+                assert_eq!(pictures::repair(&state).await?, 0);
+                assert!(calls.lock().unwrap().is_empty());
+
+                // Removing a repaired picture deletes its file and its message.
+                cleanup_mirrored_media(&state, thread_id, m4).await;
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(log.iter().any(|(m, _)| m == "files.delete"), "{log:?}");
+                    assert!(log.iter().any(|(m, _)| m == "chat.delete"), "{log:?}");
+                }
 
                 Ok(())
             }

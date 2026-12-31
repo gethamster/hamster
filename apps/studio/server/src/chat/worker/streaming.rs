@@ -3041,6 +3041,7 @@ mod tests {
                 media_id: None,
                 url: "https://example.org/screenshot.png".into(),
                 caption: "Checkout".into(),
+                slack_file: None,
             }],
             share_prototypes: Vec::new(),
         };
