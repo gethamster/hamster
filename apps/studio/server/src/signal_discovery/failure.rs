@@ -59,8 +59,7 @@ pub(super) fn sentence(code: Option<&str>) -> &'static str {
             "unparseable_reply"
             | "model_reply_empty"
             | "model_reply_unusable"
-            | "model_reply_filtered"
-            | "model_request_refused",
+            | "model_reply_filtered",
         ) => "The model answered, but Hamster could not use the answer.",
         Some(HANDOFF_OFF) => "Incident analysis was turned off before this investigation finished.",
         Some(code)
@@ -74,6 +73,7 @@ pub(super) fn sentence(code: Option<&str>) -> &'static str {
                     | "model_configuration_invalid"
                     | "model_context_too_small"
                     | "model_access_refused"
+                    | "model_request_refused"
                     | "model_choice_failed"
                     | "credential_unavailable"
             ) || ModelRefusal::from_code(code).is_some() =>
@@ -109,6 +109,14 @@ mod tests {
             assert_eq!(Failure::turn(&error).code, TURN_FAILED);
             assert_eq!(Failure::turn(&error).path, TURN_FAILED);
         }
+    }
+
+    #[test]
+    fn a_refused_request_is_about_the_model_and_not_its_answer() {
+        assert_eq!(
+            sentence(Some("model_request_refused")),
+            sentence(Some("model_access_refused"))
+        );
     }
 
     #[test]
