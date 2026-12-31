@@ -504,6 +504,11 @@ impl StudioClient {
         )
     }
 
+    /// The member this conversation works for.
+    pub(crate) fn actor(&self) -> &str {
+        &self.actor
+    }
+
     /// Trusted transport metadata for private broker calls, never a model tool input.
     pub fn broker_scope(&self) -> Value {
         #[derive(Serialize)]

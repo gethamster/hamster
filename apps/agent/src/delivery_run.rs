@@ -18,6 +18,7 @@
 //! again continues the wait.
 use crate::client::StudioClient;
 use crate::coding::{Harness, Input as Session};
+use crate::knowledge_files::Question;
 use crate::validation::{Run, scope};
 use anyhow::{Context, ensure};
 use schemars::JsonSchema;
@@ -565,6 +566,11 @@ pub(crate) trait Effects: Send + Sync {
         let _ = arguments;
         anyhow::bail!("this sandbox posts no comments")
     }
+    /// Asks the member this thread works for (`team.question`); the caller names no respondent.
+    async fn question(&self, arguments: Value) -> anyhow::Result<Value> {
+        let _ = arguments;
+        anyhow::bail!("this sandbox asks no questions")
+    }
     /// The session's lesson or decision proposal, published with the thread (`team.knowledge`).
     async fn knowledge(&self, arguments: Value) -> anyhow::Result<Value> {
         let _ = arguments;
@@ -657,7 +663,9 @@ fn also(harness: Harness) -> String {
 /// Whether delivery may start Cursor sessions. Off since Foundry, November 2026: every Cursor
 /// start in a thread sandbox failed with "Start coding provider: Permission denied", and a
 /// connected Cursor was chosen before the built-in session. Claude and Codex come first in
-/// [`Effects::connected`] in any case; turn this on again once a thread runs Cursor end to end.
+/// [`Effects::connected`] in any case; turn this on again once a thread runs Cursor end to end,
+/// together with Studio's notice of a new subscription, which leaves Cursor out for the same
+/// reason (`after_subscription`, apps/studio/server/src/team_work/resume.rs).
 const CURSOR_ON: bool = false;
 
 /// The harness of a new session: the connected one the request names, or the first the member has
@@ -676,6 +684,41 @@ fn no_harness() -> Value {
         "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
         "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, or ask the installation operator to enable built-in coding, then end the turn. The thread resumes when one is ready. Never simulate the work.",
     )
+}
+
+/// Asks the member to connect a coding subscription, marked (`asksFor`) so that Studio answers
+/// it when one connects, and returns `stopped` with the step that is left. The model does not
+/// ask this itself: only a marked question is answered by a sign-in. Its text is fixed and its
+/// operation new each time, because Studio keeps one such question open on a thread. When
+/// Studio refuses it, the model asks as before.
+async fn ask_for_subscription<E: Effects>(effects: &E, mut stopped: Value) -> Value {
+    let question = Question {
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        respondent_id: String::new(),
+        prompt: "Coding cannot continue on this thread. Can you connect a coding subscription?".into(),
+        options: vec!["I connected one".into(), "Try again without one".into()],
+        context: Some("Connect it, or connect it again, in Settings → Personal → Inference. The thread then continues by itself. Without one, ask the people who run this Hamster installation to check built-in coding first.".into()),
+        links: Vec::new(),
+        wait_for_answer: Some(true),
+    };
+    let asked = match question.studio_arguments() {
+        Ok(mut arguments) => {
+            arguments["asksFor"] = json!("coding_subscription");
+            effects.question(arguments).await
+        }
+        Err(error) => Err(error),
+    };
+    match asked {
+        Ok(_) => {
+            stopped["next"] = json!(
+                "Hamster has asked the member to connect a coding subscription in Settings → Personal → Inference. Do not ask this again with team_question. End the turn now: the thread resumes when a subscription connects or the member answers. Then call delivery_run with a new operationId. Never simulate the work or take over the session's work."
+            );
+        }
+        Err(error) => {
+            tracing::warn!(failure = %format!("{error:#}"), "The thread's agent asks for the subscription itself");
+        }
+    }
+    stopped
 }
 
 /// A coding agent a status field names. Only the three subscriptions can be chosen, and a
@@ -1798,7 +1841,7 @@ async fn unusable<E: Effects>(
         .collect();
     let native = stopped == Some(Harness::Native);
     let stopped = stopped.map_or_else(|| "The coding session".to_owned(), sentence_start);
-    if native && (others.is_empty() || input.harness.is_some()) {
+    if others.is_empty() || (native && input.harness.is_some()) {
         tell_stopped(effects, input, progress, &stopped, why).await;
     }
     match others.first() {
@@ -1818,19 +1861,25 @@ async fn unusable<E: Effects>(
             ),
             "Record this with team_progress and ask the member with team_question whether to use the other harness. If they agree, call delivery_run with a new operationId and harness set to it. Do not take over the session's work.",
         )),
-        None if native => Step::Done(failed(
-            format!("{stopped} stopped again without finishing: {why}"),
-            "Record this with team_progress, tell the member with team_question why it stopped, as the reason above says it, and that they can connect a coding subscription in Settings → Personal → Inference. Offer another try only when that reason says to try again, start the work again or start a new round. Then end the turn. Do not take over the session's work.",
-        )),
-        None => Step::Done(failed(
-            format!("{stopped} stopped again without finishing: {why}"),
-            "The session cannot reach or use the member's subscription. Record this with team_progress, tell the member with team_question that their coding subscription may need to be connected again in Settings → Personal → Inference, and end the turn. Do not take over the session's work.",
-        )),
+        None if native => {
+            let stopped = failed(
+                format!("{stopped} stopped again without finishing: {why}"),
+                "Record this with team_progress, tell the member with team_question why it stopped, as the reason above says it, and that they can connect a coding subscription in Settings → Personal → Inference. Offer another try only when that reason says to try again, start the work again or start a new round. Then end the turn. Do not take over the session's work.",
+            );
+            Step::Done(ask_for_subscription(effects, stopped).await)
+        }
+        None => {
+            let stopped = failed(
+                format!("{stopped} stopped again without finishing: {why}"),
+                "The session cannot reach or use the member's subscription. Record this with team_progress, tell the member with team_question that their coding subscription may need to be connected again in Settings → Personal → Inference, and end the turn. Do not take over the session's work.",
+            );
+            Step::Done(ask_for_subscription(effects, stopped).await)
+        }
     }
 }
 
-/// Puts why built-in coding stopped, and what to do, on the thread. The sentence is Studio's or
-/// the session's own, so it reaches people whatever the thread's agent then writes.
+/// Puts why coding stopped, and what to do, on the thread. The sentence is Studio's or the
+/// session's own, so it reaches people whatever the thread's agent then writes.
 ///
 /// Chow, 23 December 2026: with the Default model's provider disconnected, the agent gave the fix
 /// only in its closing text, which the thread page does not show.
@@ -3128,7 +3177,7 @@ pub(crate) async fn run<E: Effects>(
         Some(current) => current,
         None => match settled(effects, explicit, preferred, expected).await {
             Ok(harness) => harness,
-            Err(unconnected) => return Ok(unconnected),
+            Err(unconnected) => return Ok(ask_for_subscription(effects, unconnected).await),
         },
     };
     let input = &Input {
@@ -3474,6 +3523,11 @@ impl Effects for Sandbox {
 
     async fn comment(&self, arguments: Value) -> anyhow::Result<Value> {
         self.client.execute("team.comment", arguments).await
+    }
+
+    async fn question(&self, mut arguments: Value) -> anyhow::Result<Value> {
+        arguments["respondentId"] = json!(self.client.actor());
+        self.client.execute("team.question", arguments).await
     }
 
     async fn knowledge(&self, arguments: Value) -> anyhow::Result<Value> {
