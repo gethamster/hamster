@@ -314,8 +314,8 @@ async fn postgres_a_retry_that_cannot_run_is_refused() -> anyhow::Result<()> {
         sqlx::query("UPDATE authz_roles SET actions=ARRAY['read','create'] WHERE id=$1")
             .bind(role).execute(pool).await?;
         world.state.authz.check(owner, world.org, world.project, "create").await?;
-        assert_eq!(world.listed(failed).await?["can_retry"], false);
         world.refused(world.project, failed, StatusCode::FORBIDDEN, "").await?;
+        assert_eq!(world.listed(failed).await?["can_retry"], false);
         Ok(())
     })
     .await
