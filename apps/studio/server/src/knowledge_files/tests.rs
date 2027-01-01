@@ -190,7 +190,14 @@ fn only_a_proposal_warns_about_links_that_do_not_open() {
         vec![
             (proposed, "decisions/x.md".into(), doc("proposed", dead)),
             (accepted, "decisions/y.md".into(), doc("accepted", dead)),
-            (whole, "decisions/z.md".into(), doc("proposed", "[x](x.md)")),
+            (
+                whole,
+                "decisions/z.md".into(),
+                doc(
+                    "proposed\n  links:\n  - rel: references\n    target: https://example.com/spec",
+                    "[x](x.md)",
+                ),
+            ),
         ],
     );
     assert_eq!(
@@ -198,6 +205,11 @@ fn only_a_proposal_warns_about_links_that_do_not_open() {
         Some("4 links in this document do not open: a.md, b.md, c.md and 1 more.")
     );
     assert_eq!(graph.link_warning(accepted), None);
+    // An outside address is never called broken.
+    assert_eq!(
+        graph.links(whole)["unresolved"][0]["target"],
+        "https://example.com/spec"
+    );
     assert_eq!(graph.link_warning(whole), None);
     assert!(graph.summary(whole).get("linkWarning").is_none());
 }

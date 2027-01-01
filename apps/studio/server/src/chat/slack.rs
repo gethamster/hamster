@@ -3662,7 +3662,10 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     let card = &detail["card"];
     if card.is_object() {
         let text = format!("{}\n{notice}", card_fallback_text(question, card));
-        let mut blocks = card_top_blocks(card);
+        // It is decided: the warning beside the buttons goes with them.
+        let mut card = card.clone();
+        card["linkWarning"] = Value::Null;
+        let mut blocks = card_top_blocks(&card);
         blocks.push(context(line));
         return (text, blocks);
     }
@@ -6519,8 +6522,11 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("syncLink");
+        // Nor does a decided card keep the warning about its links.
+        external_detail["card"]["linkWarning"] = json!("1 link does not open: a.md.");
         let (_, ext_blocks) = outcome_blocks("Ship synced Slack thread link", &external_detail);
         let ext_serialized = json!({"blocks": ext_blocks}).to_string();
+        assert!(!ext_serialized.contains("a.md"), "{ext_serialized}");
         assert!(
             !ext_serialized.contains("Follow in Slack"),
             "{ext_serialized}"

@@ -583,7 +583,8 @@ impl Graph {
         let targets: BTreeSet<&str> = self
             .dangling
             .iter()
-            .filter(|d| d.0 == id)
+            // Nobody looked at an address outside Hamster, so it is not called broken.
+            .filter(|d| d.0 == id && !d.2.contains("://"))
             .map(|d| d.2.as_str())
             .collect();
         let count = targets.len();
