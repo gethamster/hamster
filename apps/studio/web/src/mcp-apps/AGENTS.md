@@ -132,10 +132,9 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
   merged.
 - **Text agents can't submit or approve:** the change actions are app-only and listed only for pinned card hosts
   (test `mcp_apps::tests::mcp_apps_surface_is_gated`).
-- **Revising after delivery needs Hamster:** a follow-up to a completed thread is refused for the delivery agent
-  (`team_work.rs` `queue_follow_up`, and `message threads/<id>` answers `conflict`), and Ask for changes, which reaches
-  Chief, is app-only (`ask_for_changes`) and has no field in the card, so the host's agent can't send it. The card's
-  route is Open in Hamster.
+- **Revising after delivery has no field in the card:** `message threads/<id>` starts a completed thread again only
+  while its change is in review and not approved (`team_work.rs` `wake_in_review`); otherwise it answers `conflict`.
+  Ask for changes, which reaches Chief, is app-only (`ask_for_changes`), so the card's route is Open in Hamster.
 - **A pull request merged on github.com isn't announced:** only Studio's own approve marks the threads that link it
   as changed (`source/changes.rs`, `team_work.rs` `touch_linking`); the events sweep reads only threads and Our Git
   submissions that moved (`events/store.rs` `changed_threads`).

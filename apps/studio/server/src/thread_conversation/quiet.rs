@@ -147,6 +147,9 @@ fn change_summary(entry: &Value) -> String {
         Some("updated") if entry["data"]["returned"] == true => format!(
             "The change{title} needs approval again: it can't merge until the contract passes"
         ),
+        Some("updated") if entry["data"]["approvalDropped"] == true => {
+            super::approval_dropped(&title, &entry["data"])
+        }
         Some("updated") => {
             format!("The change{title} was updated to a new head: awaiting review")
         }
@@ -771,6 +774,17 @@ mod tests {
             line[0]["summary"],
             "The change “s:a” needs approval again: it can't merge until the contract passes"
         );
+    }
+
+    #[test]
+    fn a_change_updated_after_its_approval_says_the_approval_no_longer_counts() {
+        let mut dropped = change("a2", "2026-12-01T02:05:49Z", "updated", "s:a");
+        dropped["data"]["approvalDropped"] = json!(true);
+        dropped["data"]["approvedBy"] = json!("Ana");
+        let said = "The change “s:a” was updated after Ana approved it, so that approval no longer counts and the new version needs a review";
+        assert_eq!(super::super::summary(&dropped), said);
+        let line = quieter(vec![dropped], &HashMap::new());
+        assert_eq!(line[0]["summary"], said);
     }
 
     #[test]

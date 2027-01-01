@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { activeHolds, entryVisibility, exchangeMessages, helpWaiting, openingMessage, remainingWork, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements, trailingSandboxStart } from './thread-timeline.mjs';
+import { isKeyTimelineEvent } from './thread-milestones.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -660,4 +661,21 @@ test('a sandbox start shimmers only while it is the last line on the timeline', 
   const later = [...earlier, { id: 'm2', at: '2026-11-21T14:05:00Z' }];
   assert.equal(trailingSandboxStart(timelinePlacements(later, events), later.length), null);
   assert.equal(trailingSandboxStart([], 0), null);
+});
+
+test('an approval that no longer counts has its own line, a key event, beside the one line of its change', () => {
+  const about = { kind: 'change', id: 'submission:a', title: 'Add a greeting' };
+  const summary = 'The change “Add a greeting” was updated after Ana approved it, so that approval no longer counts and the new version needs a review';
+  const events = timelineEvents({
+    ...talked, knowledgeProposals: [],
+    conversation: [
+      { entryId: 'a1', kind: 'change', at: '2026-11-24T10:00:00Z', summary: 'raised', by: { memberId: 'max', name: 'Max' }, about, data: { state: 'raised' } },
+      { entryId: 'a2', kind: 'change', at: '2026-11-24T11:00:00Z', summary, by: null, about, data: { state: 'updated', approvalDropped: true } },
+      { entryId: 'a3', kind: 'change', at: '2026-11-24T12:00:00Z', summary: 'merged', by: { memberId: 'ed', name: 'Edwin' }, about, data: { state: 'merged' } },
+    ],
+  });
+  const told = events.filter(event => event.key.startsWith('entry:'));
+  assert.deepEqual(told.map(event => event.text), [summary]);
+  assert.equal(isKeyTimelineEvent(told[0]), true);
+  assert.equal(events.filter(event => event.kind === 'change').length, 1);
 });

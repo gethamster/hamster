@@ -2418,6 +2418,35 @@ async fn postgres_submit_thread_head_github_defer_open_and_adopt() -> anyhow::Re
         assert_eq!(adopted["prUrl"], "https://github.com/owner/repo/pull/51", "{adopted}");
         assert_eq!(mock.lock().unwrap().open_calls, 1, "no duplicate PR opened");
 
+        // 5. Once a delivery reported its result, a later one adds its words to the change's.
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) SELECT gen_random_uuid(),org_id,project_id,id,'document',creator_id,'{\"deliveryOperationId\":\"first\"}' FROM resources WHERE id=$1")
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+        super::super::submit_thread_head(
+            &state,
+            &context,
+            1,
+            thread,
+            &json!({
+                "headSha": head,
+                "repositoryId": "9",
+                "branch": delivery_branch,
+                "title": "Shorten banner",
+                "description": "The banner is shorter.",
+                "mediaIds": [],
+                "deferIfShortOfEvidence": false
+            }),
+        )
+        .await?;
+        let told: String = sqlx::query_scalar(
+            "SELECT description FROM thread_external_changes WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(told, "Updated banner copy.\n\nUpdate: The banner is shorter.");
+
         gh_server.abort();
         sa_server.abort();
         Ok(())

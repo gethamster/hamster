@@ -111,9 +111,9 @@ const RETRYABLE: &str =
     "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
 /// resumes only through `team.retry`; completed work starts again only when Source asks it
-/// to resolve a conflict with its base branch (`base_conflict`); stopped work never
-/// resumes. `ended`
-/// is the same set for a state already read. Code that treats one of these states on its
+/// to resolve a conflict with its base branch (`base_conflict`), or for a message from a
+/// member who may steer it while its change is in review (`wake_in_review`); stopped work
+/// never resumes. `ended` is the same set for a state already read. Code that treats one of these states on its
 /// own (attention, completion, the sandbox and preview guards, the owner's `desired`, the
 /// `team.retry` guard on `"completed" | "stopped"`, and in the web `canStop`,
 /// `workspaceLine`, `redoesLostWork`, the MCP card's `threadComposer` and the shared-work
@@ -1844,8 +1844,10 @@ pub(crate) async fn end_merged_in_tx(
     let (threads, merged) = match change {
         MergedChange::Submission(thread) => (vec![thread], CHANGE_MERGED),
         MergedChange::PullRequest(branch) => {
+            // Completed work too: a message may be starting it again now (`wake_in_review`), and
+            // the lock below waits for that.
             let working: Vec<Uuid> = sqlx::query_scalar(&format!(
-                "SELECT thread_id FROM team_work WHERE project_id=$1 AND state NOT IN {ENDED} ORDER BY thread_id"
+                "SELECT thread_id FROM team_work WHERE project_id=$1 AND (state='completed' OR state NOT IN {ENDED}) ORDER BY thread_id"
             ))
             .bind(project)
             .fetch_all(&mut **tx)
@@ -2089,6 +2091,52 @@ async fn wake_for_follow_up(
     Ok(None)
 }
 
+/// Starts finished work again for a message that steers it, while the thread's own change is
+/// open and not approved, so that what the message asks for lands on that change. Returns
+/// whether it did; the start holds only when the caller's transaction commits. New work goes
+/// to a new thread once the change is approved (it is merging), merged or rejected, or the
+/// thread is closed. A change raised from a member's own branch (`source_branch`) is not the
+/// delivery's to update. A linked pull request counts only for a thread with no Our Git change
+/// of its own, and only when the thread's newest delivery result names it: its own record does
+/// not say whose branch it is, and a teammate's pull request is not the delivery's to update.
+///
+/// The caller holds the thread's resource, which a merge made in Studio also locks to end the
+/// work (`end_merged_in_tx`), so such a merge at the same moment refuses the message or ends
+/// this work. A pull request merged or closed on GitHub itself locks no thread: one at the same
+/// moment can leave this work running, as it leaves running work today.
+/// An approval takes no such lock. One given meanwhile either merges the approved code, or
+/// finds the thread at a newer head and is dropped (`source::submissions`, `source::merge`).
+async fn wake_in_review(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<bool> {
+    let woken = sqlx::query(
+        "WITH own AS (SELECT DISTINCT ON (repository_id) state FROM source_submissions \
+           WHERE thread_id=$1 AND source_branch IS NULL ORDER BY repository_id,created_at DESC,id DESC) \
+         UPDATE team_work SET state='queued',progress=$2,updated_at=now() \
+         WHERE thread_id=$1 AND state='completed' \
+           AND NOT EXISTS(SELECT 1 FROM thread_closures WHERE thread_id=$1 AND state='closed') \
+           AND NOT EXISTS(SELECT 1 FROM own WHERE state='approved') \
+           AND (EXISTS(SELECT 1 FROM own WHERE state IN ('pending','held')) \
+             OR (NOT EXISTS(SELECT 1 FROM own) AND EXISTS(SELECT 1 FROM thread_external_changes x \
+               JOIN project_repositories p ON p.project_id=x.project_id AND p.repository_id::text=x.external_repository_id \
+               CROSS JOIN (SELECT data->'delivered'->'repositories' AS repositories FROM resources \
+                 WHERE parent_id=$1 AND kind='document' AND data ? 'deliveryOperationId' ORDER BY created_at DESC LIMIT 1) d \
+               CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(d.repositories)='array' THEN d.repositories ELSE '[]' END) r \
+               WHERE x.thread_id=$1 AND x.provider='github' AND x.merged_at IS NULL AND x.closed_at IS NULL \
+                 AND lower(r->>'pullRequest')=lower('https://github.com/'||p.full_name||'/pull/'||x.external_change_id))))",
+    )
+    .bind(thread)
+    .bind("Hamster started this thread again for a member's message.")
+    .execute(&mut **tx)
+    .await?;
+    if woken.rows_affected() != 1 {
+        return Ok(false);
+    }
+    minion::request_resume(tx, thread).await?;
+    Ok(true)
+}
+
 /// The refusal for a message to a thread that never started a delivery.
 fn no_delivery_to_steer() -> AppError {
     AppError::ConflictWithRecovery {
@@ -2098,8 +2146,9 @@ fn no_delivery_to_steer() -> AppError {
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have
-/// one. A thread that takes no messages says so first; only then must its owner
-/// still be able to run it.
+/// one. Finished work starts again while its change is in review (`wake_in_review`). A
+/// thread that takes no messages says so first; only then must its owner still be able to
+/// run it.
 #[allow(clippy::too_many_arguments)]
 async fn queue_follow_up(
     state: &AppState,
@@ -2130,7 +2179,9 @@ async fn queue_follow_up(
         if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("This message no longer matches the original request. Reload the page and try again.".into())); }
         return Ok(());
     }
-    if let Some(untaken) = wake_for_follow_up(tx, thread).await? {
+    if let Some(untaken) = wake_for_follow_up(tx, thread).await?
+        && !wake_in_review(tx, thread).await?
+    {
         return Err(untaken);
     }
     owner_can_run(state, owner, owner_id, thread).await?;

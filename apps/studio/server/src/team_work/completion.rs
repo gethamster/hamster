@@ -383,8 +383,13 @@ pub(crate) fn change_description(details: Option<&str>, summary: Option<&str>) -
         .map(str::trim)
         .find(|text| !text.is_empty())?
         .replace('\0', "");
+    Some(cut(&text, max))
+}
+
+/// `text` in at most `max` characters, cut at a line end when one is near.
+fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
-        return Some(text);
+        return text.to_owned();
     }
     // Room for the ellipsis that says it was cut.
     let cut: String = text.chars().take(max - 1).collect();
@@ -392,7 +397,34 @@ pub(crate) fn change_description(details: Option<&str>, summary: Option<&str>) -
         Some(end) if end > max / 2 => &cut[..end],
         _ => cut.as_str(),
     };
-    Some(format!("{}…", kept.trim_end()))
+    format!("{}…", kept.trim_end())
+}
+
+/// The description of a change in review after a later delivery updated it: what it says stays
+/// whole, because the approver approves all of it, and `update` follows in the room that is left.
+pub(crate) fn updated_description(description: &str, update: &str) -> String {
+    const LEAD: &str = "\n\nUpdate: ";
+    /// Less than this says nothing useful.
+    const LEAST: usize = 40;
+    let update = update.trim();
+    let used = description.chars().count() + LEAD.chars().count();
+    let room = crate::source::raise::DESCRIPTION_MAX.saturating_sub(used);
+    if update.is_empty() || description.contains(update) || room < LEAST {
+        return description.to_owned();
+    }
+    format!("{description}{LEAD}{}", cut(update, room))
+}
+
+/// Whether a delivery on the thread has already reported a result, so what it sends now updates
+/// finished work.
+pub(crate) async fn delivered_before(
+    conn: &mut sqlx::PgConnection,
+    thread: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE parent_id=$1 AND kind='document' AND data ? 'deliveryOperationId')")
+        .bind(thread)
+        .fetch_one(&mut *conn)
+        .await?)
 }
 
 /// The description a delivery sandbox's change takes when it is submitted after its delivery

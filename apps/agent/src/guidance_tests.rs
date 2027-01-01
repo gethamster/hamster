@@ -249,7 +249,7 @@ fn chief_comments_on_record_threads_and_messages_only_running_deliveries() {
     // no delivery to steer, and Studio answered with a server error.
     let chief = flat("agent/instructions.md");
     for needle in [
-        "A record thread has no delivery, so comment on it; use message_thread only to steer a thread whose delivery is running.",
+        "A record thread has no delivery, so comment on it; use message_thread only to steer a thread whose delivery is running, or to ask for one more adjustment when its delivery finished and its change is still in review.",
         "If message_thread says the thread has no delivery to steer, post the same words with comment_thread.",
     ] {
         assert!(chief.contains(needle), "{needle}");

@@ -23,7 +23,7 @@ const ICONS = {
 /** A conversation entry's own icon, by what happened. */
 const ENTRY_ICONS: Record<string, typeof Box> = {
   participant_removed: UserMinus, revision: FilePen, review_requested: GitPullRequest, shared: Share2, decision: FileText,
-  overlap: Copy, hold: PauseCircle,
+  overlap: Copy, hold: PauseCircle, change: GitPullRequest,
 };
 
 /**

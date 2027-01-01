@@ -476,7 +476,7 @@ expired, or its home project archived), no retry can continue the thread: its pr
 so, and new work starts as a new ask.
 
 `message threads/<threadId>?key=<key>` steers the thread's delivery sandbox with
-the guidance in `body`. Finished, failed or blocked work takes no message: the call is
+the guidance in `body`. Finished work starts again for a message while its change is in review and not approved, and the same change is updated. Other finished work, and failed or blocked work, takes no message: the call is
 refused as `conflict`, and its `recovery` names the next call, a retry only when the
 thread has a delivery to retry. `update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can

@@ -524,9 +524,11 @@ function conversation(thread) {
       // decisions have dedicated renderers.
       case 'comment':
       case 'media':
-      case 'change':
       case 'proposal':
         return [];
+      // The change's own line says where it stands, not that an approval of it no longer counts.
+      case 'change':
+        return entry.data?.approvalDropped ? [base] : [];
       case 'decision':
         // Accepted decisions are rendered by `knowledge`; rejected and retired proposals render here.
         return ['reject', 'retire'].includes(entry.data?.action)

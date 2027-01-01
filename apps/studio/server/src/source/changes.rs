@@ -2276,11 +2276,46 @@ struct ThreadSubmission {
     _minion_binding: Option<Uuid>,
 }
 
+/// The title and description of the thread's change in review when an earlier delivery already
+/// reported it: a later one updates that change, so its own words don't replace them.
+async fn in_review(
+    state: &AppState,
+    project: Uuid,
+    thread: Uuid,
+    repository: Option<Uuid>,
+) -> AppResult<Option<(Option<String>, Option<String>)>> {
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let mut conn = state.pool.acquire().await?;
+    if !crate::team_work::completion::delivered_before(&mut conn, thread).await? {
+        return Ok(None);
+    }
+    let row: Option<Row> = sqlx::query_as(&format!("SELECT {},s.description FROM source_submissions s WHERE s.thread_id=$1 AND s.project_id=$2 AND ($3::uuid IS NULL OR s.repository_id=$3) AND s.source_branch IS NULL AND (s.state IN ('pending','held') OR (s.state='approved' AND s.merge_sha IS NULL)) ORDER BY s.created_at DESC,s.id DESC LIMIT 1", super::change_title::PARTS))
+        .bind(thread)
+        .bind(project)
+        .bind(repository)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(row.map(|(subject, from, delivered, description)| {
+        let title = super::change_title::own_title(
+            subject.as_deref(),
+            from.as_deref(),
+            delivered.as_deref(),
+        );
+        (title, description)
+    }))
+}
+
 /// A delivery thread's own pushed head, submitted for review from its sandbox. The change is
 /// always the calling thread's (it names no other), the actor is the thread's own owner
 /// with their `git_write` check, and only the thread's running generation may ask. Without
 /// an `operationId` the submission is named by the thread, repository and head, so a retry
-/// replays it and a new head, such as one that merged the base branch, is a new submission.
+/// replays it. A new head moves the thread's open change to it, with no approval kept, and is a
+/// new submission once that change is merging, merged or rejected.
 pub(crate) async fn submit_thread_head(
     state: &AppState,
     context: &crate::intelligence::ExecutionContext,
@@ -2356,6 +2391,17 @@ pub(crate) async fn submit_thread_head(
         ),
         None => None,
     };
+    let (title, description) = match in_review(state, project, thread, repository_uuid).await? {
+        Some((title, Some(description))) => (
+            title.or(input.title),
+            Some(crate::team_work::completion::updated_description(
+                &description,
+                input.description.as_deref().unwrap_or_default(),
+            )),
+        ),
+        Some((title, None)) => (title.or(input.title), input.description),
+        None => (input.title, input.description),
+    };
     let operation = input
         .operation_id
         .unwrap_or_else(|| head_operation(thread, input.repository_id.as_deref(), &input.head_sha));
@@ -2372,8 +2418,8 @@ pub(crate) async fn submit_thread_head(
         ReviewInput {
             operation_id: operation,
             head_sha: input.head_sha,
-            title: input.title,
-            description: input.description,
+            title,
+            description,
         },
     )
     .await?;

@@ -9,6 +9,7 @@ use crate::{
     error::{AppError, AppResult},
     github::repositories::Reach,
     source::{Provider, config::valid_branch, evidence_check, project_sources, raise},
+    team_work::completion,
     thread_conversation::{Entry, Reason, Subject},
 };
 use chrono::{DateTime, Utc};
@@ -303,6 +304,16 @@ async fn adopt_with_mode(
     .fetch_optional(&state.pool)
     .await?
     .flatten();
+    // A later delivery updates the change in review: its words follow those already there.
+    let description = match (&mode, &stored, description) {
+        (AdoptMode::DeliverySandbox { .. }, Some(stored), Some(update))
+            if completion::delivered_before(&mut *state.pool.acquire().await?, adopt.thread_id)
+                .await? =>
+        {
+            Some(completion::updated_description(stored, &update))
+        }
+        (_, _, description) => description,
+    };
     let items = evidence_check::items_on(state, &change_id).await;
     let paths: Vec<&str> = verified
         .files

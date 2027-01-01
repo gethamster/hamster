@@ -653,7 +653,7 @@ struct Latest {
     state: String,
     head: String,
     base: String,
-    approved: bool,
+    approver: Option<Uuid>,
 }
 
 impl Latest {
@@ -664,14 +664,14 @@ impl Latest {
         project: Uuid,
         repository: Uuid,
     ) -> AppResult<Option<Self>> {
-        let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,base_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
+        let row: Option<(Uuid, String, String, String, Option<Uuid>)> = sqlx::query_as("SELECT id,state,head_sha,base_sha,approved_by FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
             .bind(thread).bind(project).bind(repository).fetch_optional(&mut **tx).await?;
-        Ok(row.map(|(id, state, head, base, approved)| Self {
+        Ok(row.map(|(id, state, head, base, approver)| Self {
             id,
             state,
             head,
             base,
-            approved,
+            approver,
         }))
     }
 
@@ -757,7 +757,7 @@ impl Latest {
         tree: &str,
         landed: bool,
     ) -> AppResult<bool> {
-        let approved = self.state == "held" && self.approved && self.head == thread_head;
+        let approved = self.state == "held" && self.approver.is_some() && self.head == thread_head;
         let state = if approved { "approved" } else { "pending" };
         sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,approved_by=CASE WHEN $6 THEN approved_by END,approved_at=CASE WHEN $6 THEN approved_at END,updated_at=now() WHERE id=$1")
             .bind(self.id).bind(base).bind(head).bind(tree).bind(state).bind(approved)
@@ -765,6 +765,10 @@ impl Latest {
         if landed {
             super::landed::record_emptied(tx, self.id).await?;
             return Ok(true);
+        }
+        if let Some(approver) = self.approver.filter(|_| !approved) {
+            crate::thread_conversation::record_approval_dropped(tx, self.id, approver, &self.head)
+                .await?;
         }
         Ok(false)
     }
@@ -1144,6 +1148,8 @@ async fn resolved(
         .freeze(&mut tx, head, base, head, &tree, landed)
         .await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "change", latest.id).await;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     if emptied {
         super::patch::replaced(state, repository, &latest.head).await;
         return Ok(());

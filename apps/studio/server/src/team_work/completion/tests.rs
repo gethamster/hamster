@@ -821,3 +821,23 @@ async fn comments(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn an_update_never_cuts_what_the_change_already_says() {
+    let max = crate::source::raise::DESCRIPTION_MAX;
+    assert_eq!(
+        updated_description("Adds a greeting.", " It says welcome. "),
+        "Adds a greeting.\n\nUpdate: It says welcome."
+    );
+    // The same words again, or none, add nothing.
+    let once = updated_description("Adds a greeting.", "It says welcome.");
+    assert_eq!(updated_description(&once, "It says welcome."), once);
+    assert_eq!(updated_description(&once, " "), once);
+    // A long update is the one that is cut, and a full text stays as it is.
+    let first = "é".repeat(max - 100);
+    let long = updated_description(&first, &"x".repeat(max));
+    assert_eq!(long.chars().count(), max);
+    assert!(long.starts_with(&first) && long.ends_with('…'));
+    let full = "é".repeat(max - 20);
+    assert_eq!(updated_description(&full, "It says welcome."), full);
+}

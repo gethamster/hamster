@@ -197,6 +197,11 @@ fn addressed_to(data: &Value, viewer: Option<&str>) -> bool {
             .any(|member| member["memberId"].as_str() == viewer)
 }
 
+/// Whether a change entry says that `viewer`'s own approval no longer counts.
+fn dropped_approval_of(data: &Value, viewer: Option<&str>) -> bool {
+    data["data"]["approvalDropped"] == true && addressed_to(data, viewer)
+}
+
 /// Whether a balanced profile would keep this event. True only for the pairs [`items_for`] turns
 /// into a question, direct message, decision, proposal, review, or targeted thread comment.
 /// [`items_for`] still applies its own `answerWith`, `decideWith`, and `reviewWith` checks. A
@@ -214,6 +219,7 @@ pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
         ("decision.requested", "requested") => data["awaited"] == true,
         ("thread.updated", "submitted") => data["sourceChange"]["forReviewer"] == true,
         ("thread.activity", "nudge" | "idle") => addressed_to(data, viewer),
+        ("thread.activity", "change") => dropped_approval_of(data, viewer),
         ("thread.activity", "comment") => {
             data["about"].is_null()
                 && addressed_to(data, viewer)
@@ -814,6 +820,10 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                 }),
             }]
         }
+        // The change they approved was updated, so it needs a review again.
+        ("thread.activity", "change") if dropped_approval_of(data, viewer) => {
+            notice_card(event).into_iter().collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -1203,19 +1213,25 @@ async fn reached(
 /// bold title, at most a preview of the rest, and a button that opens it. One per event; it waits
 /// for nothing, so the member's summary never counts it.
 pub(crate) fn notice(event: &Value) -> Option<Item> {
-    let data = &event["data"];
-    let summary = data["summary"].as_str().unwrap_or_default().trim();
-    let id = event["eventId"].as_str().unwrap_or_default();
-    // Thread activity reaches chat only as a review request (`items`), never as a notice.
+    // Thread activity reaches chat only as an item for one person (`items`), never as a notice.
     // A `decision.requested` ("requested") event reaches chat only for explicitly awaited
     // deciders (`items`), never as a fallback notice on the All profile.
     if matches!(
         event["name"].as_str(),
         Some("webhook.test" | "thread.activity")
-    ) || (event["name"] == "decision.requested" && data["change"] == "requested")
-        || summary.is_empty()
-        || id.is_empty()
+    ) || (event["name"] == "decision.requested" && event["data"]["change"] == "requested")
     {
+        return None;
+    }
+    notice_card(event)
+}
+
+/// The card of a [`notice`], without its choice of events.
+fn notice_card(event: &Value) -> Option<Item> {
+    let data = &event["data"];
+    let summary = data["summary"].as_str().unwrap_or_default().trim();
+    let id = event["eventId"].as_str().unwrap_or_default();
+    if summary.is_empty() || id.is_empty() {
         return None;
     }
     let target = ["threadId", "invocationId", "documentId", "messageId"]
