@@ -6,7 +6,7 @@
 //! Who may see them: everyone in the channel, now and later (decision
 //! slack-inline-media-who-may-see). The channel already copies the words of every synced
 //! thread to the same people, so no person is checked one by one.
-use super::super::{Install, media::Image, slack};
+use super::super::{Install, audience, media::Image, slack};
 use super::{AppError, AppResult, AppState, PgPool, Uuid};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 /// Why a picture for the sync channel is not uploaded to Slack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NotUploaded {
+pub(in crate::chat) enum NotUploaded {
     /// The Slack app has no permission to write files until an admin updates it.
     OldApp,
     /// The app's version says it can write files, but Slack says it cannot.
@@ -47,15 +47,16 @@ impl NotUploaded {
     }
 }
 
-/// Records pictures that did not go to Slack as files. An error, not a warning: only errors
-/// reach the issues and alerts Hamster keeps about itself, so a rise shows the same day.
+/// Records pictures that did not go to Slack as files. A fault is an error: only errors reach
+/// the issues Hamster keeps about itself, so a rise shows the same day. An old app and a large
+/// channel last until a person changes them, so they are warnings, which are counted only.
 pub(super) fn record_not_uploaded(install: Uuid, reason: NotUploaded, pictures: usize) {
-    tracing::error!(
-        error = reason.key(),
-        %install,
-        pictures,
-        "Slack sync pictures were not uploaded"
-    );
+    let error = reason.key();
+    if reason.shows_member_link() {
+        tracing::warn!(error, %install, pictures, "Slack sync pictures were not uploaded");
+    } else {
+        tracing::error!(error, %install, pictures, "Slack sync pictures were not uploaded");
+    }
 }
 
 /// Why pictures may not be uploaded to this sync channel, or `None` when they may.
@@ -90,6 +91,49 @@ async fn channel_blocks(token: &str, channel: &str) -> AppResult<Option<NotUploa
     Ok(None)
 }
 
+/// What [`not_uploaded`] says when `channel` is the private sync channel of `project`, and
+/// `None` for every other conversation, which never gets an upload.
+pub(in crate::chat) async fn in_sync_channel(
+    pool: &PgPool,
+    install: &Install,
+    project: Option<Uuid>,
+    channel: &str,
+) -> AppResult<Option<Option<NotUploaded>>> {
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    if !super::backfill::still_routed(pool, install.id, project, channel).await? {
+        return Ok(None);
+    }
+    Ok(match not_uploaded(install, channel).await {
+        Some(NotUploaded::Public | NotUploaded::Shared) => None,
+        answer => Some(answer),
+    })
+}
+
+/// Records why `images` are not uploaded, if they are not, and gives each the link it shows.
+pub(in crate::chat) fn set_links(
+    install: Uuid,
+    origin: &str,
+    images: &mut [Image],
+    not_uploaded: Option<NotUploaded>,
+) {
+    if let Some(reason) = not_uploaded
+        && !images.is_empty()
+    {
+        record_not_uploaded(install, reason, images.len());
+    }
+    for image in images {
+        if not_uploaded.is_some_and(|reason| !reason.shows_member_link()) {
+            *image = with_lasting_link(origin, image);
+        } else {
+            // Member links are minted on the instance origin. Slack fetches and shows the
+            // public host.
+            image.url = super::for_slack(origin, &image.url);
+        }
+    }
+}
+
 /// `image` with a link that opens after sign-in and does not end, in place of its member link.
 /// [`slack::image_block`] shows it as a link line.
 pub(super) fn with_lasting_link(origin: &str, image: &Image) -> Image {
@@ -108,6 +152,25 @@ const SPACING: Duration = Duration::from_millis(1_100);
 /// Slack refuses a block that names a file it is still processing, usually for a second or two.
 const FILE_READY_TRIES: usize = 5;
 const FILE_READY_WAIT: Duration = Duration::from_secs(2);
+/// How often one repair starts again because the message's pictures changed while it ran.
+const ROUNDS: usize = 5;
+
+/// Moves records to the active install of the same workspace. An app update or a reconnect makes
+/// a new install; what stays on the old one can be neither repaired nor removed from Slack.
+pub(super) async fn adopt_records(pool: &PgPool) {
+    let moved = sqlx::query(
+        "UPDATE slack_thread_list_media m SET install_id=fresh.id \
+         FROM chat_installs old JOIN chat_installs fresh \
+           ON fresh.org_id=old.org_id AND fresh.provider=old.provider \
+          AND fresh.workspace_id=old.workspace_id AND fresh.revoked_at IS NULL \
+         WHERE old.id=m.install_id AND old.revoked_at IS NOT NULL",
+    )
+    .execute(pool)
+    .await;
+    if let Err(error) = moved {
+        tracing::warn!(%error, "Slack picture records not moved to the new install");
+    }
+}
 
 /// One message that shows a picture without a Slack file.
 struct Message {
@@ -150,6 +213,7 @@ pub(crate) async fn repair(state: &AppState) -> AppResult<usize> {
     else {
         return Ok(0);
     };
+    adopt_records(&state.pool).await;
     let mut repaired = 0;
     for (index, message) in messages_to_repair(&state.pool)
         .await?
@@ -228,76 +292,163 @@ async fn repair_message(state: &AppState, message: &Message) -> AppResult<bool> 
     {
         return Ok(false);
     }
-    let Some(row) = sqlx::query(
-        "SELECT media_only, message_text, actor_name, images FROM slack_thread_list_media \
-         WHERE install_id=$1 AND channel_id=$2 AND message_ts=$3 AND slack_file_id IS NULL \
-           AND images IS NOT NULL LIMIT 1",
-    )
-    .bind(install.id)
-    .bind(&message.channel)
-    .bind(&message.ts)
-    .fetch_optional(pool)
-    .await?
-    else {
-        return Ok(false);
-    };
-    let before: Vec<Image> = serde_json::from_value(row.get("images")).unwrap_or_default();
 
     let origin = super::super::public_origin(state);
-    let mut images = Vec::with_capacity(before.len());
-    for image in &before {
-        let Some(media) = image.media_id else {
-            images.push(image.clone());
-            continue;
+    // Every picture any round read, so a later round also takes out what an earlier one put in.
+    let mut seen: Vec<Image> = Vec::new();
+    let mut complete = None;
+    for round in 0..ROUNDS {
+        let stored = stored_images(&mut *pool.acquire().await?, &install, message).await?;
+        let Some(stored) = stored else {
+            // Every picture was removed while this ran, and the last edit may have put one back.
+            if round > 0 {
+                edit(&install, message, &seen, &[]).await?;
+            }
+            complete = Some(round > 0);
+            break;
         };
-        // A picture removed in Hamster stays removed.
-        if !super::is_media_active_on_thread(pool, message.thread, media).await? {
-            continue;
-        }
-        let mut image = with_lasting_link(&origin, image);
-        if image.slack_file.is_none() {
-            match slack_file(state, &install, message, media, &image).await {
-                Ok(file) => image.slack_file = Some(file),
-                Err(error) => {
-                    tracing::warn!(%error, %media, install = %install.id, "Slack picture upload failed in a repair");
+        let before: Vec<Image> = serde_json::from_value(stored.clone()).unwrap_or_default();
+        let mut images = Vec::with_capacity(before.len());
+        for image in &before {
+            let Some(media) = image.media_id else {
+                images.push(image.clone());
+                continue;
+            };
+            let mut image = with_lasting_link(&origin, image);
+            if !seen.iter().any(|known| known.media_id == Some(media)) {
+                seen.push(image.clone());
+            }
+            // A picture removed in Hamster stays removed.
+            if !super::is_media_active_on_thread(pool, message.thread, media).await? {
+                continue;
+            }
+            if image.slack_file.is_none() && may_show(state, &install, message, media).await? {
+                match slack_file(state, &install, message, media, &image).await {
+                    Ok(file) => image.slack_file = Some(file),
+                    Err(error) => {
+                        tracing::warn!(%error, %media, install = %install.id, "Slack picture upload failed in a repair");
+                    }
                 }
             }
+            images.push(image);
         }
-        images.push(image);
-    }
-    if !images.is_empty() && images != before {
-        if !edit(&install, message, &images).await? {
+        complete = Some(images.iter().all(|image| image.slack_file.is_some()));
+        // A later round edits even when nothing else changed: the message still shows the list
+        // of the round before.
+        if images.is_empty() || (round == 0 && images == before) {
+            break;
+        }
+        if !edit(&install, message, &seen, &images).await? {
             forget(pool, message).await?;
             return Ok(true);
         }
-        super::record_mirrored_images(
-            pool,
-            install.id,
-            message.thread,
-            &message.channel,
-            &message.ts,
-            row.get("media_only"),
-            row.get::<Option<&str>, _>("message_text"),
-            row.get::<Option<&str>, _>("actor_name"),
-            &images,
-        )
-        .await?;
-        super::update_last_media_group_if_ts(
-            pool,
-            install.id,
-            message.thread,
-            &message.ts,
-            &images,
-        )
-        .await?;
+        if save(pool, &install, message, &stored, &images).await? {
+            break;
+        }
+        complete = None;
     }
     // Last, so a picture removed while this ran, here or on another Studio, comes out again.
-    for media in before.iter().filter_map(|image| image.media_id) {
+    for media in seen.iter().filter_map(|image| image.media_id) {
         if !super::is_media_active_on_thread(pool, message.thread, media).await? {
             super::cleanup_mirrored_media(state, message.thread, media).await;
         }
     }
-    Ok(images.iter().all(|image| image.slack_file.is_some()))
+    complete.ok_or_else(|| AppError::Unavailable("The message's pictures kept changing.".into()))
+}
+
+/// The pictures the message shows: the latest list any of its records holds.
+async fn stored_images(
+    conn: &mut sqlx::PgConnection,
+    install: &Install,
+    message: &Message,
+) -> AppResult<Option<Value>> {
+    Ok(sqlx::query_scalar(
+        "SELECT images FROM slack_thread_list_media \
+         WHERE install_id=$1 AND channel_id=$2 AND message_ts=$3 AND slack_file_id IS NULL \
+           AND images IS NOT NULL \
+         ORDER BY updated_at DESC, jsonb_array_length(images) DESC LIMIT 1",
+    )
+    .bind(install.id)
+    .bind(&message.channel)
+    .bind(&message.ts)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// Saves the repaired list, unless the stored one is no longer `read`: a picture can join or
+/// leave the message while its files upload, and the list read before would lose that.
+async fn save(
+    pool: &PgPool,
+    install: &Install,
+    message: &Message,
+    read: &Value,
+    images: &[Image],
+) -> AppResult<bool> {
+    let images = json!(images);
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT 1 FROM slack_thread_list_media \
+         WHERE install_id=$1 AND channel_id=$2 AND message_ts=$3 AND slack_file_id IS NULL \
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(install.id)
+    .bind(&message.channel)
+    .bind(&message.ts)
+    .execute(&mut *tx)
+    .await?;
+    if stored_images(&mut tx, install, message).await?.as_ref() != Some(read) {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE slack_thread_list_media SET images=$4, updated_at=now() \
+         WHERE install_id=$1 AND channel_id=$2 AND message_ts=$3 AND slack_file_id IS NULL \
+           AND images IS NOT NULL",
+    )
+    .bind(install.id)
+    .bind(&message.channel)
+    .bind(&message.ts)
+    .bind(&images)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE slack_thread_list_rows SET last_media_images=$5, updated_at=now() \
+         WHERE install_id=$1 AND resource_id=$2 AND last_media_ts=$3 AND last_media_images=$4",
+    )
+    .bind(install.id)
+    .bind(message.thread)
+    .bind(&message.ts)
+    .bind(read)
+    .bind(&images)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Whether the channel may still get `media`: every entry that shows it passes the check a new
+/// post passes. A document can be restricted after its picture was posted.
+async fn may_show(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    media: Uuid,
+) -> AppResult<bool> {
+    let entries: Vec<(Option<String>, Option<String>, Value)> = sqlx::query_as(
+        "SELECT subject_kind, subject_id, data FROM thread_activity \
+         WHERE thread_id=$1 AND (data->'mediaIds' ? $2 OR strpos(body, $2) > 0)",
+    )
+    .bind(message.thread)
+    .bind(media.to_string())
+    .fetch_all(&state.pool)
+    .await?;
+    for (kind, id, data) in entries {
+        let entry = json!({"about": {"kind": kind, "id": id}, "data": data});
+        if !audience::may_copy_entry(state, install, &message.channel, message.thread, &entry).await
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The Slack file of `media` for this channel: the one already there, or a new upload. A new
@@ -352,9 +503,14 @@ async fn slack_file(
     Ok(staged.file_id)
 }
 
-/// Replaces the pictures of the message and keeps its other blocks as Slack has them.
-/// `false` when the message is gone or can no longer change.
-async fn edit(install: &Install, message: &Message, images: &[Image]) -> AppResult<bool> {
+/// Replaces the pictures of the message, `seen` ones and their link lines included, and keeps
+/// its other blocks as Slack has them. `false` when the message is gone or can no longer change.
+async fn edit(
+    install: &Install,
+    message: &Message,
+    seen: &[Image],
+    images: &[Image],
+) -> AppResult<bool> {
     let posted =
         match slack::api::thread_replies(&install.token, &message.channel, &message.ts, 1).await {
             Ok(posted) => posted,
@@ -366,7 +522,7 @@ async fn edit(install: &Install, message: &Message, images: &[Image]) -> AppResu
         .find(|posted| posted["ts"] == message.ts.as_str())
         .ok_or_else(|| AppError::Unavailable("Slack did not return the message.".into()))?;
     let text = posted["text"].as_str().unwrap_or_default();
-    let blocks = blocks_with(posted, text, images);
+    let blocks = blocks_with(posted, text, seen, images);
     for attempt in 1.. {
         match slack::api::edit_blocks(
             &install.token,
@@ -404,12 +560,12 @@ async fn edit(install: &Install, message: &Message, images: &[Image]) -> AppResu
     unreachable!("the last attempt returns")
 }
 
-/// The message's own blocks without its pictures and their link lines, then `images`.
-fn blocks_with(posted: &Value, text: &str, images: &[Image]) -> Vec<Value> {
+/// The message's own blocks without its pictures and the link lines of `seen`, then `images`.
+fn blocks_with(posted: &Value, text: &str, seen: &[Image], images: &[Image]) -> Vec<Value> {
     let link_line = |block: &Value| {
         let line = block["text"]["text"].as_str().unwrap_or_default();
         block["type"] == json!("section")
-            && images.iter().any(|image| {
+            && seen.iter().any(|image| {
                 line.strip_prefix('<')
                     .and_then(|line| line.strip_prefix(image.url.as_str()))
                     .is_some_and(|rest| {
@@ -437,7 +593,7 @@ pub(super) mod tests {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 
-    /// The errors this thread logs while [`Recorded::start`]'s guard lives.
+    /// The errors and warnings this thread logs while [`Recorded::start`]'s guard lives.
     #[derive(Clone, Default)]
     pub(in super::super) struct Recorded(Arc<Mutex<Vec<u8>>>);
 
@@ -455,18 +611,19 @@ pub(super) mod tests {
             let writer = self.clone();
             tracing::subscriber::set_default(
                 tracing_subscriber::fmt()
-                    .with_max_level(tracing::Level::ERROR)
+                    .with_max_level(tracing::Level::WARN)
                     .with_ansi(false)
                     .with_writer(move || writer.clone())
                     .finish(),
             )
         }
 
-        pub(in super::super) fn count(&self, reason: &str) -> usize {
+        pub(in super::super) fn count(&self, level: &str, reason: &str) -> usize {
             String::from_utf8_lossy(&self.0.lock().unwrap())
                 .lines()
                 .filter(|line| {
-                    line.contains("Slack sync pictures were not uploaded")
+                    line.contains(level)
+                        && line.contains("Slack sync pictures were not uploaded")
                         && line.contains(&format!("error=\"{reason}\""))
                 })
                 .count()
@@ -489,12 +646,17 @@ pub(super) mod tests {
             {"type":"image","image_url":"https://h.example/m/1/preview/9/sig","alt_text":"A"},
             slack::image_block(&link),
         ]});
-        let blocks = blocks_with(&posted, "See", std::slice::from_ref(&image));
+        let blocks = blocks_with(
+            &posted,
+            "See",
+            std::slice::from_ref(&link),
+            std::slice::from_ref(&image),
+        );
         assert_eq!(blocks, vec![words, slack::image_block(&image)]);
         assert_eq!(blocks[1]["slack_file"]["id"], "F1");
 
         // A message Slack keeps as text alone keeps that text.
-        let blocks = blocks_with(&json!({}), "Words", &[image]);
+        let blocks = blocks_with(&json!({}), "Words", &[], &[image]);
         assert_eq!(blocks[0]["text"]["text"], "Words");
         assert_eq!(blocks.len(), 2);
     }
