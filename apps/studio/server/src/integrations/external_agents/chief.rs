@@ -684,14 +684,82 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
     if !requests.is_empty() {
         return ("input_required", None);
     }
-    let answered = turn.iter().rev().find(|e| e["type"] == "message.completed");
     let waiting = turn.last().is_some_and(|e| {
         e["type"] == "session.waiting" && e["data"]["wait"] == "next-user-message"
     });
-    match answered {
-        Some(reply) if waiting => ("completed", Some(reply["data"]["message"].clone())),
-        _ => ("working", None),
+    if !waiting {
+        return ("working", None);
     }
+    if let Some(code) = unanswered(turn) {
+        let event = json!({"type":"turn.failed","data":{"failure":{"code":code,"retryable":true}}});
+        let failed = TurnFailure::from_event(&event).expect("a failed turn");
+        return ("failed", Some(failed_error(&failed)));
+    }
+    match turn.iter().rev().find_map(written) {
+        Some(text) => ("completed", Some(json!(text))),
+        None if left_something(turn) => ("completed", Some(json!(NO_WORDS))),
+        // It waits for a person.
+        None => ("working", None),
+    }
+}
+
+/// The reply of a turn that left the person something, such as a card, and wrote no text.
+const NO_WORDS: &str = concat!(
+    studio_core::product_name!(),
+    " finished without a closing message."
+);
+
+/// The text of a `message.completed` event, unless it is blank.
+fn written(event: &Value) -> Option<&str> {
+    (event["type"] == "message.completed")
+        .then(|| event["data"]["message"].as_str())
+        .flatten()
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// Whether a turn without text left the person something, as the web conversation reads it
+/// (`agent-events.ts`). Guidance and lists are not that: the model looks them up for itself.
+fn left_something(turn: &[Value]) -> bool {
+    use crate::cards::CardKind;
+    let card = |event: &Value| {
+        inline_card(std::slice::from_ref(event))
+            .and_then(|card| CardKind::parse(card["kind"].as_str()?))
+            .is_some_and(|kind| {
+                !matches!(
+                    kind,
+                    CardKind::Guidance | CardKind::Threads | CardKind::Decisions
+                )
+            })
+    };
+    turn.iter().any(card)
+        || !started_threads(turn, "").is_empty()
+        || !published(turn).is_empty()
+        || !created_media(turn, "").is_empty()
+        || telemetry_setup(turn).is_some()
+}
+
+/// The failure (`turn-failures.json`) of a turn that waits for its next message but gave no
+/// answer: it was stopped before its whole answer was written, or it ended by itself and left the
+/// person nothing. The harness marks a whole answer `stop`, and text before a tool `tool-calls`.
+fn unanswered(turn: &[Value]) -> Option<&'static str> {
+    // A turn can end more than once: a finished task or a late answer adds to it.
+    let ended = &turn[..turn.len() - 1];
+    let start = ended.iter().rposition(|e| e["type"] == "session.waiting");
+    let last = &ended[start.map_or(0, |at| at + 1)..];
+    let has = |kind: &str| last.iter().any(|e| e["type"] == kind);
+    let said = turn.iter().rev().find(|e| written(e).is_some());
+    if has("turn.cancelled") {
+        let whole = said.is_some_and(|e| e["data"]["finishReason"] == "stop");
+        return (!whole).then_some("turn_stopped");
+    }
+    // The last question or sign-in of this turn is still open.
+    let asks = last.iter().rev().find_map(|e| match e["type"].as_str()? {
+        "input.requested" | "authorization.required" => Some(true),
+        "input.resolved" | "authorization.completed" => Some(false),
+        _ => None,
+    });
+    (has("turn.completed") && asks != Some(true) && said.is_none() && !left_something(turn))
+        .then_some("model_reply_empty")
 }
 
 /// The text Chief wrote before asking a question in this turn: the last non-empty
@@ -1559,11 +1627,30 @@ async fn invocation_with(
                 .collect::<Vec<_>>()
         );
     }
-    let cancelled = match ask {
+    let mut cancelled = match ask {
         Some(ask) => cancel::recorded(&state.pool, id, &ask.operation).await?,
         None => None,
     };
-    match status(events, &requests) {
+    let mut outcome = status(events, &requests);
+    // A cancel stops the turn first and records itself after, under the send lock. While the
+    // lock is held the turn may be one being cancelled, so it is not a failure yet.
+    if let Some(ask) = ask
+        && cancelled.is_none()
+        && outcome.0 == "failed"
+        && TurnFailure::latest(events).is_none()
+    {
+        let settled: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("agent-send:{id}"))
+                .fetch_one(&state.pool)
+                .await?;
+        if settled {
+            cancelled = cancel::recorded(&state.pool, id, &ask.operation).await?;
+        } else {
+            outcome = ("working", None);
+        }
+    }
+    match outcome {
         // A cancelled ask reads cancelled however its turn ended.
         _ if cancelled.is_some() => {
             let cancellation = cancelled.as_ref().expect("checked above");
@@ -1587,6 +1674,19 @@ async fn invocation_with(
             };
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
+            }
+            // It was stopped before its answer: what it wrote and the card it showed stay with the
+            // reason, and Slack's setup guide still needs the setup that it found.
+            if value["error"]["failure"]["code"] == "turn_stopped" {
+                if let Some(text) = events.iter().rev().find_map(written) {
+                    value["result"] = result(json!(text), state.config.origin());
+                }
+                if let Some(card) = inline_card(events) {
+                    value["card"] = card;
+                }
+                if let Some(setup) = telemetry_setup(events) {
+                    value["telemetrySetup"] = setup;
+                }
             }
             let _ = crate::provider_models::fallback::attach_to_failed_ask(
                 state,
@@ -3164,6 +3264,134 @@ mod tests {
             status(&failed, &[]).1.unwrap()["message"],
             "Hamster stopped before it finished. Send a message to continue."
         );
+    }
+
+    /// What a turn left the person decides how it reads, also when it has no closing words.
+    #[test]
+    fn a_turn_that_left_the_person_nothing_fails_the_ask() {
+        let said = |text: Value, finish: &str| json!({"type":"message.completed","data":{"message":text,"finishReason":finish}});
+        let tool = |name: &str, output: Value| json!({"type":"action.result","data":{"result":{"toolName":name,"output":output}}});
+        let card = |kind: &str| {
+            tool(
+                "read",
+                json!({"card":{"kind":kind,"title":"Ship on Friday","summary":"One item.",
+                    "link":{"url":"https://studio.example/1","label":"Open"},"data":{"items":[{"id":"1","title":"Ship on Friday"}],"decisions":[{"id":"1","title":"Ship on Friday"}]}}}),
+            )
+        };
+        let id = Uuid::new_v4();
+        let line = said(json!("Let me look."), "tool-calls");
+        let answer = said(json!("Ship on Friday."), "stop");
+        let nothing = said(Value::Null, "stop");
+        let blank = said(json!(" \n"), "stop");
+        let asked = json!({"type":"input.requested"});
+        let resolved = json!({"type":"input.resolved"});
+        let sign_in = json!({"type":"authorization.required"});
+        let completed = json!({"type":"turn.completed"});
+        let stopped = json!({"type":"turn.cancelled"});
+        let waiting = json!({"type":"session.waiting","data":{"wait":"next-user-message"}});
+
+        let wrote = |text: &str| ("completed", text.to_owned());
+        let failed = |code: &str| ("failed", code.to_owned());
+        let working = || ("working", String::new());
+        let quiet = || wrote(NO_WORDS);
+        let empty = || failed("model_reply_empty");
+        // What the turn did, and how it reads when it then ends by itself.
+        let ends = [
+            // Text, also one line before a tool.
+            (vec![&line, &answer], wrote("Ship on Friday.")),
+            (vec![&line], wrote("Let me look.")),
+            (vec![&line, &nothing], wrote("Let me look.")),
+            // A later end of the same turn that had nothing to add leaves the answer.
+            (
+                vec![&answer, &completed, &waiting, &nothing],
+                wrote("Ship on Friday."),
+            ),
+            // Nothing at all.
+            (vec![], empty()),
+            (vec![&nothing], empty()),
+            (vec![&blank], empty()),
+            (vec![&asked, &resolved], empty()),
+            (vec![&asked, &completed, &waiting, &resolved], empty()),
+            // A question or a sign-in that still waits for a person.
+            (vec![&asked], working()),
+            (vec![&sign_in], working()),
+            (vec![&asked, &resolved, &asked], working()),
+        ];
+        let left = [
+            tool(
+                "source_readiness",
+                json!({"provider":"github","sourceReady":false}),
+            ),
+            card("decision"),
+            card("thread"),
+            card("message"),
+            card("change"),
+            tool("create_thread", json!({"threadId":id,"state":"record"})),
+            tool(
+                "knowledge_files",
+                json!({"publication":{"revision":id,"changed":[{"id":id}]}}),
+            ),
+            tool(
+                "create_prototype",
+                json!({"mediaId":id,"caption":"Sign-in page"}),
+            ),
+            tool(
+                "setup_help",
+                json!({"topic":"telemetry","setUp":{"projectId":id}}),
+            ),
+        ];
+        for kind in ["guidance", "threads", "decisions"] {
+            assert!(inline_card(&[card(kind)]).is_some(), "{kind} is a card");
+        }
+        let looked_up = [
+            card("guidance"),
+            card("threads"),
+            card("decisions"),
+            tool("knowledge_files", json!({"documents":[]})),
+        ];
+        let read = |events: &[&Value], end: &Value| {
+            let turn: Vec<Value> = [&json!({"type":"message.received"})]
+                .into_iter()
+                .chain(events.iter().copied())
+                .chain([end, &waiting])
+                .cloned()
+                .collect();
+            let (state, detail) = status(&turn, &[]);
+            let detail = detail.unwrap_or_default();
+            let text = match state {
+                "failed" => &detail["failure"]["code"],
+                _ => &detail,
+            };
+            (state, text.as_str().unwrap_or_default().to_owned())
+        };
+        for (events, expected) in ends {
+            assert_eq!(read(&events, &completed), expected, "{events:?}");
+        }
+        for event in &left {
+            assert_eq!(read(&[event], &completed), quiet(), "{event}");
+            assert_eq!(read(&[event, &looked_up[0]], &completed), quiet());
+            assert_eq!(read(&[event], &stopped), failed("turn_stopped"), "{event}");
+        }
+        for event in &looked_up {
+            assert_eq!(read(&[event], &completed), empty(), "{event}");
+        }
+        // Stopped from outside: only a whole answer counts.
+        for events in [
+            vec![],
+            vec![&line],
+            vec![&asked, &completed, &waiting],
+            vec![&line, &asked, &resolved],
+        ] {
+            assert_eq!(
+                read(&events, &stopped),
+                failed("turn_stopped"),
+                "{events:?}"
+            );
+        }
+        assert_eq!(read(&[&line, &answer], &stopped), wrote("Ship on Friday."));
+        // Still running.
+        assert_eq!(status(std::slice::from_ref(&line), &[]), ("working", None));
+        assert_eq!(status(&[line, completed], &[]), ("working", None));
     }
 
     #[test]

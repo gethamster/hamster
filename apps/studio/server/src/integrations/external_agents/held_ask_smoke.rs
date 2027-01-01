@@ -901,6 +901,56 @@ async fn postgres_cancel_stops_a_running_turn_and_no_steps_follow() -> anyhow::R
     .await
 }
 
+/// A turn stopped outside Studio, or ended with nothing said, fails the ask with its reason. A
+/// cancel holds the send lock until it is recorded, so the ask never reads failed meanwhile.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real ask and Pg, mocked harness; no model calls"]
+async fn postgres_an_ask_whose_turn_ended_without_an_answer_fails() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("ask_without_answer", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let setup = startup(&pool).await?;
+        setup.up().await?;
+        setup
+            .harness
+            .scripted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let waiting = json!({"type":"session.waiting","data":{"wait":"next-user-message"}});
+        let line = "I found two limits. Let me check the third.";
+        for (nth, wrote, end, code) in [
+            (1, None, "turn.completed", "model_reply_empty"),
+            (2, None, "turn.cancelled", "turn_stopped"),
+            (3, Some(line), "turn.cancelled", "turn_stopped"),
+        ] {
+            let asked = accepted(setup.create(&format!("{end}-{nth}")).await);
+            let id = &asked["invocationId"];
+            let session =
+                tokio::time::timeout(Duration::from_secs(5), received(&setup.harness, nth)).await?;
+            let mut cancelling = pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("agent-send:{}", id.as_str().unwrap()))
+                .execute(&mut *cancelling)
+                .await?;
+            if let Some(text) = wrote {
+                setup.harness.emit(&session, json!({"type":"message.completed","data":{"message":text,"finishReason":"tool-calls"}}));
+            }
+            setup.harness.emit(&session, json!({"type":end}));
+            setup.harness.emit(&session, waiting.clone());
+            assert_eq!(setup.read(id).await?["status"], "working");
+            cancelling.commit().await?;
+            let failed = setup.read(id).await?;
+            assert_eq!(failed["status"], "failed", "{failed}");
+            assert_eq!(failed["error"]["failure"]["code"], code, "{failed}");
+            assert!(failed["error"]["recovery"].is_string(), "{failed}");
+            // What it wrote before the stop is shown with the reason.
+            assert_eq!(failed["result"]["text"].as_str(), wrote, "{failed}");
+        }
+        setup.server.abort();
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real Studio Stop route and browser authentication"]
 async fn postgres_cancel_studio_stop_hides_another_members_ask() -> anyhow::Result<()> {
