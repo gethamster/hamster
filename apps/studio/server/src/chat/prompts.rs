@@ -35,7 +35,7 @@ use uuid::Uuid;
 /// New prompts one member gets in an hour.
 pub(crate) const HOURLY: i64 = 20;
 /// A prompt whose post keeps failing is closed after this many tries.
-const MAX_POSTS: i32 = 5;
+pub(super) const MAX_POSTS: i32 = 5;
 /// A Studio-started ask waits this long for an answer in Studio before it posts as a DM.
 const HOLD_MINUTES: i32 = 2;
 /// Slack shows at most this much of a section; longer text is cut.
@@ -2083,19 +2083,24 @@ async fn insert_or_update_approval(
     })
 }
 
-/// Ends each link whose connection ended, or whose member is no longer one. A member who gets
-/// direct messages also gets one "link again" prompt for it; on Home only, Home itself says to
-/// link again, and a person who is no longer a member is told nothing. The link's own id is the
-/// prompt's target, so each lapse is told once.
+/// Ends each link whose connection ended, or whose member is no longer one, and records the
+/// message about each link that ends soon ([`super::link::warn`]). A person whose link ended by
+/// age, and who was not told before, gets one "link again" prompt, also on Home only. A link
+/// that ended otherwise is told only to a person who gets direct messages, and one that ended
+/// more than a day ago too. A person who is no longer a member is told nothing. The link's own
+/// id is the prompt's target, so each lapse is told once.
 pub(crate) async fn lapse(state: &AppState) -> AppResult<()> {
     let pool = &state.pool;
     let mut tx = pool.begin().await?;
     let over: Vec<(Uuid, bool)> = sqlx::query_as(&format!(
-        "SELECT l.id,({REACHES} AND {SLACK_OPTED_IN}) FROM chat_links l \
+        "SELECT l.id,CASE WHEN c.revoked_at IS NULL AND c.token_hash IS NOT NULL AND c.expires_at<=now() \
+           THEN (c.expires_at>now()-interval '1 day' OR ({REACHES} AND {SLACK_OPTED_IN})) AND NOT {} \
+           ELSE {REACHES} AND {SLACK_OPTED_IN} END FROM chat_links l \
          JOIN chat_installs i ON i.id=l.install_id JOIN agent_connections c ON c.id=l.connection_id \
          WHERE l.revoked_at IS NULL AND i.revoked_at IS NULL \
          AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL \
-           OR NOT authz_member_valid(i.org_id,l.actor_id))"
+           OR NOT authz_member_valid(i.org_id,l.actor_id))",
+        *super::link::TOLD
     ))
     .fetch_all(&mut *tx)
     .await?;
@@ -2108,16 +2113,9 @@ pub(crate) async fn lapse(state: &AppState) -> AppResult<()> {
                 .execute(&mut *tx).await?;
         }
     }
+    super::link::warn(&mut tx).await?;
     tx.commit().await?;
-    for link in ended.into_iter().filter(|link| link.reason == "expired") {
-        // Beside the sweep: it can wait for the sign-in service.
-        let state = state.clone();
-        tokio::spawn(async move {
-            if let Err(error) = super::link::lost_in_use(&state, &link).await {
-                tracing::warn!(link = %link.id, %error, "expired chat link not checked for use");
-            }
-        });
-    }
+    super::link::watch(state, ended);
     Ok(())
 }
 
@@ -2298,7 +2296,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
         // A prompt whose posts keep failing ends, so it is not tried for ever. A sender's messages
         // end with it: they were tried with it. An incident notice is tried until it is too old to
         // matter: it may hold incidents nobody was told about.
-        sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND (NOT p.detail ? 'incidents' OR p.created_at<now()-make_interval(days=>$2)) AND NOT p.detail ?| array['quiet','summary'] AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
+        sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND (NOT p.detail ? 'incidents' OR p.created_at<now()-make_interval(days=>$2)) AND (p.kind='relink' OR NOT p.detail ?| array['quiet','summary']) AND q.state='open' AND q.message_ts IS NULL AND (q.kind='relink' OR NOT q.detail ? 'quiet') AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
             .bind(MAX_POSTS).bind(super::incident_notice::KEEP_DAYS).execute(&state.pool).await?;
         // Close any queued proposal or document-review DMs once their shared Alignment Channel card
         // has been posted.
@@ -2318,7 +2316,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
          FROM (SELECT p.id AS candidate, p.kind IN ('proposal','review') AND EXISTS( \
              SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id \
                AND a.state='open' AND a.message_ts IS NOT NULL) AS covered \
-         FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>LEAST(attempts,{MAX_POSTS})*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) due WHERE id=due.candidate RETURNING {PROMPT},updated_at",
+         FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND (p.kind='relink' OR NOT detail ?| array['quiet','summary']) AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>LEAST(attempts,{MAX_POSTS})*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) due WHERE id=due.candidate RETURNING {PROMPT},updated_at",
         *MESSAGE_DUE
     ))
     .fetch_optional(&state.pool)
@@ -2376,6 +2374,9 @@ async fn post(
         close(&state.pool, prompt.id, "closed").await?;
         return Ok(());
     };
+    if prompt.kind == "relink" {
+        return post_relink(state, &install, prompt).await;
+    }
     let origin = state.config.origin().trim_end_matches('/').to_owned();
     let mut card = None;
     // Where a card's button opens: the item's own link, or Supabuild itself.
@@ -2384,18 +2385,7 @@ async fn post(
         .filter(|link| !link.is_empty())
         .unwrap_or(&origin)
         .to_owned();
-    let (text, section, buttons) = if prompt.kind == "relink" {
-        let Some((text, options)) = super::link::ending(state, &install, prompt).await? else {
-            close(&state.pool, prompt.id, "closed").await?;
-            return Ok(());
-        };
-        let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
-        (
-            text.clone(),
-            text,
-            if actions { options } else { Vec::new() },
-        )
-    } else {
+    let (text, section, buttons) = {
         // The setting or the opt-out may have changed since the sweep recorded the prompt. A
         // test was asked for, so it also goes out on Home only.
         let connection = if matches!(prompt.kind.as_str(), "review" | "test") {
@@ -2522,6 +2512,55 @@ async fn post(
     .bind(super::incident_notice::held(&prompt.detail))
     .execute(&state.pool)
     .await?;
+    Ok(())
+}
+
+/// Posts a message about the end of a link, once, and closes its row: a reply under it is a new
+/// message, not an answer. An earlier try may have reached Slack before its answer was saved, so
+/// a later one looks for that message first.
+async fn post_relink(state: &AppState, install: &Install, prompt: &Prompt) -> AppResult<()> {
+    use super::slack::api;
+    let id = prompt.id.to_string();
+    let tried: bool = sqlx::query_scalar("SELECT attempts>1 FROM chat_prompts WHERE id=$1")
+        .bind(prompt.id)
+        .fetch_one(&state.pool)
+        .await?;
+    let mut posted = None;
+    if tried {
+        let to = json!({"users": &prompt.user});
+        let opened = api::call(&install.token, "conversations.open", to).await?;
+        let dm = opened["channel"]["id"].as_str().unwrap_or_default();
+        posted = api::find_alignment_card_in_history(&install.token, dm, &id)
+            .await?
+            .map(|ts| (dm.to_owned(), ts));
+    }
+    let (conversation, ts) = match posted {
+        Some(posted) => posted,
+        None => {
+            let Some((text, buttons)) = super::link::ending(state, install, prompt).await? else {
+                close(&state.pool, prompt.id, "closed").await?;
+                return Ok(());
+            };
+            let blocks = super::slack::prompt_blocks(&text, prompt.id, &buttons);
+            let metadata =
+                json!({"event_type": "hamster_link_ending", "event_payload": {"card_id": id}});
+            api::post_blocks_with_metadata(
+                &install.token,
+                &prompt.user,
+                None,
+                &text,
+                blocks,
+                metadata,
+            )
+            .await?
+        }
+    };
+    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,state='closed',attempts=0,updated_at=now() WHERE id=$1")
+        .bind(prompt.id)
+        .bind(conversation)
+        .bind(ts)
+        .execute(&state.pool)
+        .await?;
     Ok(())
 }
 
@@ -2799,7 +2838,7 @@ pub(crate) async fn show_here(
     let mut added = sqlx::query(&format!(
         "UPDATE chat_prompts p SET detail=(p.detail-'quiet')||'{{\"now\":true}}',attempts=0,updated_at=now() \
          WHERE p.install_id=$1 AND p.external_user_id=$2 AND p.state='open' AND p.message_ts IS NULL \
-         AND p.detail ? 'quiet' AND (p.kind<>'review' OR ({REVIEW_RECIPIENT} AND p.target_id=ANY($4)))"
+         AND p.detail ? 'quiet' AND p.kind<>'relink' AND (p.kind<>'review' OR ({REVIEW_RECIPIENT} AND p.target_id=ANY($4)))"
     ))
     .bind(summary.install).bind(&summary.user).bind(grant.actor_id).bind(&visible)
     .execute(&state.pool).await?.rows_affected();
@@ -7162,8 +7201,13 @@ pub(crate) async fn click(
         return Ok(true);
     };
     if prompt.kind == "relink" {
-        // Before the link is read: the button must work after the link ended too.
-        super::link::again(state, install, &message, prompt.target).await?;
+        // Before the link is read: the button must work after the link ended too. The answer goes
+        // beside the message: nothing in Slack points to a private reply in its thread.
+        let message = Message {
+            in_thread: false,
+            ..message
+        };
+        super::link::pressed(state, install, &message, prompt.target, &click.option).await?;
         return Ok(true);
     }
     let Some(active) = worker::active_link(state, install, &message, None, false).await? else {

@@ -23,6 +23,11 @@ const SIGNING: &str = "link-life-signing-secret";
 const ACTIVE: u16 = 0;
 const DISABLED: u16 = 1;
 const UNREADABLE: u16 = 2;
+/// What the stub's Slack does with a message: posts it, refuses it, or posts it and answers
+/// with nothing useful.
+const POSTS: u16 = 0;
+const REFUSES: u16 = 1;
+const LOSES_ANSWER: u16 = 2;
 
 /// The stub's Slack calls: method and body.
 type Calls = Arc<Mutex<Vec<(String, String)>>>;
@@ -37,11 +42,20 @@ struct Stack {
     /// How many times it was asked.
     asked: Arc<AtomicUsize>,
     slack: Calls,
+    posting: Arc<AtomicU16>,
 }
 
 /// A stub sign-in service at the origin Studio is configured with. It gives nobody a hosted
 /// role, and answers for Slack too.
-async fn sign_in_service() -> anyhow::Result<(String, Arc<AtomicU16>, Arc<AtomicUsize>, Calls)> {
+async fn sign_in_service() -> anyhow::Result<(
+    String,
+    Arc<AtomicU16>,
+    Arc<AtomicUsize>,
+    Calls,
+    Arc<AtomicU16>,
+)> {
+    let posting = Arc::new(AtomicU16::new(POSTS));
+    let posts = posting.clone();
     let slack = Calls::default();
     let calls = slack.clone();
     let (answer, asked) = (
@@ -72,11 +86,30 @@ async fn sign_in_service() -> anyhow::Result<(String, Arc<AtomicU16>, Arc<Atomic
         post(|| async { Json(json!({"result": []})) }),
     )
     .fallback(move |uri: axum::http::Uri, body: String| {
-        calls.lock().unwrap().push((uri.path().trim_start_matches('/').to_owned(), body.replace('+', " ")));
-        async {
-            Json(json!({"ok": true, "channel": "D1", "ts": "1700000001.000100", "message_ts": "1700000001.000100",
-                "user": {"id": "U1", "team_id": "T1", "profile": {"display_name": "ana"}}}))
+        let method = uri.path().trim_start_matches('/').to_owned();
+        let posting = posts.load(SeqCst);
+        let answer = match (method.as_str(), posting) {
+            ("chat.postMessage", REFUSES) => json!({"ok": false, "error": "internal_error"}),
+            ("chat.postMessage", LOSES_ANSWER) => json!({"ok": true}),
+            ("conversations.open", _) => json!({"ok": true, "channel": {"id": "D1"}}),
+            ("conversations.history", _) => {
+                // What was posted, with the metadata it was posted with.
+                let messages: Vec<Value> = calls.lock().unwrap().iter()
+                    .filter(|(method, _)| method == "chat.postMessage")
+                    .filter_map(|(_, body)| url::form_urlencoded::parse(body.as_bytes())
+                        .find(|(key, _)| key == "metadata")
+                        .and_then(|(_, value)| serde_json::from_str::<Value>(&value).ok()))
+                    .map(|metadata| json!({"ts": "1700000001.000100", "metadata": metadata}))
+                    .collect();
+                json!({"ok": true, "messages": messages})
+            }
+            _ => json!({"ok": true, "channel": "D1", "ts": "1700000001.000100", "message_ts": "1700000001.000100",
+                "user": {"id": "U1", "team_id": "T1", "profile": {"display_name": "ana"}}}),
+        };
+        if (method.as_str(), posting) != ("chat.postMessage", REFUSES) {
+            calls.lock().unwrap().push((method, body.replace('+', " ")));
         }
+        async { Json(answer) }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
@@ -103,13 +136,13 @@ async fn sign_in_service() -> anyhow::Result<(String, Arc<AtomicU16>, Arc<Atomic
         std::env::remove_var("STUDIO_ZITADEL_SERVICE_KEY_FILE");
         std::env::remove_var("STUDIO_IDENTITY_ROLE_SYNC");
     }
-    Ok((origin, answer, asked, slack))
+    Ok((origin, answer, asked, slack, posting))
 }
 
 impl Stack {
     /// Slack user U1 in workspace T1, linked to a member whose sign-in account is active.
     async fn start(pool: sqlx::PgPool) -> anyhow::Result<Self> {
-        let (issuer, answer, asked, slack) = sign_in_service().await?;
+        let (issuer, answer, asked, slack, posting) = sign_in_service().await?;
         crate::variables::sealed::register(&pool);
         let state = events::tests::state_for(pool.clone()).await?;
         let member = events::tests::member(&state, "Ana").await?;
@@ -137,6 +170,7 @@ impl Stack {
             answer,
             asked,
             slack,
+            posting,
         };
         stack.age(0.0, 30.0).await?;
         Ok(stack)
@@ -233,6 +267,28 @@ impl Stack {
             .execute(&self.state.pool)
             .await?;
         self.age(20.0, 10.0).await
+    }
+
+    /// Two servers sweep and send at the same time, twice. Returns the messages sent, and
+    /// forgets them.
+    async fn sweep(&self) -> anyhow::Result<Vec<String>> {
+        use crate::chat::prompts::{lapse, post_next};
+        for _ in 0..2 {
+            let (one, two) = tokio::join!(lapse(&self.state), lapse(&self.state));
+            one.and(two)?;
+            let (one, two) = tokio::join!(post_next(&self.state), post_next(&self.state));
+            one.and(two)?;
+        }
+        Ok(std::mem::take(&mut *self.slack.lock().unwrap())
+            .into_iter()
+            .filter(|(method, _)| method == "chat.postMessage")
+            .map(|(_, body)| body)
+            .collect())
+    }
+
+    async fn run(&self, sql: &str) -> anyhow::Result<()> {
+        sqlx::query(sql).execute(&self.state.pool).await?;
+        Ok(())
     }
 
     async fn extend(&self) -> crate::error::AppResult<bool> {
@@ -736,12 +792,12 @@ async fn postgres_each_end_closes_both_records_and_says_why() -> anyhow::Result<
         // An archived home project, as the worker finds it.
         stack.restore().await?;
         sqlx::query("UPDATE projects SET archived_at=now()").execute(&pool).await?;
-        super::end_unusable(&pool, stack.link).await?;
+        super::end_unusable(&stack.state, stack.link).await?;
         assert_eq!(stack.reasons().await?, ["project_archived"]);
         sqlx::query("UPDATE projects SET archived_at=NULL").execute(&pool).await?;
         // A good link is left alone without a reason, and ends with one.
         stack.restore().await?;
-        super::end_unusable(&pool, stack.link).await?;
+        super::end_unusable(&stack.state, stack.link).await?;
         assert_eq!(stack.live().await?, (true, true));
         // Linking again replaces it, through the real confirm.
         let url = super::offer(&stack.state, stack.install, "U1", None).await?.expect("offer");
@@ -905,8 +961,357 @@ async fn postgres_a_link_lost_in_use_raises_the_alarm() -> anyhow::Result<()> {
     .await
 }
 
-/// What each message says, when it is not sent, and its button. Nothing records the two early
-/// ones yet.
+/// The person's own message can find the expired link before the sweep does.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_alarm_also_runs_when_a_message_finds_the_expired_link() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("link_alarm_message", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        stack.age(30.0, -0.01).await?;
+        let ended = super::Ended {
+            id: stack.link,
+            install_id: stack.install,
+            external_user_id: "U1".into(),
+            actor_id: stack.member.actor_id,
+            org_id: stack.member.org_id,
+            reason: "expired".into(),
+        };
+        assert_eq!(stack.event("T1", direct_message()).await, StatusCode::OK);
+        assert!(
+            !super::lost_in_use(&stack.state, &ended).await?,
+            "a person who comes back after the end did not lose a link in use"
+        );
+        // They also wrote an hour ago, before the end.
+        stack
+            .run("UPDATE chat_events SET received_at=now()-interval '1 hour'")
+            .await?;
+        let asked = stack.asked.load(SeqCst);
+        super::end_unusable(&stack.state, stack.link).await?;
+        assert_eq!(stack.reasons().await?, ["expired"]);
+        for _ in 0..50 {
+            if stack.asked.load(SeqCst) > asked {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::bail!("the end was not checked for use")
+    })
+    .await
+}
+
+/// A suspension that ends the member's links does not see the one being confirmed.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_suspended_while_confirming_gets_no_link() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_confirm_suspend", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        let url = super::offer(&stack.state, stack.install, "U2", None)
+            .await?
+            .expect("offer");
+        let token = url.split("chatLink=").nth(1).unwrap().to_owned();
+        // Held after the checks that come first, as another confirm would hold it.
+        let mut hold = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("chat-link:{}:U2", stack.install))
+            .execute(&mut *hold)
+            .await?;
+        let user = studio_identity::auth::CurrentUser {
+            user_id: stack.member.actor_id,
+            session_id: Uuid::new_v4(),
+        };
+        let state = stack.state.clone();
+        let confirm = tokio::spawn(async move {
+            super::confirm(
+                axum::extract::State(state),
+                user,
+                Json(super::Offer { token }),
+            )
+            .await
+            .map(|_| ())
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!confirm.is_finished());
+        stack.run("UPDATE memberships SET active=false").await?;
+        hold.commit().await?;
+        assert!(matches!(confirm.await?, Err(super::AppError::Forbidden)));
+        assert!(super::live(&pool, stack.install, "U2").await?.is_none());
+        Ok(())
+    })
+    .await
+}
+
+const HOME_ONLY: &str = "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) SELECT i.org_id,l.actor_id,'slack','none' FROM chat_links l JOIN chat_installs i ON i.id=l.install_id";
+
+/// Three days before the end, whatever the person chose about direct messages.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_everyone_is_told_once_before_their_link_ends() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_warn", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        for (name, choice, back) in [
+            ("default", "SELECT 1", "SELECT 1"),
+            ("Home only", HOME_ONLY, "DELETE FROM member_notification_profiles"),
+            ("no direct messages", "UPDATE chat_links SET dm_prompts=false", "UPDATE chat_links SET dm_prompts=true"),
+        ] {
+            stack.run(choice).await?;
+            stack.age(26.0, 3.5).await?;
+            assert!(stack.sweep().await?.is_empty(), "{name}: too early");
+            for (old, says) in [(27.5, "have not used Hamster"), (177.5, "everyone links again")] {
+                stack.age(old, 2.5).await?;
+                let sent = stack.sweep().await?;
+                assert_eq!(sent.len(), 1, "{name}: {sent:?}");
+                let body: std::collections::HashMap<_, _> = url::form_urlencoded::parse(sent[0].as_bytes()).into_owned().collect();
+                assert!(body["text"].contains(says) && body["channel"] == "U1", "{name}: {body:?}");
+                assert!(!sent[0].contains("chatLink"), "the message holds no link");
+                let states: Vec<String> = sqlx::query_scalar("SELECT state FROM chat_prompts").fetch_all(&pool).await?;
+                assert_eq!(states, ["closed"], "{name}: a reply under it is a new message");
+                // Told already, so the end itself is quiet.
+                let (day, before): (String, String) = sqlx::query_as("SELECT request_id,detail->>'before' FROM chat_prompts").fetch_one(&pool).await?;
+                stack.age(if before == "unused" { 30.0 } else { 180.2 }, -0.1).await?;
+                sqlx::query("UPDATE chat_prompts SET request_id=(SELECT (expires_at AT TIME ZONE 'UTC')::date::text FROM agent_connections WHERE id=$1) WHERE request_id=$2")
+                    .bind(stack.member.id).bind(day).execute(&pool).await?;
+                assert!(stack.sweep().await?.is_empty(), "{name}: told twice");
+                assert_eq!(stack.live().await?, (false, false));
+                stack.run("DELETE FROM chat_prompts").await?;
+                stack.restore().await?;
+            }
+            // Not told before, as when the sign-in service was down: told at the end.
+            stack.age(30.0, -0.1).await?;
+            let sent = stack.sweep().await?;
+            assert!(sent.len() == 1 && sent[0].contains("ended"), "{name}: {sent:?}");
+            stack.run("DELETE FROM chat_prompts").await?;
+            stack.restore().await?;
+            stack.run(back).await?;
+        }
+        // A link that ended long ago, for a person who gets no direct messages.
+        stack.run("UPDATE chat_links SET dm_prompts=false").await?;
+        stack.age(40.0, -10.0).await?;
+        assert!(stack.sweep().await?.is_empty());
+        assert_eq!(stack.live().await?, (false, false));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_nobody_is_told_who_kept_or_lost_the_link() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_warn_none", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        let lapse = || crate::chat::prompts::lapse(&stack.state);
+        // Used after the message was recorded: not sent. Near the next end there is a new one.
+        stack.age(27.5, 2.5).await?;
+        lapse().await?;
+        let recorded: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE state='open'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(recorded, 1);
+        let home = json!({"type":"app_home_opened","user":"U1","channel":"D1","tab":"home"});
+        assert_eq!(stack.event("T1", home).await, StatusCode::OK);
+        assert!(stack.extended().await?);
+        assert!(stack.sweep().await?.is_empty(), "used since");
+        stack.age(50.0, 1.4).await?;
+        assert_eq!(stack.sweep().await?.len(), 1, "the next period");
+
+        for old in [27.5, 177.5] {
+            for (name, change, back) in [
+                (
+                    "suspended",
+                    "UPDATE memberships SET active=false",
+                    "UPDATE memberships SET active=true",
+                ),
+                (
+                    "disconnected",
+                    "UPDATE chat_links SET revoked_at=now()",
+                    "SELECT 1",
+                ),
+                (
+                    "app disconnected",
+                    "UPDATE chat_installs SET revoked_at=now()",
+                    "UPDATE chat_installs SET revoked_at=NULL",
+                ),
+            ] {
+                // Before the message is recorded, and after.
+                for recorded in [false, true] {
+                    stack.run("DELETE FROM chat_prompts").await?;
+                    stack.restore().await?;
+                    stack.age(old, 2.5).await?;
+                    if recorded {
+                        lapse().await?;
+                    }
+                    stack.run(change).await?;
+                    assert!(
+                        stack.sweep().await?.is_empty(),
+                        "{name}, recorded: {recorded}"
+                    );
+                    stack.run(back).await?;
+                }
+            }
+            stack.run("DELETE FROM chat_prompts").await?;
+            stack.restore().await?;
+            stack.age(old, 2.5).await?;
+            stack.answer.store(DISABLED, SeqCst);
+            assert!(stack.sweep().await?.is_empty(), "cannot sign in");
+            stack.answer.store(ACTIVE, SeqCst);
+        }
+        // Removed: no role is left.
+        for old in [27.5, 177.5] {
+            stack.run("DELETE FROM chat_prompts").await?;
+            stack.age(old, 2.5).await?;
+            lose_every_role(&stack).await?;
+            assert!(stack.sweep().await?.is_empty(), "removed");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// At the end too, nobody is offered a link they cannot use.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_end_is_told_only_to_a_person_who_can_link_again() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_end_told", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        let end = || async {
+            stack.run("DELETE FROM chat_prompts").await?;
+            stack.restore().await?;
+            stack.age(30.0, -0.1).await?;
+            let sent = stack.sweep().await?;
+            anyhow::ensure!(stack.live().await? == (false, false), "the link ended");
+            anyhow::Ok(sent.len())
+        };
+        assert_eq!(end().await?, 1);
+        stack.answer.store(DISABLED, SeqCst);
+        assert_eq!(end().await?, 0, "cannot sign in");
+        // No answer is no reason to stay silent: the next try sends it.
+        stack.answer.store(503, SeqCst);
+        assert_eq!(end().await?, 0, "no answer yet");
+        stack.answer.store(ACTIVE, SeqCst);
+        stack
+            .run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'")
+            .await?;
+        assert_eq!(stack.sweep().await?.len(), 1);
+        // Silent until the last of five tries: sent then, once.
+        stack.answer.store(503, SeqCst);
+        assert_eq!(end().await?, 0, "first try");
+        for (attempt, sent) in [(2, 0), (3, 0), (4, 0), (5, 1), (6, 0)] {
+            stack
+                .run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'")
+                .await?;
+            assert_eq!(stack.sweep().await?.len(), sent, "try {attempt}");
+        }
+        // The early message is never sent without an answer.
+        stack.run("DELETE FROM chat_prompts").await?;
+        stack.restore().await?;
+        stack.age(27.5, 2.5).await?;
+        for _ in 0..7 {
+            assert!(stack.sweep().await?.is_empty());
+            stack
+                .run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'")
+                .await?;
+        }
+        stack.answer.store(ACTIVE, SeqCst);
+        stack
+            .run("UPDATE external_identities SET issuer='https://another.example'")
+            .await?;
+        assert_eq!(end().await?, 1, "no account at the sign-in service");
+        // SAFETY: this process runs one test.
+        unsafe { std::env::remove_var("STUDIO_OIDC_ISSUER") };
+        assert_eq!(end().await?, 1, "no sign-in service");
+        lose_every_role(&stack).await?;
+        assert_eq!(end().await?, 0, "removed");
+        Ok(())
+    })
+    .await
+}
+
+/// A Studio from before these messages would send the early one as "your link ended".
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_earlier_version_leaves_the_early_message_alone() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_warn_earlier", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        // What every earlier version looks for, before anything else it checks.
+        let seen = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_prompts WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary']").fetch_one(&pool);
+        for old in [27.5, 177.5] {
+            stack.run("DELETE FROM chat_prompts").await?;
+            stack.age(old, 2.5).await?;
+            crate::chat::prompts::lapse(&stack.state).await?;
+            assert_eq!(seen().await?, 0);
+            // A try of this version that failed leaves it so.
+            stack.posting.store(REFUSES, SeqCst);
+            assert!(crate::chat::prompts::post_next(&stack.state).await?);
+            stack.posting.store(POSTS, SeqCst);
+            assert_eq!(seen().await?, 0);
+            stack.run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'").await?;
+            assert_eq!(stack.sweep().await?.len(), 1);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A message that cannot be sent ends, though it is `quiet`.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_early_message_is_not_tried_for_ever() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_warn_cap", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        stack.age(27.5, 2.5).await?;
+        crate::chat::prompts::lapse(&stack.state).await?;
+        stack
+            .run("UPDATE chat_prompts SET attempts=5,updated_at=now()-interval '1 hour'")
+            .await?;
+        // One sweep: of two at once, one can take the message before the other ends it.
+        assert!(!crate::chat::prompts::post_next(&stack.state).await?);
+        let state: String = sqlx::query_scalar("SELECT state FROM chat_prompts")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(state, "closed");
+        Ok(())
+    })
+    .await
+}
+
+/// A try that failed is repeated. One whose answer was lost is not sent again.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_retry_never_tells_a_person_twice() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_warn_retry", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        let later = "UPDATE chat_prompts SET updated_at=now()-interval '1 hour'";
+        for (name, posting, answer) in [
+            ("refused", REFUSES, ACTIVE),
+            ("no sign-in answer", POSTS, 503),
+            ("answer lost", LOSES_ANSWER, ACTIVE),
+        ] {
+            stack.run("DELETE FROM chat_prompts").await?;
+            stack.age(27.5, 2.5).await?;
+            stack.posting.store(posting, SeqCst);
+            stack.answer.store(answer, SeqCst);
+            crate::chat::prompts::lapse(&stack.state).await?;
+            crate::chat::prompts::post_next(&stack.state).await?;
+            stack.posting.store(POSTS, SeqCst);
+            stack.answer.store(ACTIVE, SeqCst);
+            stack.run(later).await?;
+            crate::chat::prompts::post_next(&stack.state).await?;
+            stack.run(later).await?;
+            let sent = stack.sweep().await?;
+            assert_eq!(sent.len(), 1, "{name}: {sent:?}");
+            let (state, ts): (String, Option<String>) =
+                sqlx::query_as("SELECT state,message_ts FROM chat_prompts")
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!((state.as_str(), ts.is_some()), ("closed", true), "{name}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// What each message says, when it is not sent, and its button.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_messages_about_the_end_are_true_when_they_are_sent() -> anyhow::Result<()> {
@@ -930,12 +1335,23 @@ async fn postgres_messages_about_the_end_are_true_when_they_are_sent() -> anyhow
         };
         stack.age(27.0, 3.0).await?;
         let (text, buttons) = say(prompt("unused", 3)).await?.expect("sent");
-        assert_eq!(text, format!("Your Slack link to Hamster ends on {}, because you have not used Hamster here for a while. To keep it, open my Home tab.", day(3).format("%-d %B")));
-        assert!(buttons.is_empty() && !text.contains("http"));
+        assert_eq!(text, format!("Your Slack link to Hamster ends on {}, because you have not used Hamster here for a while. To keep it, press the button or open my Home tab.", day(3).format("%-d %B")));
+        assert_eq!(buttons, [json!({"id": "keep", "label": "Keep my link"})]);
         assert!(say(prompt("max_age", 3)).await?.is_none(), "not its last day");
         assert!(say(prompt("", 3)).await?.is_none(), "the link did not end");
+        let old = |version| {
+            let (state, mut install, p) = (stack.state.clone(), install.clone(), prompt("unused", 3));
+            install.app_version = version;
+            async move { super::ending(&state, &install, &p).await }
+        };
+        let (text, buttons) = old(5).await?.expect("sent");
+        assert!(text.ends_with("To keep it, press the button.") && buttons.len() == 1);
+        let (text, buttons) = old(4).await?.expect("sent");
+        assert!(text.ends_with("To keep it, send me any message.") && buttons.is_empty());
         stack.answer.store(DISABLED, SeqCst);
         assert!(say(prompt("unused", 3)).await?.is_none(), "Home would not keep it");
+        stack.answer.store(503, SeqCst);
+        assert!(say(prompt("unused", 3)).await.is_err(), "no answer: asked again later");
         stack.answer.store(ACTIVE, SeqCst);
         stack.age(5.0, 25.0).await?;
         assert!(say(prompt("unused", 3)).await?.is_none(), "used since");
@@ -944,27 +1360,49 @@ async fn postgres_messages_about_the_end_are_true_when_they_are_sent() -> anyhow
         let (text, buttons) = say(prompt("max_age", 3)).await?.expect("sent");
         assert_eq!(text, format!("Your Slack link to Hamster ends on {}. For safety, everyone links again every 180 days.", day(3).format("%-d %B")));
         assert_eq!(buttons, [json!({"id": "link", "label": "Link again"})]);
+        let mut by_hand = install.clone();
+        by_hand.app_version = 4;
+        let (text, buttons) = super::ending(&stack.state, &by_hand, &prompt("max_age", 3)).await?.expect("sent");
+        assert!(text.ends_with("Send me any message after that day and I will give you a new link.") && buttons.is_empty());
 
         // The button, on the message as it was posted.
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts) VALUES($1,$2,'U1','relink',$3,$4,'{\"before\":\"max_age\"}','D1','5.5')")
             .bind(id).bind(stack.install).bind(stack.link).bind(prompt("max_age", 3).request).execute(&pool).await?;
-        let press = |event: &'static str| {
+        let press_option = |event: &'static str, option: &'static str| {
             let (state, install) = (stack.state.clone(), install.clone());
             let click = crate::chat::prompts::Click {
                 user: "U1".into(),
                 conversation: "D1".into(),
                 message_ts: "5.5".into(),
                 prompt: id,
-                option: "link".into(),
+                option: option.into(),
             };
             async move { crate::chat::prompts::click(&state, &install, click, event).await }
         };
+        let press = |event| press_option(event, "link");
+        // "Keep my link": kept, could not be kept, and already at its last day.
+        for (old, left, answer, says) in [
+            (27.0, 3.0, ACTIVE, format!("It now ends on {}.", day(30).format("%-d %B"))),
+            (27.0, 3.0, DISABLED, "could not keep your link".into()),
+            (177.0, 3.0, ACTIVE, format!("It now ends on {}.", day(3).format("%-d %B"))),
+        ] {
+            stack.age(old, left).await?;
+            stack.answer.store(answer, SeqCst);
+            press_option("keep", "keep").await?;
+            let (method, body) = stack.slack.lock().unwrap().last().unwrap().clone();
+            let body: std::collections::HashMap<_, _> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+            assert!(!body.contains_key("thread_ts"), "hidden in the thread: {body:?}");
+            assert!(method == "chat.postEphemeral" && format!("{body:?}").contains(&says), "{body:?}");
+        }
+        stack.answer.store(ACTIVE, SeqCst);
+        stack.slack.lock().unwrap().clear();
         press("one").await?;
         press("two").await?;
         let said: Vec<String> = stack.slack.lock().unwrap().iter().map(|(_, body)| body.clone()).collect();
         assert!(said[0].contains("chatLink") && said[1].contains("a moment ago"), "{said:?}");
         assert!(stack.slack.lock().unwrap().iter().all(|(method, _)| method == "chat.postEphemeral"));
+        assert!(said.iter().all(|body| !body.contains("thread_ts")), "hidden in the thread: {said:?}");
         let offers: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_link_offers").fetch_one(&pool).await?;
         assert_eq!((offers, stack.live().await?), (1, (true, true)), "pressing changes no link");
         // The link ended before the press: the button still works.

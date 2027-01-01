@@ -559,7 +559,7 @@ pub(crate) async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant
         project_id: project,
         client_id: "other".into(),
     };
-    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Events',$5,now()+interval '1 hour')")
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Events',$5,now()+interval '30 days')")
         .bind(grant.id).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(grant)
@@ -1724,7 +1724,7 @@ pub(crate) async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Gran
     let mut grants = Vec::new();
     for (user, client) in [(owner, "openai"), (editor, "other")] {
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Decisions',$6,now()+interval '1 hour')")
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Decisions',$6,now()+interval '30 days')")
             .bind(id).bind(user).bind(org).bind(project).bind(client).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
         grants.push(Grant {
             id,
@@ -1768,7 +1768,7 @@ pub(crate) async fn reviewer(state: &AppState, decider: &Grant) -> anyhow::Resul
         project_id: decider.project_id,
         client_id: "other".into(),
     };
-    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Decisions',$5,now()+interval '1 hour')")
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Decisions',$5,now()+interval '30 days')")
         .bind(grant.id).bind(user).bind(grant.org_id).bind(grant.project_id).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(grant)

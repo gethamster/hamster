@@ -4240,7 +4240,7 @@ pub(super) async fn active_link(
                 home_project_id: row.get("project_id"),
             }));
         }
-        super::link::end_unusable(&state.pool, link).await?;
+        super::link::end_unusable(state, link).await?;
     }
     send_link_offer(state, install, message, event, greet).await?;
     Ok(None)
@@ -4391,7 +4391,7 @@ pub(super) async fn grant_for_project(
             Ok(None)
         }
         Err(AppError::Unauthorized) => {
-            super::link::end_unusable(&state.pool, active.link).await?;
+            super::link::end_unusable(state, active.link).await?;
             send_link_offer(state, install, message, None, false).await?;
             Ok(None)
         }
@@ -4434,7 +4434,7 @@ pub(super) async fn flexpane_grant_for_project(
     let link: Uuid = row.get("id");
     let live: Option<bool> = row.get("live");
     if live != Some(true) {
-        super::link::end_unusable(&state.pool, link).await?;
+        super::link::end_unusable(state, link).await?;
         return Ok(FlexpaneGrant::Unlinked);
     }
     let active = ActiveLink {
@@ -4458,7 +4458,7 @@ pub(super) async fn flexpane_grant_for_project(
         Ok(grant) => Ok(FlexpaneGrant::Granted(grant)),
         Err(AppError::Forbidden | AppError::NotFound) => Ok(FlexpaneGrant::NoAccess),
         Err(AppError::Unauthorized) => {
-            super::link::end_unusable(&state.pool, active.link).await?;
+            super::link::end_unusable(state, active.link).await?;
             Ok(FlexpaneGrant::Unlinked)
         }
         Err(error) => Err(error),

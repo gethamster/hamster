@@ -603,8 +603,8 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
             .await?;
         assert!(revoked);
         assert_eq!(revision().await?, before+1);
-        // On Home only the link ends the same way, without a direct message.
-        let cara = events::member(&state, "Cara").await?;
+        // On Home only the link ends the same way, and the person is told too.
+        let cara = roleplay_eval::teammate(&state, &bob, "Cara").await?;
         link_only(&pool, install, "U2", &cara).await?;
         sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) SELECT org_id,$2,'slack','none' FROM chat_installs WHERE id=$1")
             .bind(install).bind(cara.actor_id).execute(&pool).await?;
@@ -619,7 +619,7 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
             sqlx::query_scalar("SELECT count(*) FROM chat_links WHERE revoked_at IS NULL")
                 .fetch_one(&pool)
                 .await?;
-        assert_eq!((live, prompts(&pool).await?.len()), (0, 1));
+        assert_eq!((live, prompts(&pool).await?.len()), (0, 2));
         Ok(())
     })
     .await

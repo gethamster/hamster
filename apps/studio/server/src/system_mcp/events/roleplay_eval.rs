@@ -280,7 +280,7 @@ pub(crate) async fn teammate(state: &AppState, of: &Grant, name: &str) -> anyhow
         .authz
         .grant_owner_in_tx(&mut tx, of.org_id, of.project_id, actor)
         .await?;
-    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'grok',$5,$6,now()+interval '1 hour')")
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'grok',$5,$6,now()+interval '30 days')")
         .bind(grant.id).bind(actor).bind(of.org_id).bind(of.project_id).bind(name).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(grant)
