@@ -105,14 +105,14 @@ impl Fixture {
         Ok(Box::pin(native(&self.state, &context, "team.question", args)).await)
     }
 
-    /// Until something waits for a row lock.
+    /// Until the notice waits for the thread's work row, not any other lock wait.
     async fn blocked(&self) -> anyhow::Result<()> {
         for _ in 0..500 {
-            if sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query NOT LIKE '%pg_stat_activity%')")
+            if sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query='SELECT state,grant_id FROM team_work WHERE thread_id=$1 FOR UPDATE')")
                 .fetch_one(&self.pool).await? { return Ok(()); }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        anyhow::bail!("nothing waited")
+        anyhow::bail!("the notice did not wait")
     }
 }
 
@@ -134,7 +134,7 @@ async fn postgres_a_subscription_answers_only_the_question_that_asked_for_one() 
         assert_eq!(f.answer(other).await?, (None, None));
         assert_eq!(
             f.told().await?,
-            [(None, "Owner connected Codex as their coding subscription. This does not answer your open question. Keep waiting for that answer and do not ask it again. Only if that question was just waiting for a coding subscription, retry the coding session now.".into())]
+            [(None, "Owner connected Codex as their coding subscription. The open question on this thread still needs an answer from Owner. Keep waiting for it and do not ask it again. Only if that question was just waiting for a coding subscription, retry the coding session now.".into())]
         );
         assert_eq!(f.lifecycle().await?, "queued");
 

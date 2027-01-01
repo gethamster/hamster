@@ -140,7 +140,7 @@ async fn tell_once(
     let asked: Vec<&(Uuid, String, bool)> = open.iter().filter(|(.., asked)| *asked).collect();
     let Some((first, question, _)) = asked.first() else {
         let message = format!(
-            "{name} connected {provider} as their coding subscription. This does not answer your open question. Keep waiting for that answer and do not ask it again. Only if that question was just waiting for a coding subscription, retry the coding session now."
+            "{name} connected {provider} as their coding subscription. The open question on this thread still needs an answer from {name}. Keep waiting for it and do not ask it again. Only if that question was just waiting for a coding subscription, retry the coding session now."
         );
         let operation = format!("subscription-connected:{}", sign_in.operation);
         queue_follow_up(
