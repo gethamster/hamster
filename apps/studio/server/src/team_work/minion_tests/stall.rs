@@ -199,7 +199,7 @@ async fn restarted(pool: &PgPool, thread: Uuid, reason: &str, hours: i32) -> any
 /// checkpoint, while the minion's `delivery_run` returns `running`. None of these is
 /// progress: the thread is silent for the stall watchdog and idle for the backstop.
 /// Output that grows, code that changes back to an earlier checkpoint, or a report
-/// with no size (Cursor) is progress. History events count while the attempt is in a
+/// with no size (an older agent) is progress. History events count while the attempt is in a
 /// writing state other than `running`.
 async fn unchanged_reports(
     state: &AppState,

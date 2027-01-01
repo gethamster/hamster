@@ -13,8 +13,7 @@
 //! notice (`minion::replacement_continuation`). A thread that goes silent again after
 //! [`RECOVERIES`] such restarts is handed to a person instead of being restarted forever.
 //!
-//! A hung turn does not hold a sandbox either, except while a live Cursor session runs:
-//! each of its reports counts as progress, so its thread is never silent. A stop waits
+//! A hung turn does not hold a sandbox either. A stop waits
 //! for a turn to finish, but not for a silent turn of work that is not running
 //! ([`hung`], used by `minion::reconcile_one`): the sandbox stops when it is idle, with
 //! its files, and the next message wakes a new generation.
@@ -24,9 +23,8 @@ use super::*;
 /// The longest a working turn can stay silent, with margin. Each wait inside a turn is
 /// bounded at 30 minutes: a shell command and a validation run by the agent
 /// (`apps/agent/src/command_journal.rs`, `validation.rs`), a model reply by the model
-/// relay. A Claude or Codex session's output grows, or its saved code changes, while it
-/// works; a session that only stays alive shows neither. Cursor prints only when its turn
-/// ends, so each of its reports counts as progress.
+/// relay. A coding session's output grows, or its saved code changes, while it works; a
+/// session that only stays alive shows neither.
 pub(super) const SILENT_LIMIT_SECONDS: i64 = 45 * 60;
 
 /// Restarts for silence inside [`RECOVERY_WINDOW_HOURS`] before a person is asked.
