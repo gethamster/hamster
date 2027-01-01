@@ -7185,7 +7185,12 @@ pub(crate) async fn click(
         return Ok(true);
     };
     if prompt.kind == "relink" {
-        // Before the link is read: the button must work after the link ended too.
+        // Before the link is read: the button must work after the link ended too. The answer goes
+        // beside the message: nothing in Slack points to a private reply in its thread.
+        let message = Message {
+            in_thread: false,
+            ..message
+        };
         super::link::pressed(state, install, &message, prompt.target, &click.option).await?;
         return Ok(true);
     }

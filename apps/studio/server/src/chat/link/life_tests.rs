@@ -1391,6 +1391,7 @@ async fn postgres_messages_about_the_end_are_true_when_they_are_sent() -> anyhow
             press_option("keep", "keep").await?;
             let (method, body) = stack.slack.lock().unwrap().last().unwrap().clone();
             let body: std::collections::HashMap<_, _> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+            assert!(!body.contains_key("thread_ts"), "hidden in the thread: {body:?}");
             assert!(method == "chat.postEphemeral" && format!("{body:?}").contains(&says), "{body:?}");
         }
         stack.answer.store(ACTIVE, SeqCst);
@@ -1400,6 +1401,7 @@ async fn postgres_messages_about_the_end_are_true_when_they_are_sent() -> anyhow
         let said: Vec<String> = stack.slack.lock().unwrap().iter().map(|(_, body)| body.clone()).collect();
         assert!(said[0].contains("chatLink") && said[1].contains("a moment ago"), "{said:?}");
         assert!(stack.slack.lock().unwrap().iter().all(|(method, _)| method == "chat.postEphemeral"));
+        assert!(said.iter().all(|body| !body.contains("thread_ts")), "hidden in the thread: {said:?}");
         let offers: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_link_offers").fetch_one(&pool).await?;
         assert_eq!((offers, stack.live().await?), (1, (true, true)), "pressing changes no link");
         // The link ended before the press: the button still works.
