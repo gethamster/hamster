@@ -2280,7 +2280,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
         // A prompt whose posts keep failing ends, so it is not tried for ever. A sender's messages
         // end with it: they were tried with it. An incident notice is tried until it is too old to
         // matter: it may hold incidents nobody was told about.
-        sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND (NOT p.detail ? 'incidents' OR p.created_at<now()-make_interval(days=>$2)) AND NOT p.detail ?| array['quiet','summary'] AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
+        sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND (NOT p.detail ? 'incidents' OR p.created_at<now()-make_interval(days=>$2)) AND (p.kind='relink' OR NOT p.detail ?| array['quiet','summary']) AND q.state='open' AND q.message_ts IS NULL AND (q.kind='relink' OR NOT q.detail ? 'quiet') AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
             .bind(MAX_POSTS).bind(super::incident_notice::KEEP_DAYS).execute(&state.pool).await?;
         // Close any queued proposal or document-review DMs once their shared Alignment Channel card
         // has been posted.
@@ -2300,7 +2300,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
          FROM (SELECT p.id AS candidate, p.kind IN ('proposal','review') AND EXISTS( \
              SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id \
                AND a.state='open' AND a.message_ts IS NOT NULL) AS covered \
-         FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>LEAST(attempts,{MAX_POSTS})*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) due WHERE id=due.candidate RETURNING {PROMPT},updated_at",
+         FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND (p.kind='relink' OR NOT detail ?| array['quiet','summary']) AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>LEAST(attempts,{MAX_POSTS})*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) due WHERE id=due.candidate RETURNING {PROMPT},updated_at",
         *MESSAGE_DUE
     ))
     .fetch_optional(&state.pool)
@@ -2822,7 +2822,7 @@ pub(crate) async fn show_here(
     let mut added = sqlx::query(&format!(
         "UPDATE chat_prompts p SET detail=(p.detail-'quiet')||'{{\"now\":true}}',attempts=0,updated_at=now() \
          WHERE p.install_id=$1 AND p.external_user_id=$2 AND p.state='open' AND p.message_ts IS NULL \
-         AND p.detail ? 'quiet' AND (p.kind<>'review' OR ({REVIEW_RECIPIENT} AND p.target_id=ANY($4)))"
+         AND p.detail ? 'quiet' AND p.kind<>'relink' AND (p.kind<>'review' OR ({REVIEW_RECIPIENT} AND p.target_id=ANY($4)))"
     ))
     .bind(summary.install).bind(&summary.user).bind(grant.actor_id).bind(&visible)
     .execute(&state.pool).await?.rows_affected();

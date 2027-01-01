@@ -489,10 +489,12 @@ pub(super) static TOLD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
 /// Records one message for each live link that ends in the next three days. Everyone gets it,
 /// also on Home only or with direct messages off: nothing else tells them before the link ends.
 /// [`ending`] decides, when it is sent, whether it is still true.
+///
+/// A `quiet` row is one that an earlier version never sends: it would say "your link ended".
 pub(super) async fn warn(conn: &mut sqlx::PgConnection) -> AppResult<()> {
     sqlx::query(&format!(
         "INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail)
-         SELECT gen_random_uuid(),l.install_id,l.external_user_id,'relink',l.id,{END_DAY},jsonb_build_object('before',{})
+         SELECT gen_random_uuid(),l.install_id,l.external_user_id,'relink',l.id,{END_DAY},jsonb_build_object('before',{},'quiet',true)
          FROM chat_links l JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL
          JOIN agent_connections c ON c.id=l.connection_id AND c.revoked_at IS NULL AND c.token_hash IS NOT NULL
          WHERE l.revoked_at IS NULL AND c.expires_at>now() AND c.expires_at<=now()+interval '3 days'
@@ -516,7 +518,20 @@ pub(super) async fn ending(
     let app = install.provider.label();
     let Some(before) = prompt.detail["before"].as_str() else {
         let linked_again = live(&state.pool, install.id, &prompt.user).await?.is_some();
-        return Ok((!linked_again).then(|| {
+        // A person who lost access, or cannot sign in, could not use a new link. Without a
+        // sign-in service to ask, access alone decides.
+        let (actor_id, org_id): (Uuid, Uuid) = sqlx::query_as(
+            "SELECT l.actor_id,i.org_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.id=$1",
+        )
+        .bind(prompt.target)
+        .fetch_one(&state.pool)
+        .await?;
+        let (reads, account) = standing(state, actor_id, org_id).await?;
+        if account == Account::NoAnswer {
+            return Err(no_answer());
+        }
+        let can_link = !linked_again && reads && account != Account::Disabled;
+        return Ok(can_link.then(|| {
             (
                 format!("Your {app} link to {PRODUCT_NAME} ended. Send me any message and I will give you a new link."),
                 Vec::new(),
@@ -554,11 +569,7 @@ pub(super) async fn ending(
     match may_extend(state, &active).await? {
         Some(true) => {}
         Some(false) => return Ok(None),
-        None => {
-            return Err(AppError::Unavailable(
-                "The sign-in service did not answer.".into(),
-            ));
-        }
+        None => return Err(no_answer()),
     }
     let day = ends.format("%-d %B");
     // An older app, or one made by hand, can lack buttons and Home.
@@ -598,6 +609,19 @@ pub(super) async fn ending(
         Vec::new()
     };
     Ok(Some((text, options)))
+}
+
+/// The sign-in service was silent: the message is tried again later.
+fn no_answer() -> AppError {
+    AppError::Unavailable("The sign-in service did not answer.".into())
+}
+
+/// Whether the member can read a project, and what the sign-in service says about them. It needs
+/// no live link.
+async fn standing(state: &AppState, actor: Uuid, org: Uuid) -> AppResult<(bool, Account)> {
+    let readable = super::project_routing::readable_rows(state, actor, org, None).await?;
+    let account = studio_identity::auth::identity::account(state, actor).await?;
+    Ok((!readable.is_empty(), account))
 }
 
 /// The chat user's live link.
@@ -707,11 +731,8 @@ async fn lost_in_use(state: &AppState, link: &Ended) -> AppResult<bool> {
     if !in_use || link.reason != "expired" {
         return Ok(false);
     }
-    let readable =
-        super::project_routing::readable_candidates(state, link.actor_id, link.org_id, None)
-            .await?;
-    let account = studio_identity::auth::identity::account(state, link.actor_id).await?;
-    let lost = !readable.is_empty() && account == Account::Active;
+    let (reads, account) = standing(state, link.actor_id, link.org_id).await?;
+    let lost = reads && account == Account::Active;
     if lost {
         tracing::error!(link = %link.id, install = %link.install_id, "chat link expired while its member was using it");
     } else {

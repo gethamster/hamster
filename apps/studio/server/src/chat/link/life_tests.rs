@@ -1168,6 +1168,92 @@ async fn postgres_nobody_is_told_who_kept_or_lost_the_link() -> anyhow::Result<(
     .await
 }
 
+/// At the end too, nobody is offered a link they cannot use.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_end_is_told_only_to_a_person_who_can_link_again() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_end_told", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        let end = || async {
+            stack.run("DELETE FROM chat_prompts").await?;
+            stack.restore().await?;
+            stack.age(30.0, -0.1).await?;
+            let sent = stack.sweep().await?;
+            anyhow::ensure!(stack.live().await? == (false, false), "the link ended");
+            anyhow::Ok(sent.len())
+        };
+        assert_eq!(end().await?, 1);
+        stack.answer.store(DISABLED, SeqCst);
+        assert_eq!(end().await?, 0, "cannot sign in");
+        // No answer is no reason to stay silent: the next try sends it.
+        stack.answer.store(503, SeqCst);
+        assert_eq!(end().await?, 0, "no answer yet");
+        stack.answer.store(ACTIVE, SeqCst);
+        stack
+            .run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'")
+            .await?;
+        assert_eq!(stack.sweep().await?.len(), 1);
+        stack
+            .run("UPDATE external_identities SET issuer='https://another.example'")
+            .await?;
+        assert_eq!(end().await?, 1, "no account at the sign-in service");
+        // SAFETY: this process runs one test.
+        unsafe { std::env::remove_var("STUDIO_OIDC_ISSUER") };
+        assert_eq!(end().await?, 1, "no sign-in service");
+        lose_every_role(&stack).await?;
+        assert_eq!(end().await?, 0, "removed");
+        Ok(())
+    })
+    .await
+}
+
+/// A Studio from before these messages would send the early one as "your link ended".
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_earlier_version_leaves_the_early_message_alone() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_warn_earlier", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        // What every earlier version looks for, before anything else it checks.
+        let seen = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_prompts WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary']").fetch_one(&pool);
+        for old in [27.5, 177.5] {
+            stack.run("DELETE FROM chat_prompts").await?;
+            stack.age(old, 2.5).await?;
+            crate::chat::prompts::lapse(&stack.state).await?;
+            assert_eq!(seen().await?, 0);
+            // A try of this version that failed leaves it so.
+            stack.posting.store(REFUSES, SeqCst);
+            assert!(crate::chat::prompts::post_next(&stack.state).await?);
+            stack.posting.store(POSTS, SeqCst);
+            assert_eq!(seen().await?, 0);
+            stack.run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'").await?;
+            assert_eq!(stack.sweep().await?.len(), 1);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A message that cannot be sent ends, though it is `quiet`.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_early_message_is_not_tried_for_ever() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_warn_cap", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        stack.age(27.5, 2.5).await?;
+        crate::chat::prompts::lapse(&stack.state).await?;
+        stack
+            .run("UPDATE chat_prompts SET attempts=5,updated_at=now()-interval '1 hour'")
+            .await?;
+        assert!(stack.sweep().await?.is_empty());
+        let state: String = sqlx::query_scalar("SELECT state FROM chat_prompts")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(state, "closed");
+        Ok(())
+    })
+    .await
+}
+
 /// A try that failed is repeated. One whose answer was lost is not sent again.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
