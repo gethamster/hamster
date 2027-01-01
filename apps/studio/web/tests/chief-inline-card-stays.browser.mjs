@@ -47,6 +47,8 @@ const api = (req, res, next) => {
   const path = url.pathname;
   if (path === '/auth/session') return send(res, { user: { id: 'card-user', name: 'Card test', email: null }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Org', canManageOrganization: canManageOrg && !memberAccount }], projects: [{ id: 'project', orgId: 'org', name: 'Project' }] });
   if (!path.startsWith('/api/v1/')) return next();
+  // The full app: setup is finished, so Chief shows no guide with a GitHub card of its own.
+  if (path.endsWith('/first-run')) return send(res, { sourceConnected: true, localAgentConnected: true, codingSubscription: false, hostedCoding: true, ourGitAvailable: false, ourGitCreationAvailable: false });
   if (path.endsWith('/outbound-connections')) return send(res, { requests: [] });
   if (path === '/api/v1/intelligence/presentation') return send(res, { inputs: [], records: [] });
   if (path.endsWith('/chief/source-hint')) return send(res, { card: scenario.hint ? { kind: 'github', projectId: 'project' } : null });
@@ -596,9 +598,8 @@ try {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.waitForTimeout(200);
     await onlyConnect();
-    // Broadcast the two new error codes plus not-installed and verify inline alert messages.
+    // The popup reports an error code: the card says what to do.
     for (const [code, expected] of [
-      ['finish-in-studio', 'The GitHub App is installed. Go back to where you started and continue there.'],
       ['requested', 'A GitHub organization owner must approve the install. Then select Reconnect.'],
       ['not-installed', 'write access to no repository the App is installed on'],
     ]) {
@@ -613,6 +614,50 @@ try {
     }
     assert.deepEqual(errors, []);
     await page.close();
+  }
+
+  // Scenario 9a: GitHub sends the person back with no Studio flow (finish-in-studio), as after an install
+  // started on GitHub. Its landing asks them to go back to where they started. From the popup, this card is
+  // that place: the popup closes, the card says nothing and reads GitHub again. When the browser blocked the
+  // popup, the same tab went to GitHub and came back, and the card says it.
+  {
+    const connectScenario = scenario, notConnected = currentGithub;
+    const goBack = 'The GitHub App is installed. Go back to where you started and continue there.';
+    const origin = server.resolvedUrls.local[0];
+    for (const blocked of [false, true]) {
+      scenario = connectScenario; currentGithub = notConnected; freshGithub = null;
+      const context = await browser.newContext();
+      await context.route('https://github.example.test/**', route => route.fulfill({ contentType: 'text/html',
+        body: `<!doctype html><script>location.replace(${JSON.stringify(`${origin}?githubConnectionError=finish-in-studio&githubScope=organization`)})</script>` }));
+      const page = await context.newPage();
+      page.setDefaultTimeout(10000);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      if (blocked) await page.addInitScript(() => { window.open = () => null; });
+      await page.goto(`${origin}#system&conversation=chat`);
+      const card = page.getByRole('log', { name: 'Conversation', exact: true }).locator('[data-chief-github-card]');
+      const connect = card.getByRole('button', { name: 'Connect', exact: true });
+      await connect.waitFor();
+      freshGithub = github; // Installed on GitHub: only a forced read shows it.
+      if (blocked) {
+        await connect.click();
+        await card.getByRole('alert').filter({ hasText: goBack }).waitFor();
+        assert.equal(new URL(page.url()).hash, '#system&conversation=chat', 'The same tab comes back to the conversation.');
+        assert.equal(new URL(page.url()).search, '', 'The result leaves the address.');
+      } else {
+        const opened = page.waitForEvent('popup');
+        await connect.click();
+        const popup = await opened;
+        if (!popup.isClosed()) await popup.waitForEvent('close');
+        await card.getByRole('checkbox', { name: 'noodler' }).waitFor();
+        assert.equal(await connect.count(), 0, 'The card shows the installation, not Connect.');
+        assert.equal(await page.getByRole('alert').count(), 0, 'Nothing asks the person to go back: they are there.');
+        assert.equal(await page.getByText(goBack).count(), 0);
+      }
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+    freshGithub = null;
   }
 
   // Scenario 9b: With an installation already connected, the one header Connect opens GitHub's install and

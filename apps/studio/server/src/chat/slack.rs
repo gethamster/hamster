@@ -1119,7 +1119,13 @@ fn bound_image_label(text: &str) -> String {
     out
 }
 
+/// One image: the Slack file when it has one, a link line when only a signed-in person can open
+/// its URL, and otherwise the picture Slack fetches from its URL.
 pub(super) fn image_block(image: &super::media::Image) -> Value {
+    if image.slack_file.is_none() && image.url.contains("/api/v1/media/") {
+        let link = super::thread_list::slack_media_link(&image.url, &image.caption, "Image");
+        return json!({"type": "section", "text": {"type": "mrkdwn", "text": link}});
+    }
     let caption = bound_image_label(&image.caption);
     // Slack rejects an image block whose alt text or title text is empty.
     let alt_text = if caption.is_empty() {
@@ -1129,9 +1135,12 @@ pub(super) fn image_block(image: &super::media::Image) -> Value {
     };
     let mut block = json!({
         "type": "image",
-        "image_url": image.url,
         "alt_text": alt_text,
     });
+    match &image.slack_file {
+        Some(file) => block["slack_file"] = json!({ "id": file }),
+        None => block["image_url"] = json!(image.url),
+    }
     if !caption.is_empty() {
         block["title"] = json!({"type": "plain_text", "text": caption});
     }
@@ -4011,6 +4020,7 @@ mod tests {
             media_id: None,
             url: "https://studio.example/m/preview".into(),
             caption: "  ".into(),
+            slack_file: None,
         }];
         let blocks = image_blocks("Edwin added an image", &images).unwrap();
         assert_eq!(blocks[1]["alt_text"], "Image");
@@ -4019,6 +4029,7 @@ mod tests {
             media_id: None,
             url: "https://studio.example/m/preview".into(),
             caption: "The minutes field".into(),
+            slack_file: None,
         }];
         let blocks = image_blocks("Edwin commented", &captioned).unwrap();
         assert_eq!(blocks[1]["alt_text"], "The minutes field");
@@ -4031,6 +4042,7 @@ mod tests {
             media_id: None,
             url: "https://studio.example/m/preview".into(),
             caption: "A & B < C".into(),
+            slack_file: None,
         }];
         let blocks = transcript_image_blocks("Max added an image to the thread", &images).unwrap();
         assert_eq!(blocks[1]["alt_text"], "A & B < C");
@@ -4057,6 +4069,7 @@ mod tests {
             media_id: None,
             url: "https://studio.example/m/long".into(),
             caption: long_caption,
+            slack_file: None,
         }];
         let bounded =
             transcript_image_blocks("Max added an image to the thread", &long_images).unwrap();
@@ -4776,7 +4789,7 @@ mod tests {
         let single = vec![super::super::media::Image {
             media_id: None,
             url: "https://foundry.tryhamster.com/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
-            caption: "Before: two separate Slack replies".into(),
+            caption: "Before: two separate Slack replies".into(), slack_file: None,
         }];
         let blocks = grouped_image_blocks("Edwin Chow shared an image", &single).unwrap();
         assert_eq!(blocks.len(), 2);
@@ -4796,12 +4809,12 @@ mod tests {
             super::super::media::Image {
                 media_id: None,
                 url: "https://foundry.tryhamster.com/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
-                caption: "   ".into(),
+                caption: "   ".into(), slack_file: None,
             },
             super::super::media::Image {
                 media_id: None,
                 url: "https://foundry.tryhamster.com/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
-                caption: "z".repeat(2500),
+                caption: "z".repeat(2500), slack_file: None,
             },
         ];
         let multi_blocks = grouped_image_blocks("Edwin Chow shared 3 images", &multi).unwrap();
@@ -4832,6 +4845,7 @@ mod tests {
                 media_id: None,
                 url: format!("https://foundry.tryhamster.com/m/{i}/preview"),
                 caption: format!("Shot {i}"),
+                slack_file: None,
             })
             .collect();
         let max_blocks = grouped_image_blocks("Edwin Chow shared 49 images", &max_images).unwrap();
@@ -4850,6 +4864,7 @@ mod tests {
             media_id: None,
             url: "https://foundry.tryhamster.com/m/50/preview".into(),
             caption: "Shot 50".into(),
+            slack_file: None,
         });
         assert!(grouped_image_blocks("Edwin Chow shared 50 images", &too_many).is_none());
     }
@@ -6604,6 +6619,7 @@ mod tests {
                 media_id: None,
                 url: format!("https://example.com/{i}.png"),
                 caption: format!("Shot {i}"),
+                slack_file: None,
             })
             .collect();
         let feedback = Some(crate::chat::feedback::FeedbackTarget::ChiefAnswer(

@@ -1754,7 +1754,8 @@ where
 }
 
 /// Shares one or more staged Slack files into a channel/thread in a single message via
-/// `files.completeUploadExternal`, preserving file ordering and per-file titles.
+/// `files.completeUploadExternal`, preserving file ordering and per-file titles. With an empty
+/// `channel_id` no message is posted, and only blocks that name the files show them.
 pub(crate) async fn complete_external_uploads(
     token: &str,
     channel_id: &str,
@@ -1774,7 +1775,9 @@ pub(crate) async fn complete_external_uploads(
         })
         .collect();
     complete_body.insert("files".to_owned(), Value::Array(files_json));
-    complete_body.insert("channel_id".to_owned(), json!(channel_id));
+    if !channel_id.is_empty() {
+        complete_body.insert("channel_id".to_owned(), json!(channel_id));
+    }
     if !thread_ts.is_empty() {
         complete_body.insert("thread_ts".to_owned(), json!(thread_ts));
     }
