@@ -4648,6 +4648,20 @@ async fn code_that_was_not_sent_for_review_is_said_first() {
             .await
             .unwrap();
         let summary = fake.summaries.lock().unwrap()[0].clone();
+        // The page of the thread shows comments, and not the summary. A try before the
+        // completion can still send the code, so the comment comes after it.
+        let comments = fake.writes("comment");
+        match result.get("changeProblem") {
+            Some(_) => {
+                assert_eq!(comments.len(), 1, "{comments:?}");
+                let said = comments[0]["body"].as_str().unwrap();
+                assert!(summary.starts_with(&format!("{said}\n\n")), "{comments:?}");
+                let calls = fake.calls();
+                let at = |kind: &str| calls.iter().position(|call| call.starts_with(kind));
+                assert!(at("complete:") < at("comment:"), "{calls:?}");
+            }
+            None => assert!(comments.is_empty(), "{comments:?}"),
+        }
         (result, summary, fake.writes("submit").len())
     };
     let (result, summary, _) = unsent(Fake {
@@ -4661,7 +4675,7 @@ async fn code_that_was_not_sent_for_review_is_said_first() {
     .await;
     assert!(
         summary.starts_with(
-            "The code was not sent for review: gethamster/oss-system: Thread commit changed or has no changes. The code is on branch threads/0c69d7a4.\n\nTab clicks"
+            "The code was not sent for review: Hamster answered \"Thread commit changed or has no changes\". The code is on branch threads/0c69d7a4. A person needs to send it for review.\n\nTab clicks"
         ),
         "{summary}"
     );
@@ -4716,7 +4730,7 @@ async fn code_that_was_not_sent_for_review_is_said_first() {
     })
     .await;
     assert!(
-        summary.starts_with("It is not known whether the code was sent for review: gethamster/oss-system: Hamster did not answer. The code is on branch"),
+        summary.starts_with("It is not known whether the code was sent for review: Hamster did not answer. The code is on branch threads/0c69d7a4. Look for its review first, and send it only when there is none."),
         "{summary}"
     );
     let next = result["next"].as_str().unwrap();
@@ -4753,7 +4767,7 @@ async fn a_refusals_words_for_the_model_stay_off_the_thread() {
             summary,
         )
     };
-    let said = "The code was not sent for review: gethamster/oss-system: system/0c69d7a4-tabs is now at 1111111, not at the commit you named. The code is on branch system/0c69d7a4-tabs.\n\nTab clicks";
+    let said = "The code was not sent for review: Hamster answered \"system/0c69d7a4-tabs is now at 1111111, not at the commit you named\". The code is on branch system/0c69d7a4-tabs. A person";
     let (problem, summary) = refused(409, Value::Null).await;
     assert!(summary.starts_with(said), "{summary}");
     assert!(problem.contains("raise it at that commit"), "{problem}");
@@ -4764,7 +4778,7 @@ async fn a_refusals_words_for_the_model_stay_off_the_thread() {
     // Without one the delivery opens it itself, and here GitHub refuses that.
     let (problem, summary) = refused(400, Value::Null).await;
     assert!(
-        summary.starts_with("The code was not sent for review: gethamster/oss-system: the pull request could not be opened. The code is on branch system/0c69d7a4-tabs."),
+        summary.starts_with("The code was not sent for review: the pull request could not be opened. The code is on branch system/0c69d7a4-tabs."),
         "{summary}"
     );
     assert!(!problem.contains("could not be opened"), "{problem}");
@@ -4792,9 +4806,53 @@ async fn one_refused_repository_of_two_is_part_of_the_code() {
         .unwrap();
     let summary = fake.summaries.lock().unwrap()[0].clone();
     assert!(
-        summary.starts_with("Part of the code was not sent for review: gethamster/docs: This change has a conflict. The code is on branch"),
+        summary.starts_with("Part of the code was not sent for review: docs: Hamster answered \"This change has a conflict\". The code is on branch"),
         "{summary}"
     );
+}
+
+/// One comment for each refused send: a completion that is refused and tried again says nothing
+/// until it is complete, also when the agent stops before the comment, and a try that sends the
+/// code after all leaves none.
+#[tokio::test]
+async fn the_comment_about_unsent_code_is_posted_once_and_only_when_it_is_true() {
+    let refusal = || Some((409, json!({"error":"This change has a conflict."})));
+    let round = |submit_refusal, progress: Progress, state| {
+        Fake {
+            offered: one_repository(),
+            submit_refusal,
+            state,
+            progress: Mutex::new(progress),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true])
+    };
+    let task = input("round-1", Some("Fix the tabs."));
+    let stopped = Fake {
+        refusal: Some("Studio did not take the completion"),
+        ..round(refusal(), Progress::default(), None)
+    };
+    let result = run(&stopped, &task, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(stopped.count("comment:"), 0, "{:?}", stopped.calls());
+    assert!(stopped.load().unsent.is_some());
+
+    // The same round again, and the code is sent now.
+    let sent = round(None, stopped.load(), None);
+    let result = run(&sent, &task, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(sent.count("comment:"), 0, "{:?}", sent.calls());
+
+    // The completion was taken and the agent stopped there: the next call says it, once.
+    let restarted = round(refusal(), stopped.load(), Some("completed"));
+    for _ in 0..2 {
+        run(&restarted, &task, LONG).await.unwrap();
+    }
+    let comments = restarted.writes("comment");
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert_eq!(comments[0]["operationId"], "round-1:unsent");
 }
 
 /// The base commit is in review nowhere and is merged everywhere, so the work would be dropped
