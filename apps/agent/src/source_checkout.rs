@@ -238,7 +238,7 @@ pub(crate) async fn left_branch(directory: &Path, thread: Uuid) -> Result<Option
         .and_then(|base| base.strip_prefix("refs/remotes/origin/"));
     for (commit, name) in refs {
         git(local_git(directory).args(["fetch", "--quiet", "origin", name])).await?;
-        if !adds_nothing(directory, base, commit).await {
+        if !adds_nothing(directory, base, commit).await? {
             return Ok(Some(name.trim_start_matches("refs/heads/").to_owned()));
         }
     }
@@ -247,16 +247,18 @@ pub(crate) async fn left_branch(directory: &Path, thread: Uuid) -> Result<Option
 
 /// Whether the base branch already has everything the checkout is at.
 pub(crate) async fn already_merged(directory: &Path, base: Option<&str>) -> bool {
-    adds_nothing(directory, base, "HEAD").await
+    adds_nothing(directory, base, "HEAD").await.unwrap_or(false)
 }
 
 /// Whether merging `commit` into `base` (the remote's default branch when unnamed),
 /// as it is on the remote now, changes nothing. Studio has nothing to review then
-/// (`source/submissions.rs`, `adds_nothing`). False when Git cannot say.
-async fn adds_nothing(directory: &Path, base: Option<&str>, commit: &str) -> bool {
+/// (`source/submissions.rs`, `adds_nothing`). An error when the base cannot be read.
+async fn adds_nothing(directory: &Path, base: Option<&str>, commit: &str) -> Result<bool> {
     let base = base.filter(|base| valid_branch(base)).unwrap_or("HEAD");
-    let fetched = git(local_git(directory).args(["fetch", "--quiet", "origin", base])).await;
-    let tree = git(local_git(directory).args(["rev-parse", "FETCH_HEAD^{tree}"])).await;
+    git(local_git(directory).args(["fetch", "--quiet", "origin", base]))
+        .await
+        .context("Cannot read the base branch on Source")?;
+    let tree = git(local_git(directory).args(["rev-parse", "FETCH_HEAD^{tree}"])).await?;
     let merged = git(local_git(directory).args([
         "merge-tree",
         "--write-tree",
@@ -265,7 +267,7 @@ async fn adds_nothing(directory: &Path, base: Option<&str>, commit: &str) -> boo
         commit,
     ]))
     .await;
-    matches!((fetched, tree, merged), (Ok(_), Ok(tree), Ok(merged)) if tree == merged)
+    Ok(merged.is_ok_and(|merged| merged == tree))
 }
 
 async fn ensure_repository_published(directory: &Path) -> Result<()> {
@@ -928,6 +930,15 @@ mod tests {
         git(local_git(work.path()).args(["push", "-q", "origin", "HEAD:main"])).await?;
         git(local_git(work.path()).args(["checkout", "-q", "HEAD~1"])).await?;
         assert_eq!(left_branch(work.path(), thread).await?, None, "merged");
+        // A base that cannot be read says nothing about the branch.
+        git(local_git(work.path()).args([
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/gone",
+        ]))
+        .await?;
+        let unread = left_branch(work.path(), thread).await.unwrap_err();
+        assert!(unread.to_string().contains("base branch"), "{unread:#}");
         git(local_git(work.path()).args(["switch", "-q", "thread"])).await?;
         assert!(already_merged(work.path(), Some("main")).await);
         assert!(!already_merged(work.path(), Some("no-such-branch")).await);

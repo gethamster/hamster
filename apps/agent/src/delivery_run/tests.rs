@@ -100,6 +100,8 @@ struct Fake {
     writes: Mutex<Vec<(&'static str, Value)>>,
     /// The commits the checkout is at, one for each reading; [`HEAD`] when empty.
     heads: Mutex<VecDeque<anyhow::Result<String>>>,
+    /// The checkout's branch, when it is not the one in the report.
+    head_branch: Option<&'static str>,
     /// The repository's base branch already has the checkout's work.
     merged: bool,
     /// Studio's answer to `team.source.submit` when it refuses it: for every repository, or
@@ -291,7 +293,8 @@ impl Effects for Fake {
 
     async fn head(&self, _checkout: &Path) -> anyhow::Result<(String, Option<String>)> {
         let next = self.heads.lock().unwrap().pop_front();
-        Ok((next.unwrap_or_else(|| Ok(HEAD.into()))?, None))
+        let branch = self.head_branch.map(str::to_owned);
+        Ok((next.unwrap_or_else(|| Ok(HEAD.into()))?, branch))
     }
 
     async fn left_branch(&self, _checkout: &Path) -> anyhow::Result<Option<String>> {
@@ -4614,6 +4617,7 @@ async fn the_change_names_the_checkouts_commit_and_not_the_one_the_session_wrote
     let fake = Fake {
         offered: one_repository(),
         heads: Mutex::new([Ok(head.into())].into()),
+        head_branch: Some("threads/0c69d7a4-real"),
         ..Fake::default()
     }
     .with_sessions(&["idle"])
@@ -4627,6 +4631,10 @@ async fn the_change_names_the_checkouts_commit_and_not_the_one_the_session_wrote
     assert!(result.get("changeProblem").is_none(), "{result}");
     let completion = fake.completions.lock().unwrap()[0].clone();
     assert_eq!(completion["repositories"][0]["commit"], head);
+    assert_eq!(
+        completion["repositories"][0]["branch"],
+        "threads/0c69d7a4-real"
+    );
 }
 
 #[tokio::test]
@@ -4686,6 +4694,33 @@ async fn code_that_was_not_sent_for_review_is_said_first() {
     .await;
     assert!(summary.starts_with("Tab clicks"), "{summary}");
     assert!(result.get("changeProblem").is_none(), "{result}");
+
+    // The same on GitHub, where Studio answers 400 to the base branch's name.
+    let mut github = one_repository();
+    github[0].provider = Some("github".into());
+    let (result, summary, _) = unsent(Fake {
+        offered: github,
+        submit_refusal: Some((400, json!({"error":"Name this thread's branch."}))),
+        merged: true,
+        ..Fake::default()
+    })
+    .await;
+    assert!(summary.starts_with("Tab clicks"), "{summary}");
+    assert!(result.get("changeProblem").is_none(), "{result}");
+
+    // A lost answer: the code may be in review.
+    let (result, summary, _) = unsent(Fake {
+        offered: one_repository(),
+        submit_refusal: Some((504, Value::Null)),
+        ..Fake::default()
+    })
+    .await;
+    assert!(
+        summary.starts_with("It is not known whether the code was sent for review: gethamster/oss-system: Hamster did not answer. The code is on branch"),
+        "{summary}"
+    );
+    let next = result["next"].as_str().unwrap();
+    assert!(next.contains("it is not known whether"), "{next}");
 }
 
 /// The thread gets Studio's reason. What the client adds for the model, and GitHub's own error

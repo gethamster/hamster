@@ -2328,6 +2328,8 @@ struct HeldConflict {
 struct Unsent {
     thread: String,
     agent: String,
+    /// The answer was lost: the code may be in review.
+    unknown: bool,
 }
 
 struct RaiseOutcome {
@@ -2413,6 +2415,7 @@ async fn raise<E: Effects>(
             problems.push(Unsent {
                 thread: why.clone(),
                 agent: why,
+                unknown: false,
             });
             continue;
         };
@@ -2543,6 +2546,14 @@ async fn raise<E: Effects>(
                 raised.push(json!({"repository": repository.full_name,
                     "changeId": change["changeId"], "state": change["state"]}));
             }
+            // A repository the work read, or one whose change is merged, has nothing to review.
+            Err(_)
+                if effects
+                    .already_merged(
+                        Path::new(&delivered.path),
+                        repository.base_branch.as_deref(),
+                    )
+                    .await => {}
             // An older Studio rejects GitHub fields on `team.source.submit` with 400:
             // fall back to `gh pr create` post-check/post-evidence when no PR URL is set yet.
             Err(error)
@@ -2574,33 +2585,28 @@ async fn raise<E: Effects>(
                     )),
                 }
             }
-            // A repository the work read, or one whose change is merged, has nothing to review.
-            Err(_)
-                if effects
-                    .already_merged(
-                        Path::new(&delivered.path),
-                        repository.base_branch.as_deref(),
-                    )
-                    .await => {}
             Err(error) => problems.push(refused(repository, delivered, &error)),
         }
     }
     let changes = match problems.is_empty() {
         true => Ok(raised),
         false => {
-            let what = match raised.is_empty() {
-                true => "The code",
-                false => "Part of the code",
+            let unknown = problems.iter().all(|problem| problem.unknown);
+            let what = match (unknown, raised.is_empty()) {
+                (true, _) => "It is not known whether the code was sent for review",
+                (false, true) => "The code was not sent for review",
+                (false, false) => "Part of the code was not sent for review",
             };
             let join = |text: fn(&Unsent) -> &str| {
                 format!(
-                    "{what} was not sent for review: {}",
+                    "{what}: {}",
                     problems.iter().map(text).collect::<Vec<_>>().join("; ")
                 )
             };
             Err(Unsent {
                 thread: join(|problem| &problem.thread),
                 agent: join(|problem| &problem.agent),
+                unknown,
             })
         }
     };
@@ -2632,6 +2638,7 @@ fn not_raised(repository: &Repository, delivered: &Delivered, why: &str, detail:
     Unsent {
         thread: say(cut(why, 400)),
         agent: say(detail),
+        unknown: false,
     }
 }
 
@@ -2639,10 +2646,15 @@ fn not_raised(repository: &Repository, delivered: &Delivered, why: &str, detail:
 /// error text when Studio gave none.
 fn refused(repository: &Repository, delivered: &Delivered, error: &anyhow::Error) -> Unsent {
     match error.downcast_ref::<crate::client::CapabilityError>() {
-        Some(refused) => not_raised(repository, delivered, refused.reason(), &refused.message),
-        None => {
-            let why = "Studio did not answer";
-            not_raised(repository, delivered, why, &format!("{why}: {error:#}"))
+        Some(refused) if !refused.says_nothing() => {
+            not_raised(repository, delivered, refused.reason(), &refused.message)
+        }
+        _ => {
+            let why = "Hamster did not answer";
+            Unsent {
+                unknown: true,
+                ..not_raised(repository, delivered, why, &format!("{why}: {error:#}"))
+            }
         }
     }
 }
@@ -2764,6 +2776,7 @@ async fn offered<E: Effects>(effects: &E, report: &Report) -> Result<Vec<Reposit
             Unsent {
                 thread: what.into(),
                 agent: format!("{what}: {error:#}"),
+                unknown: false,
             }
         })
 }
@@ -2979,12 +2992,13 @@ async fn after<E: Effects>(
                 format!(
                     "The checkout {} is not on this thread's branch {branch}, which has pushed work that \
                  is not on the base branch. The checks ran without that work. Switch to {branch}. \
+                 If your new work is on another branch, move it to this thread's branch. \
                  If the base branch already has all of it, leave this repository out of the report.",
                     delivered.path
                 ),
             ),
             Err(error) => (
-                "The work is not published yet",
+                "The pushed work could not be checked",
                 format!("The work cannot be completed yet: {error:#}."),
             ),
         };
@@ -3102,8 +3116,12 @@ async fn after<E: Effects>(
     if let Err(unsent) = &raised.changes {
         // First, so that no one reads finished work that waits for a review nobody was asked for.
         report.summary = format!("{}.\n\n{}", unsent.thread, report.summary.trim());
+        let what = match unsent.unknown {
+            true => "it is not known whether the code was sent for review",
+            false => "the code was not sent for review",
+        };
         next = format!(
-            "The checks passed, but the code was not sent for review: changeProblem says why. Do not call the work complete. Suspend with knowledge_files action suspend, then tell the member this first.{}",
+            "The checks passed, but {what}: changeProblem says why. Do not call the work complete. Suspend with knowledge_files action suspend, then tell the member this first.{}",
             next.strip_prefix(COMPLETE).unwrap_or_default()
         );
     }
@@ -3534,7 +3552,14 @@ impl Effects for Sandbox {
 
     async fn left_branch(&self, checkout: &Path) -> anyhow::Result<Option<String>> {
         match crate::minion::binding()?.and_then(|binding| binding.thread_id) {
-            Some(thread) => crate::source_checkout::left_branch(checkout, thread).await,
+            // A short fault of the remote is not for the session to fix.
+            Some(thread) => match crate::source_checkout::left_branch(checkout, thread).await {
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    crate::source_checkout::left_branch(checkout, thread).await
+                }
+                found => found,
+            },
             None => Ok(None),
         }
     }
