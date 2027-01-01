@@ -14,11 +14,11 @@ mod turn;
 use crate::error::{AppError, AppResult};
 pub use admin::router;
 pub use admin::{
-    GrantInput, ProjectInput, RenameInput, UnitInput, change_group_membership_as,
+    GrantInput, ProjectInput, RESTORE_REFUSED, RenameInput, UnitInput, change_group_membership_as,
     change_membership_as, create_grant_as, create_project_in_tx, create_unit_in_tx,
     name as resource_name, remove_grant_as, rename_in_tx,
 };
-pub(crate) use admin::{InvitedRestore, SET_MEMBERSHIP_ACTIVE, restore_invited_in_tx};
+pub(crate) use admin::{InvitedRestore, restore_invited_in_tx};
 pub use invited_access::{InvitedAccess, parse_tier, tier_name};
 pub use people_access::{
     LISTING_STATEMENT_TIMEOUT, MEMBER_ACCESS, MemberListing, listing_failure, listing_snapshot,

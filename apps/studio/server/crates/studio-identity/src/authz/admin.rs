@@ -801,7 +801,9 @@ async fn move_resource(
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(AppError::NotFound)?;
+    // Work under a private conversation would be out of every admin's reach.
     if kind == "organization"
+        || parent_kind == "conversation"
         || ((kind == "business_unit" || kind == "project")
             && !["organization", "business_unit"].contains(&parent_kind.as_str()))
     {
@@ -885,10 +887,13 @@ async fn change_membership(
     change_membership_as(&s, u.user_id, org, user, input.active).await?;
     Ok(Json(json!({"ok":true})))
 }
+/// An admin's refused restore. It names nothing the person has access to.
+pub const RESTORE_REFUSED: &str = "You cannot restore this person. They have access that you cannot give, for example to a private project. Ask another admin to restore them.";
 /// Suspend or restore `user`'s membership as `actor`, an organization admin. Restoring also
-/// needs delegation of each grant stored for `user` at that moment. Settings > People and the
-/// actor's agent both use it. Someone who is not a member of `org` is `NotFound`; a membership
-/// already as asked changes nothing.
+/// needs delegation of the access it gives back (`RESTORABLE`). Settings > People, the
+/// identity API and the actor's agent all use it. Someone who is not a member of `org` is
+/// `NotFound`; a membership already as asked changes nothing, and is answered before the
+/// member's access is looked at, so the answer tells nothing about it.
 pub async fn change_membership_as(
     s: &AppState,
     actor: Uuid,
@@ -904,9 +909,6 @@ pub async fn change_membership_as(
     s.authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
-    if active {
-        require_restore_delegation(s, &mut tx, actor, org, user).await?;
-    }
     let current: Option<bool> =
         sqlx::query_scalar("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2")
             .bind(org)
@@ -917,6 +919,13 @@ pub async fn change_membership_as(
         None => return Err(AppError::NotFound),
         Some(current) if current == active => return Ok(()),
         Some(_) => {}
+    }
+    if active {
+        let delegates = require_restore_delegation(&mut tx, actor, org, user).await;
+        delegates.map_err(|error| match error {
+            AppError::Forbidden => AppError::ForbiddenBecause(RESTORE_REFUSED.into()),
+            error => error,
+        })?;
     }
     set_membership_active(&mut tx, actor, org, user, active).await?;
     tx.commit().await?;
@@ -965,7 +974,7 @@ pub(crate) async fn restore_invited_in_tx(
         ));
     }
     manages?;
-    let delegates = require_restore_delegation(s, &mut *tx, sender, org, user).await;
+    let delegates = require_restore_delegation(&mut *tx, sender, org, user).await;
     if let Err(AppError::Forbidden) = delegates {
         return Ok(InvitedRestore::Refused(
             "sender may not pass on the member's access",
@@ -975,23 +984,42 @@ pub(crate) async fn restore_invited_in_tx(
     set_membership_active(&mut *tx, sender, org, user, true).await?;
     Ok(InvitedRestore::Restored)
 }
-/// Restoring `user` needs `actor`'s delegation of each grant stored for them.
+/// Whether `$3` may delegate the access that restoring `$2` in organization `$1` gives back:
+/// each live grant to them or their groups, as `require_delegation_in_tx` asks it, except that
+/// an archived project counts as an open one. The automatic owner grants on a private
+/// conversation the member created are left out: nobody else gave them, and no admin could.
+/// An unknown answer refuses. It takes no lock, so run it under `lock_org`.
+const RESTORABLE: &str = "WITH held AS MATERIALIZED (\
+   SELECT DISTINCT g.resource_id,g.role_id FROM authz_grants g \
+   JOIN resources res ON res.org_id=g.org_id AND res.id=g.resource_id \
+   WHERE g.org_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now()) \
+   AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND g.subject_id IN \
+     (SELECT gm.group_id FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2)) \
+   AND (g.subject_type='user' AND g.source IN ('owner_authored','owner_cap','owner_delegate') \
+     AND res.kind='conversation' AND res.private AND res.creator_id=$2) IS NOT TRUE\
+ ), needed AS MATERIALIZED (\
+   SELECT DISTINCT h.resource_id,n.action,n.delegation FROM held h \
+   JOIN authz_roles r ON r.org_id=$1 AND r.id=h.role_id CROSS JOIN LATERAL (\
+     SELECT a AS action,true AS delegation FROM unnest(r.actions) a \
+     WHERE NOT (a='manage_org' AND r.tier IS NOT NULL AND h.resource_id<>$1) \
+     UNION ALL VALUES ('delegate',true),('manage_access',false)) n\
+ ) SELECT NOT EXISTS(SELECT 1 FROM needed WHERE \
+   authz_permission_valid($1,$3,resource_id,action,delegation,ARRAY[]::uuid[]) IS NOT TRUE)";
+
+/// `Forbidden` unless `actor` may give back what restoring `user` gives back (`RESTORABLE`).
 async fn require_restore_delegation(
-    s: &AppState,
     tx: &mut PgConnection,
     actor: Uuid,
     org: Uuid,
     user: Uuid,
 ) -> AppResult<()> {
-    let grants=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
-    for grant in grants {
-        let resource: Uuid = grant.get("resource_id");
-        let actions = delegated_actions(grant.get("actions"), grant.get("tier"), resource == org);
-        s.authz
-            .require_delegation_in_tx(&mut *tx, actor, org, resource, &actions)
-            .await?;
-    }
-    Ok(())
+    let restorable: bool = sqlx::query_scalar(RESTORABLE)
+        .bind(org)
+        .bind(user)
+        .bind(actor)
+        .fetch_one(&mut *tx)
+        .await?;
+    restorable.then_some(()).ok_or(AppError::Forbidden)
 }
 /// Suspends or restores a membership that is not yet as asked, keeping an admin and writing
 /// the `membership.status` audit entry.
@@ -1025,7 +1053,7 @@ async fn set_membership_active(
 }
 /// Sets a membership's `active` (`$3`), stamping when it was suspended and clearing that on
 /// restore. An accepted invitation restores only a suspension from before it was issued.
-pub(crate) const SET_MEMBERSHIP_ACTIVE: &str = "UPDATE memberships SET active=$3,\
+const SET_MEMBERSHIP_ACTIVE: &str = "UPDATE memberships SET active=$3,\
     suspended_at=CASE WHEN $3 THEN NULL WHEN active THEN now() ELSE suspended_at END \
     WHERE org_id=$1 AND user_id=$2";
 

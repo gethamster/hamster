@@ -2727,14 +2727,68 @@ async fn postgres_suspension_rules() -> anyhow::Result<()> {
             suspended["structuredContent"]["active"], false,
             "{suspended}"
         );
-        let refused = update_as(&state, &manager, format!("members/{target}/restoration")).await?;
+        let restoration = format!("members/{target}/restoration");
+        let refused = update_as(&state, &manager, restoration.clone()).await?;
         let error = &refused["structuredContent"]["error"];
         assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(error["message"], crate::authz::RESTORE_REFUSED, "{refused}");
+        assert_eq!(
+            error["recovery"],
+            "Nothing changed. Do not retry. Tell the person what the message says.",
+            "{refused}"
+        );
+        // Someone who is not an admin reads the general sentence.
+        let refused = update_as(&state, &reader, restoration).await?;
+        let error = &refused["structuredContent"]["error"];
         assert_eq!(
             error["message"], "You do not have access to this action.",
             "{refused}"
         );
         assert!(!membership_active(&pool, &teammate).await?);
+        Ok(())
+    })
+    .await
+}
+
+/// An admin's agent restores a member after a conversation that Studio itself created, so the
+/// restore rule and the grants of a new conversation keep fitting together. A connection that
+/// does not cover every open project cannot restore.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_restoration_after_a_private_conversation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_restore_private", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let (org, project, target) = (owner.org_id, owner.project_id, teammate.actor_id);
+        // SAFETY: the database suite runs each test in its own process.
+        unsafe {
+            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"rev"}}).to_string());
+        }
+        let conversation = crate::integrations::conversations::ensure(
+            &state, target, org, None, Some(project), "restore-test",
+        )
+        .await?;
+        update_as(&state, &owner, format!("members/{target}/suspension")).await?;
+        let restoration = format!("members/{target}/restoration");
+
+        let uncovered = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'project',$3)")
+            .bind(uncovered).bind(org).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Uncovered','uncovered')")
+            .bind(uncovered).bind(org).execute(&pool).await?;
+        let refused = update_as(&state, &owner, restoration.clone()).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["message"], people::NARROW, "{refused}");
+        assert!(!membership_active(&pool, &teammate).await?);
+
+        sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1").bind(uncovered).execute(&pool).await?;
+        let restored = update_as(&state, &owner, restoration).await?;
+        assert_eq!(restored["structuredContent"]["active"], true, "{restored}");
+        state.authz.check(target, org, conversation, "comment").await?;
+        let opened = state.authz.check(owner.actor_id, org, conversation, "read").await;
+        assert!(matches!(opened, Err(AppError::Forbidden)), "{opened:?}");
         Ok(())
     })
     .await
@@ -3186,15 +3240,24 @@ async fn postgres_refusal_recovery() -> anyhow::Result<()> {
         )
         .await?;
 
-        for (verb, path) in [
-            ("update", format!("members/{user}/restoration")),
-            ("create", format!("members/{user}/groups?group={admins}")),
-            ("update", format!("members/{user}/groups/{admins}/removal")),
+        let told = "Nothing changed. Do not retry. Tell the person what the message says.";
+        for (verb, path, recovery) in [
+            ("update", format!("members/{user}/restoration"), told),
+            (
+                "create",
+                format!("members/{user}/groups?group={admins}"),
+                "",
+            ),
+            (
+                "update",
+                format!("members/{user}/groups/{admins}/removal"),
+                "",
+            ),
         ] {
             let refused = path_call(&state, &manager, verb, path.clone()).await?;
             let error = &refused["structuredContent"]["error"];
             assert_eq!(error["code"], "forbidden", "{path}: {refused}");
-            assert_eq!(error["recovery"], "", "{path}: {refused}");
+            assert_eq!(error["recovery"], recovery, "{path}: {refused}");
         }
 
         let reader = viewer(&state, &owner, "Reader").await?;

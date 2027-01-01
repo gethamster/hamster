@@ -156,6 +156,77 @@ impl Fixture {
         Ok((user, grant))
     }
 
+    /// A grant as it is stored, without the checks of `create_grant_as`.
+    async fn store(
+        &self,
+        subject: (&str, Uuid),
+        resource: Uuid,
+        tier: i16,
+        source: &str,
+    ) -> anyhow::Result<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,$4,$5,$6,'allow',$7)")
+            .bind(id).bind(self.org).bind(resource).bind(subject.0).bind(subject.1)
+            .bind(self.role(tier)).bind(source).execute(&self.state.pool).await?;
+        Ok(id)
+    }
+
+    /// An Admin through the account site, so the role depends on nobody else's.
+    async fn admin(&self) -> anyhow::Result<Uuid> {
+        let user = self.member().await?;
+        self.store(("user", user), self.org, ADMIN_TIER, "tenant_identity")
+            .await?;
+        Ok(user)
+    }
+
+    async fn contributor(&self) -> anyhow::Result<Uuid> {
+        let user = self.member().await?;
+        self.grant(self.owner, user, self.org, CONTRIBUTOR_TIER)
+            .await?;
+        Ok(user)
+    }
+
+    async fn new_project(&self, private: bool) -> anyhow::Result<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'project',$3,$4)")
+            .bind(id).bind(self.org).bind(private).bind(self.owner).execute(&self.state.pool).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$3)")
+            .bind(id)
+            .bind(self.org)
+            .bind(format!("project-{id}"))
+            .execute(&self.state.pool)
+            .await?;
+        Ok(id)
+    }
+
+    /// A private conversation of `user` about the fixture's project, with its owner grants.
+    async fn conversation(&self, user: Uuid) -> anyhow::Result<Uuid> {
+        let id = Uuid::new_v4();
+        let mut tx = self.state.pool.begin().await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+            .bind(id).bind(self.org).bind(self.project).bind(user).execute(&mut *tx).await?;
+        self.state
+            .authz
+            .grant_owner_in_tx(&mut tx, self.org, id, user)
+            .await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    async fn suspend(&self, actor: Uuid, user: Uuid) -> AppResult<()> {
+        change_membership_as(&self.state, actor, self.org, user, false).await
+    }
+
+    async fn restore(&self, actor: Uuid, user: Uuid) -> AppResult<()> {
+        change_membership_as(&self.state, actor, self.org, user, true).await
+    }
+
+    /// Suspends `user` as the owner; the sentence `actor` reads for restoring them.
+    async fn restored_by(&self, actor: Uuid, user: Uuid) -> anyhow::Result<String> {
+        self.suspend(self.owner, user).await?;
+        Ok(answer(self.restore(actor, user).await))
+    }
+
     /// Send a JSON request through the admin routes as `actor`, with a real browser session.
     async fn send(
         &self,
@@ -215,6 +286,14 @@ impl Fixture {
         Ok(allowed)
     }
 }
+
+fn answer(result: AppResult<()>) -> String {
+    result.map_or_else(|error| error.to_string(), |()| "restored".into())
+}
+
+/// What an admin reads when a restore would give back access they may not give.
+const CANNOT_GIVE: &str = "You cannot restore this person. They have access that you cannot give, for example to a private project. Ask another admin to restore them.";
+const NO_ACCESS: &str = "You do not have access to this action.";
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
@@ -420,32 +499,354 @@ async fn postgres_the_last_admin_stays() -> anyhow::Result<()> {
 async fn postgres_an_admin_restores_a_member_with_a_private_conversation() -> anyhow::Result<()> {
     studio_db::test_util::isolated("tier_restore_private", |pool| async move {
         let f = Fixture::new(pool.clone()).await?;
-        let member = f.member().await?;
-        f.grant(f.owner, member, f.org, CONTRIBUTOR_TIER).await?;
-        // Without a private conversation the same admin suspends and restores the member.
-        change_membership_as(&f.state, f.owner, f.org, member, false).await?;
-        change_membership_as(&f.state, f.owner, f.org, member, true).await?;
-        assert!(f.allows(member, f.thread, "edit").await?);
-
-        // A conversation as `integrations::conversations` creates one outside a thread.
-        let conversation = Uuid::new_v4();
-        let mut tx = pool.begin().await?;
-        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'conversation',true,$3)")
-            .bind(conversation).bind(f.org).bind(member).execute(&mut *tx).await?;
-        f.state
-            .authz
-            .grant_owner_in_tx(&mut tx, f.org, conversation, member)
-            .await?;
-        tx.commit().await?;
-        assert!(f.allows(member, conversation, "comment").await?);
-
-        change_membership_as(&f.state, f.owner, f.org, member, false).await?;
-        assert!(!f.allows(member, conversation, "read").await?);
-        let restored = change_membership_as(&f.state, f.owner, f.org, member, true).await;
-        assert!(restored.is_ok(), "the admin who suspended restores: {restored:?}");
+        let member = f.contributor().await?;
+        assert_eq!(f.restored_by(f.owner, member).await?, "restored");
+        let conversation = f.conversation(member).await?;
+        assert_eq!(f.restored_by(f.owner, member).await?, "restored");
         assert!(f.allows(member, conversation, "comment").await?);
         for action in ["read", "comment", "manage_access"] {
             assert!(!f.allows(f.owner, conversation, action).await?, "{action}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A restore gives back only what the admin could give: each person is suspended and then
+/// restored by `admin`, who has no role of their own on any project, or by `lowered`, an Admin
+/// who is Read only on the fixture's project.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_restore_gives_back_only_what_the_admin_could_give() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_restore_rule", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let (admin, lowered, denied) = (f.admin().await?, f.admin().await?, f.admin().await?);
+        f.store(("user", lowered), f.project, READ_ONLY_TIER, TIER_SOURCE)
+            .await?;
+        let deny = f
+            .store(("user", denied), f.project, READ_ONLY_TIER, "explicit")
+            .await?;
+        sqlx::query("UPDATE authz_grants SET effect='deny' WHERE id=$1")
+            .bind(deny)
+            .execute(&pool)
+            .await?;
+        let hidden = f.new_project(true).await?;
+        let inside = f.admin().await?;
+        f.store(("user", inside), hidden, ADMIN_TIER, TIER_SOURCE)
+            .await?;
+        let archived = f.new_project(false).await?;
+        let mut seen = Vec::new();
+
+        let other = f.conversation(f.contributor().await?).await?;
+        let expired = f.contributor().await?;
+        let id = f
+            .store(("user", expired), other, CONTRIBUTOR_TIER, "participant")
+            .await?;
+        seen.push((
+            "live grant on another's conversation",
+            f.restored_by(admin, expired).await?,
+            CANNOT_GIVE,
+        ));
+        sqlx::query("UPDATE authz_grants SET expires_at=now()-interval '1 hour' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        seen.push((
+            "the same, expired",
+            f.restored_by(admin, expired).await?,
+            "restored",
+        ));
+
+        let zoe = f.contributor().await?;
+        let mut tx = pool.begin().await?;
+        f.state
+            .authz
+            .grant_owner_in_tx(&mut tx, f.org, other, zoe)
+            .await?;
+        tx.commit().await?;
+        seen.push((
+            "owner grants on another's conversation",
+            f.restored_by(admin, zoe).await?,
+            CANNOT_GIVE,
+        ));
+
+        let past = f.contributor().await?;
+        f.store(("user", past), archived, CONTRIBUTOR_TIER, TIER_SOURCE)
+            .await?;
+        f.store(("user", lowered), archived, READ_ONLY_TIER, TIER_SOURCE)
+            .await?;
+        sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+            .bind(archived)
+            .execute(&pool)
+            .await?;
+        seen.push((
+            "archived project, admin lowered there",
+            f.restored_by(lowered, past).await?,
+            CANNOT_GIVE,
+        ));
+        seen.push((
+            "archived project",
+            f.restored_by(admin, past).await?,
+            "restored",
+        ));
+
+        let direct = f.contributor().await?;
+        f.store(("user", direct), f.project, CONTRIBUTOR_TIER, TIER_SOURCE)
+            .await?;
+        seen.push((
+            "project, admin lowered there",
+            f.restored_by(lowered, direct).await?,
+            CANNOT_GIVE,
+        ));
+        seen.push((
+            "project, admin denied there",
+            f.restored_by(denied, direct).await?,
+            CANNOT_GIVE,
+        ));
+        seen.push(("project", f.restored_by(admin, direct).await?, "restored"));
+
+        let author = f.contributor().await?;
+        let mut tx = pool.begin().await?;
+        f.state
+            .authz
+            .grant_owner_in_tx(&mut tx, f.org, f.thread, author)
+            .await?;
+        tx.commit().await?;
+        seen.push((
+            "own shared thread, admin lowered there",
+            f.restored_by(lowered, author).await?,
+            CANNOT_GIVE,
+        ));
+
+        let secret = f.contributor().await?;
+        f.store(("user", secret), hidden, CONTRIBUTOR_TIER, TIER_SOURCE)
+            .await?;
+        seen.push((
+            "private project, admin outside",
+            f.restored_by(admin, secret).await?,
+            CANNOT_GIVE,
+        ));
+        seen.push((
+            "private project, admin inside",
+            f.restored_by(inside, secret).await?,
+            "restored",
+        ));
+
+        // The group gets its role on the project while the person is suspended.
+        let grouped = f.contributor().await?;
+        let group = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Team')")
+            .bind(group)
+            .bind(f.org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(f.org)
+            .bind(group)
+            .bind(grouped)
+            .execute(&pool)
+            .await?;
+        f.suspend(f.owner, grouped).await?;
+        f.store(("group", group), f.project, CONTRIBUTOR_TIER, TIER_SOURCE)
+            .await?;
+        seen.push((
+            "group, admin lowered there",
+            answer(f.restore(lowered, grouped).await),
+            CANNOT_GIVE,
+        ));
+        seen.push(("group", answer(f.restore(admin, grouped).await), "restored"));
+
+        // Someone who is not an admin reads the old sentence, and learns nothing new.
+        f.suspend(f.owner, secret).await?;
+        seen.push((
+            "by a Contributor",
+            answer(f.restore(direct, secret).await),
+            NO_ACCESS,
+        ));
+        seen.push((
+            "by themselves",
+            f.restored_by(inside, inside).await?,
+            NO_ACCESS,
+        ));
+
+        seen.retain(|(_, got, expected)| got != expected);
+        assert!(seen.is_empty(), "case, answer, expected: {seen:#?}");
+        Ok(())
+    })
+    .await
+}
+
+/// "Restore" of someone who is not suspended changes nothing and says nothing about them.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_restoring_an_active_member_tells_nothing() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_restore_probe", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let (admin, plain, secret) = (
+            f.admin().await?,
+            f.contributor().await?,
+            f.contributor().await?,
+        );
+        let hidden = f.new_project(true).await?;
+        f.store(("user", secret), hidden, CONTRIBUTOR_TIER, TIER_SOURCE)
+            .await?;
+        assert_eq!(answer(f.restore(admin, plain).await), "restored");
+        assert_eq!(answer(f.restore(admin, secret).await), "restored");
+        let stranger = f.restore(admin, Uuid::new_v4()).await;
+        assert!(matches!(stranger, Err(AppError::NotFound)), "{stranger:?}");
+        Ok(())
+    })
+    .await
+}
+
+/// Work under a private conversation would be out of every admin's reach, and a restore of
+/// the conversation's owner would give it back unseen.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_work_does_not_move_under_a_conversation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_move_conversation", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let conversation = f.conversation(f.owner).await?;
+        let path = format!(
+            "/api/v1/admin/organizations/{}/resources/{}/parent",
+            f.org, f.thread
+        );
+        let (status, body) = f
+            .send(
+                f.owner,
+                Method::POST,
+                &path,
+                json!({"parentId": conversation}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "Invalid security parent.", "{body}");
+        let parent: Uuid = sqlx::query_scalar("SELECT parent_id FROM resources WHERE id=$1")
+            .bind(f.thread)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(parent, f.project);
+        Ok(())
+    })
+    .await
+}
+
+/// A restore waits for an access change that holds the organization, and then sees it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_restore_sees_a_project_made_private_while_it_waits() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_restore_race", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let (admin, member) = (f.admin().await?, f.contributor().await?);
+        f.store(("user", member), f.project, CONTRIBUTOR_TIER, TIER_SOURCE)
+            .await?;
+        f.suspend(admin, member).await?;
+        let mut tx = pool.begin().await?;
+        lock_organization(&mut tx, f.org).await?;
+        sqlx::query("UPDATE resources SET private=true WHERE id=$1")
+            .bind(f.project)
+            .execute(&mut *tx)
+            .await?;
+        let (state, org) = (f.state.clone(), f.org);
+        let restore =
+            tokio::spawn(
+                async move { change_membership_as(&state, admin, org, member, true).await },
+            );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!restore.is_finished(), "the restore waits");
+        tx.commit().await?;
+        assert_eq!(answer(restore.await?), CANNOT_GIVE);
+        Ok(())
+    })
+    .await
+}
+
+/// The identity API keeps the last admin and restores only whom People restores. Ana made Ben
+/// an Admin, so without her he is none.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_the_identity_api_follows_the_people_rules() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_identity_api", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let set = |actor: Uuid, user: Uuid, active: bool| {
+            let (state, org) = (f.state.clone(), f.org);
+            async move {
+                let request = Request::post(format!("/api/v1/identity/{org}/users/{user}/active"))
+                    .header("content-type", "application/json")
+                    .extension(crate::auth::AgentPerson::of(actor))
+                    .body(Body::from(json!({"active": active}).to_string()))?;
+                let router = crate::auth::identity_admin::router().with_state(state);
+                anyhow::Ok(router.oneshot(request).await?.status())
+            }
+        };
+        // Studio reads its sign-in service from the environment, so the rules run in a child
+        // process that has one. Without one there are no such accounts to change.
+        if std::env::var_os("STUDIO_ZITADEL_API_URL").is_none() {
+            let unconfigured = set(f.owner, f.contributor().await?, false).await?;
+            assert_eq!(unconfigured, StatusCode::SERVICE_UNAVAILABLE);
+            let test = "authz::tier_smoke::postgres_the_identity_api_follows_the_people_rules";
+            let child = tokio::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", test, "--ignored", "--nocapture"])
+                .env("STUDIO_OIDC_ISSUER", "https://identity.example.test")
+                .env("STUDIO_ZITADEL_API_URL", "https://identity.example.test")
+                .env("STUDIO_OIDC_CLIENT_ID", "fixture-client")
+                .env("STUDIO_ZITADEL_ORG_ID", "fixture-org")
+                .output()
+                .await?;
+            let output = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && output.contains("1 passed"),
+                "{output}{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return Ok(());
+        }
+        let (ana, ben) = (f.owner, f.member().await?);
+        f.grant(ana, ben, f.org, ADMIN_TIER).await?;
+        assert_eq!(set(ben, ana, false).await?, StatusCode::CONFLICT);
+        assert!(f.allows(ana, f.org, "manage_org").await?);
+
+        let (admin, member) = (f.admin().await?, f.contributor().await?);
+        let hidden = f.new_project(true).await?;
+        f.store(("user", member), hidden, CONTRIBUTOR_TIER, TIER_SOURCE)
+            .await?;
+        assert_eq!(set(admin, member, false).await?, StatusCode::OK);
+        assert_eq!(set(admin, member, true).await?, StatusCode::FORBIDDEN);
+        assert!(!f.allows(member, hidden, "read").await?);
+        Ok(())
+    })
+    .await
+}
+
+/// A member who shared their private conversation with the admin: that access stops with the
+/// suspension and comes back with the restore, exactly as it was and no more. To refuse such a
+/// restore instead, expect `CANNOT_GIVE` and no access after it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_restore_brings_back_what_the_member_shared_with_the_admin() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("tier_restore_shared", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let (admin, noa) = (f.admin().await?, f.admin().await?);
+        let conversation = f.conversation(noa).await?;
+        let reader = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Reader',ARRAY['read'])",
+        )
+        .bind(reader)
+        .bind(f.org)
+        .execute(&pool)
+        .await?;
+        f.give(noa, admin, conversation, reader, false).await?;
+        assert!(f.allows(admin, conversation, "read").await?);
+        f.suspend(admin, noa).await?;
+        assert!(!f.allows(admin, conversation, "read").await?);
+
+        let (restored, reads_again) = ("restored", true);
+        assert_eq!(answer(f.restore(admin, noa).await), restored);
+        assert_eq!(f.allows(admin, conversation, "read").await?, reads_again);
+        for action in ["comment", "edit", "manage_access"] {
+            assert!(!f.allows(admin, conversation, action).await?, "{action}");
         }
         Ok(())
     })
