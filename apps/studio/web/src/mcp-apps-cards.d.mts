@@ -20,7 +20,7 @@ export type DecisionReceipt = { id: string; action: string; actor: string; at: s
 export type DecisionCard = {
   kind: "decision";
   project: string;
-  document: { id: string; title: string; typeLabel: string; standing: string; rationale: string; appliesTo: string[]; body: string; status: string; studioUrl: string };
+  document: { id: string; title: string; typeLabel: string; standing: string; rationale: string; appliesTo: string[]; body: string; linkWarning: string; status: string; studioUrl: string };
   links: DecisionLink[];
   receipts: DecisionReceipt[];
   proposedBy: Person | null;

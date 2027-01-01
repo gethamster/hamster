@@ -164,6 +164,9 @@ pub(super) async fn form(
     if !compared && !body.trim().is_empty() {
         blocks.push(section(body.trim()));
     }
+    if let Some(warning) = word(&doc["linkWarning"]) {
+        blocks.push(section(warning));
+    }
     let mut options = vec![option("Accept", "accept")];
     let mut cloud = None;
     let mut local = false;

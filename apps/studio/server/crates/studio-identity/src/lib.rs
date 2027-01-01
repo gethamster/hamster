@@ -4,6 +4,7 @@
 pub mod agent_access;
 pub mod auth;
 pub mod authz;
+pub mod chat_links;
 pub mod coding_subscriptions;
 pub mod config;
 pub mod sandbox_access;

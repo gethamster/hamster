@@ -255,6 +255,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
   const standing = textOf(card.data?.standing);
   const rationale = textOf(card.data?.rationale) ?? card.summary?.trim();
   const path = textOf(card.data?.path);
+  const linkWarning = textOf(card.data?.linkWarning);
 
   const acceptTarget = decisionActionTarget(card, "accept");
   const rejectTarget = decisionActionTarget(card, "reject");
@@ -423,6 +424,7 @@ export function DecisionCard({ card, projectId }: { card: Descriptor; projectId?
           <div className="text-xs font-medium text-muted-foreground">[{projectName}]</div>
         )}
         {rationale && <p className="text-xs leading-relaxed text-muted-foreground">{rationale}</p>}
+        {canAct && acceptTarget && linkWarning && <p className="text-xs wrap-anywhere">{linkWarning}</p>}
         {canAct && choices && !confirmingReject &&
           <DecisionBuildActions choices={choices} disabled={busyAction !== null} onBuild={build => void submitDecision("accept", build)} />}
         {buildStatus && <p className="text-xs text-muted-foreground" role="status">{buildStatus}</p>}

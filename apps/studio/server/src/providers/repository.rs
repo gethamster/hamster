@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn projection(row: &PgRow, can_manage: bool) -> Value {
-    json!({"capability":match row.get::<String,_>("library_id").as_str(){"tailcat"=>"network","dagger"=>"build","our-git"=>"source",_=>"inference"},"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"method":row.get::<String,_>("method"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"configuration":row.get::<Value,_>("public_config"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected"),"revision":row.get::<i64,_>("revision"),"canManage":can_manage,"reconnect":row.get::<Option<String>,_>("legacy_kind").is_some()})
+    json!({"capability":match row.get::<String,_>("library_id").as_str(){"tailcat"=>"network","dagger"=>"build","our-git"=>"source",_=>"inference"},"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"method":row.get::<String,_>("method"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"configuration":row.get::<Value,_>("public_config"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected"),"revision":row.get::<i64,_>("revision"),"canManage":can_manage,"reconnect":row.get::<Option<String>,_>("legacy_kind").is_some(),"unused":(!super::used_for_coding(&row.get::<String,_>("library_id"))).then_some(super::CURSOR_UNUSED)})
 }
 pub(super) async fn can_manage(
     state: &AppState,
@@ -86,9 +86,13 @@ pub(crate) async fn authorize_credential(
 const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id NOT IN ('our-git','tailcat','dagger') AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=sandbox.org) OR (scope='personal' AND owner_user_id=sandbox.actor))";
 /// The one sandbox of `$2` (organization) and `$3` (actor), for `SANDBOX_CONNECTIONS`.
 const ONE_SANDBOX: &str = "(SELECT $2::uuid AS org,$3::uuid AS actor) sandbox";
-/// A coding subscription a sandbox can build with: Claude, Codex or Cursor signed in by subscription.
-const CODING_SUBSCRIPTION: &str =
-    "method='subscription' AND library_id IN ('claude-code','codex','cursor')";
+/// A coding subscription a sandbox can build with: Claude or Codex signed in by subscription, and
+/// Cursor while delivery uses it.
+const CODING_SUBSCRIPTION: &str = if system_identity::CURSOR_CODING {
+    "method='subscription' AND library_id IN ('claude-code','codex','cursor')"
+} else {
+    "method='subscription' AND library_id IN ('claude-code','codex')"
+};
 
 /// Which of these `(organization, actor)` thread sandboxes receive an active coding
 /// subscription, in one statement. Uses the same rule as [`selected`], so attention matches
@@ -107,8 +111,7 @@ pub(crate) async fn coding_subscriptions<'a>(
     Ok(sqlx::query_as(&format!("SELECT sandbox.org,sandbox.actor FROM unnest($2::uuid[],$3::uuid[]) sandbox(org,actor) WHERE EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND {CODING_SUBSCRIPTION})"))
         .bind(tenant).bind(orgs).bind(actors).fetch_all(executor).await?.into_iter().collect())
 }
-/// The coding subscriptions the sandbox of `org` and `actor` builds with, by provider: claude,
-/// codex or cursor, as `update providers/subscription` names them.
+/// The coding subscriptions the sandbox of `org` and `actor` builds with, by provider, as `update providers/subscription` names them.
 pub(crate) async fn coding_subscription_providers(
     pool: &sqlx::PgPool,
     org: Uuid,

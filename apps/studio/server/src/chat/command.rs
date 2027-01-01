@@ -423,6 +423,14 @@ pub(crate) async fn set_default_project(
     project_id: Uuid,
 ) -> AppResult<bool> {
     let mut tx = pool.begin().await?;
+    // The link before its connection, as `link::end` and a link's extension lock them: the other
+    // order deadlocks with them.
+    sqlx::query(
+        "SELECT 1 FROM chat_links WHERE connection_id = $1 AND revoked_at IS NULL FOR UPDATE",
+    )
+    .bind(connection_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO agent_connection_projects(connection_id, org_id, project_id) \
          SELECT id, org_id, project_id FROM agent_connections \

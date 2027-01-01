@@ -1603,8 +1603,7 @@ fn personal_inference_models(read: &mut Value) {
         .as_object_mut()
         .and_then(|settings| settings.remove("providers"))
         .unwrap_or_default();
-    let connected: Vec<&str> = crate::providers::SUBSCRIPTIONS
-        .into_iter()
+    let connected: Vec<&str> = crate::providers::offered()
         .filter(|(_, library, _)| {
             providers["connections"]
                 .as_array()
@@ -3312,7 +3311,7 @@ fn stays_with_person(origin: &str, page: &Page, value: &Value) -> Option<String>
             "Connect or reconnect GitHub with update github/account. Done on the page: creating a Git token, which is shown once, and revoking one or disconnecting GitHub, which reaches the person's other organizations."
         }
         (Scope::Personal, "agents/connections") => {
-            "Done on the page: adding an agent, changing its projects, a new token, and a webhook's address or single test."
+            "Done on the page: adding an agent, changing its projects, a new token, a webhook's address or single test, and disconnecting a linked Slack account."
         }
         (Scope::Instance, "alerts") => {
             "Done on the page: adding, replacing or removing a destination, a first alert on an unused destination, and alerts that notify an agent."

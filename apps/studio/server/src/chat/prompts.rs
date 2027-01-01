@@ -399,6 +399,7 @@ fn proposal_item(data: &Value, document: Uuid) -> Item {
         "title": title,
         "why": reason,
         "quote": data["proposalText"],
+        "linkWarning": data["linkWarning"],
         "source": source,
         "hint": "Or reply with a reason",
     });
@@ -2066,27 +2067,40 @@ async fn insert_or_update_approval(
     })
 }
 
-/// Ends each link whose connection ended (revoked or expired), for a member who did not turn
-/// prompts off. A member who gets direct messages also gets one "link again" prompt for it; on
-/// Home only, Home itself says to link again. The link's own id is the prompt's target, so each
-/// lapse is told once.
-pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
+/// Ends each link whose connection ended, or whose member is no longer one. A member who gets
+/// direct messages also gets one "link again" prompt for it; on Home only, Home itself says to
+/// link again, and a person who is no longer a member is told nothing. The link's own id is the
+/// prompt's target, so each lapse is told once.
+pub(crate) async fn lapse(state: &AppState) -> AppResult<()> {
+    let pool = &state.pool;
     let mut tx = pool.begin().await?;
-    let ended: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(&format!(
-        "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
-         WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND {REACHES} \
-         AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
-         RETURNING l.id,l.install_id,l.external_user_id,{SLACK_OPTED_IN}"
+    let over: Vec<(Uuid, bool)> = sqlx::query_as(&format!(
+        "SELECT l.id,({REACHES} AND {SLACK_OPTED_IN}) FROM chat_links l \
+         JOIN chat_installs i ON i.id=l.install_id JOIN agent_connections c ON c.id=l.connection_id \
+         WHERE l.revoked_at IS NULL AND i.revoked_at IS NULL \
+         AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL \
+           OR NOT authz_member_valid(i.org_id,l.actor_id))"
     ))
     .fetch_all(&mut *tx)
     .await?;
-    let installs: Vec<_> = ended.iter().map(|row| row.1).collect();
-    super::link::audience_changed(&mut tx, &installs).await?;
+    let links: Vec<Uuid> = over.iter().map(|(link, _)| *link).collect();
+    let ended = super::link::end(&mut tx, &links, None).await?;
+    for link in &ended {
+        if link.reason != "suspended" && over.contains(&(link.id, true)) {
+            sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id) VALUES($1,$2,$3,'relink',$4) ON CONFLICT DO NOTHING")
+                .bind(Uuid::new_v4()).bind(link.install_id).bind(&link.external_user_id).bind(link.id)
+                .execute(&mut *tx).await?;
+        }
+    }
     tx.commit().await?;
-    for (link, install, user, _) in ended.into_iter().filter(|(.., opted_in)| *opted_in) {
-        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id) VALUES($1,$2,$3,'relink',$4) ON CONFLICT DO NOTHING")
-            .bind(Uuid::new_v4()).bind(install).bind(user).bind(link)
-            .execute(pool).await?;
+    for link in ended.into_iter().filter(|link| link.reason == "expired") {
+        // Beside the sweep: it can wait for the sign-in service.
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Err(error) = super::link::lost_in_use(&state, &link).await {
+                tracing::warn!(link = %link.id, %error, "expired chat link not checked for use");
+            }
+        });
     }
     Ok(())
 }
@@ -2355,16 +2369,16 @@ async fn post(
         .unwrap_or(&origin)
         .to_owned();
     let (text, section, buttons) = if prompt.kind == "relink" {
-        // A lapsed link: one "link again" message with a new offer.
-        let Some(url) = super::link::offer(state, install.id, &prompt.user, None).await? else {
+        let Some((text, options)) = super::link::ending(state, &install, prompt).await? else {
             close(&state.pool, prompt.id, "closed").await?;
             return Ok(());
         };
-        let text = format!(
-            "Your link between {} and {PRODUCT_NAME} ended, so I stopped sending you questions here. Open this link while signed in to {PRODUCT_NAME} to link again. It works once, for 15 minutes: {url}",
-            install.provider.label()
-        );
-        (text.clone(), text, Vec::new())
+        let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
+        (
+            text.clone(),
+            text,
+            if actions { options } else { Vec::new() },
+        )
     } else {
         // The setting or the opt-out may have changed since the sweep recorded the prompt. A
         // test was asked for, so it also goes out on Home only.
@@ -7131,6 +7145,11 @@ pub(crate) async fn click(
         worker::tell(install, &message, refusal).await?;
         return Ok(true);
     };
+    if prompt.kind == "relink" {
+        // Before the link is read: the button must work after the link ended too.
+        super::link::again(state, install, &message, prompt.target).await?;
+        return Ok(true);
+    }
     let Some(active) = worker::active_link(state, install, &message, None, false).await? else {
         return Ok(true);
     };

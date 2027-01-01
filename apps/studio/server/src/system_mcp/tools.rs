@@ -1912,9 +1912,11 @@ pub fn thread_next_step(status: &Value) -> String {
 pub const SIGN_IN_WARN_DAYS: i64 = 3;
 
 /// Say when this connection's sign-in ends: a connection lasts 30 days and does not renew.
-/// Near the end, `connection.detail` tells the agent to warn the person once.
+/// Near the end, `connection.detail` tells the agent to warn the person once. A Slack link gets no
+/// such line: using Slack extends it, and asking there is use.
 pub fn with_connection(
     result: &mut Value,
+    client: &str,
     expires_at: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
 ) {
@@ -1922,7 +1924,7 @@ pub fn with_connection(
         "expiresAt": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     });
     let left = expires_at - now;
-    if left <= chrono::Duration::days(SIGN_IN_WARN_DAYS) {
+    if client != "slack" && left <= chrono::Duration::days(SIGN_IN_WARN_DAYS) {
         let days = left.num_days().max(0);
         let when = if days == 0 {
             "today".to_owned()

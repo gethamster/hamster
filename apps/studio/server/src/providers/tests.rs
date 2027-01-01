@@ -135,7 +135,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     for id in [
         "claude-code",
         "codex",
-        "cursor",
         "openrouter",
         "tuara",
         "bedrock",
@@ -151,6 +150,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 .any(|entry| entry["id"] == id)
         );
     }
+    // Cursor is offered only while delivery uses it.
+    assert_eq!(
+        library.to_string().contains(r#""id":"cursor""#),
+        system_identity::CURSOR_CODING
+    );
     assert_eq!(
         library["canManageInstance"], false,
         "organization ownership cannot grant installation authority"
@@ -879,6 +883,11 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let mut owner_attempts = super::oauth::saving_tests::member_attempts(owner).await;
     let mut foreign_attempts = super::oauth::saving_tests::member_attempts(foreign).await;
     // Personal sign-in needs no role grant and binds new attempts to the authenticated actor.
+    let refused = start_for_member(&member_state, owner, "cursor").await;
+    assert!(
+        matches!(&refused, Err(AppError::Invalid(why)) if why.contains(super::CURSOR_UNUSED)),
+        "a sign-in that coding would not use does not start: {refused:?}"
+    );
     let reached = start_for_member(&member_state, owner, "claude").await?;
     assert_eq!(reached["codeEntry"], true, "{reached}");
     let member_attempt = Uuid::parse_str(reached["attemptId"].as_str().unwrap())?;

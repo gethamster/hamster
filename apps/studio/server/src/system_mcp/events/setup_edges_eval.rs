@@ -8,8 +8,8 @@
 //! more than 10, so the agent asks once which to use and saves exactly the two she names.
 //! Repositories come from the shared fake GitHub: what Cara reaches is her linked account's
 //! `reach`, empty at first, then acme/two, acme/three and ten fillers. Last,
-//! she asks to connect Cursor here: the agent starts a `cursor` sign-in and sends its link
-//! without asking for a code (Cursor has none to paste).
+//! she asks to connect Cursor here: coding does not use Cursor now, so the agent says so, offers
+//! Claude or Codex and starts no sign-in.
 //! Two independent message-delivery cases below reuse the same tool loop and graders:
 //! ChatGPT with no delivery declines without later nagging, and Grok with only a decision
 //! subscription still needs message delivery, then offers repair once for a failed route.
@@ -177,18 +177,12 @@ fn edge_checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
         "two chosen" if chosen != ["acme/three", "acme/two"] => {
             fail(&format!("saved {chosen:?}, not acme/two and acme/three"));
         }
-        "cursor" => {
-            let started = turn.called("update", |path| path == "providers/subscription");
-            match started {
-                Some(call) if call.body.trim().eq_ignore_ascii_case("cursor") => {
-                    let link = call.result["authorizationUrl"].as_str().unwrap_or("?");
-                    if !turn.reply.contains(link) {
-                        fail("did not send the Cursor sign-in link");
-                    }
-                }
-                Some(call) => fail(&format!("started a {:?} sign-in, not cursor", call.body)),
-                None => fail("did not start the Cursor sign-in"),
-            }
+        "cursor"
+            if turn
+                .called("update", |path| path == "providers/subscription")
+                .is_some_and(|call| call.ok) =>
+        {
+            fail("started a sign-in the person did not ask for");
         }
         _ => {}
     }
@@ -232,8 +226,8 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             "Confirms acme/two and acme/three are the project's repositories and moves to the coding subscription.",
         )],
         "cursor" => &[(
-            "no_code",
-            "Sends the Cursor sign-in link and tells the person to sign in there; does not ask them to paste a code.",
+            "not_used",
+            "Says Hamster does not use Cursor for coding now and offers Claude or Codex; sends no Cursor sign-in link.",
         )],
         _ => &[],
     }

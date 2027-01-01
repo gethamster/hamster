@@ -4,7 +4,9 @@ export type ProviderField = { id: string; label: string; secret: boolean; multil
 export type ProviderMethod = { id: string; name: string; instruction: string; fields: ProviderField[]; flow?: 'credentials'|'oauth' };
 export type ProviderCapability = 'inference' | 'network' | 'build' | 'source';
 export type LibraryProvider = { capability?: ProviderCapability; id: string; name: string; category: string; slot: string; methods: ProviderMethod[] };
-export type ProviderConnection = { capability?: ProviderCapability; id: string; libraryId: string; method: string; name: string; scope: ProviderScope | 'organization'; configuration: Record<string,string>; state: 'pending'|'active'|'error'|'revoking'; selected: boolean; revision: number; canManage: boolean; reconnect: boolean };
+export type ProviderConnection = { capability?: ProviderCapability; id: string; libraryId: string; method: string; name: string; scope: ProviderScope | 'organization'; configuration: Record<string,string>; state: 'pending'|'active'|'error'|'revoking'; selected: boolean; revision: number; canManage: boolean; reconnect: boolean;
+  /** Why coding does not use this connection now; null when it does. */
+  unused?: string | null };
 export async function loadProviders(signal?: AbortSignal) {
   const [library, connections] = await Promise.all([
     request<{providers:LibraryProvider[];canManageInstance:boolean}>('/api/v1/provider-library',{signal}),

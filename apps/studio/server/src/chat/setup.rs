@@ -529,6 +529,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "chat_intros",
         "slack_thread_list_rows",
         "slack_thread_list_events",
+        "slack_thread_list_media",
         "slack_thread_list_project_channels",
         "slack_alignment_project_channels",
         "slack_alignment_cards",
@@ -578,14 +579,15 @@ async fn disconnect(
 }
 
 /// Ends links and their connections. Both callers log the number of links ended.
-async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<u64> {
-    let changed: Vec<Uuid> = sqlx::query_scalar(
-        "WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=ANY($1) AND revoked_at IS NULL RETURNING connection_id,install_id),
-         disconnected AS (UPDATE agent_connections SET revoked_at=now() WHERE id IN (SELECT connection_id FROM ended) AND revoked_at IS NULL)
-         SELECT install_id FROM ended")
-        .bind(installs).fetch_all(&mut *tx).await?;
-    super::link::audience_changed(tx, &changed).await?;
-    Ok(changed.len() as u64)
+pub(super) async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<u64> {
+    let links: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chat_links WHERE install_id=ANY($1) AND revoked_at IS NULL",
+    )
+    .bind(installs)
+    .fetch_all(&mut *tx)
+    .await?;
+    let ended = super::link::end(tx, &links, Some(super::link::APP_DISCONNECTED)).await?;
+    Ok(ended.len() as u64)
 }
 
 /// A replaced or removed install's secrets are deleted; a failure leaves an unused secret, logged.

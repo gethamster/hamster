@@ -1,4 +1,5 @@
-//! A member's own Slack direct-message switch (Settings > Agents): the same per-person setting
+//! A member's own Slack accounts (Settings > Agents): the list of linked accounts with Disconnect,
+//! and the direct-message switch, the same per-person setting
 //! `/hamster dm off|on` writes (`chat_links.dm_prompts`), through the same `set_dm`. It acts only
 //! on the signed-in member's own link, so no member can change another's.
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, State},
-    routing::get,
+    routing::{delete, get},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,10 +18,113 @@ use studio_identity::auth::CurrentUser;
 use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/organizations/{org}/chat/slack/direct-messages",
-        get(show).put(choose),
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/chat/slack/direct-messages",
+            get(show).put(choose),
+        )
+        .route(
+            "/api/v1/organizations/{org}/chat/slack/accounts",
+            get(accounts).delete(disconnect_all),
+        )
+        .route(
+            "/api/v1/organizations/{org}/chat/slack/accounts/{link}",
+            delete(disconnect),
+        )
+}
+
+/// How long the list waits for Slack to name an account. Without a name it shows the user id.
+const NAME_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Every chat account linked to `member` in the organization's app, oldest first. Each one acts
+/// as them, so they can see them all. Never another member's.
+async fn linked(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Vec<(Uuid, Uuid, String, chrono::DateTime<chrono::Utc>)>> {
+    Ok(sqlx::query_as(
+        "SELECT l.id,i.id,l.external_user_id,l.created_at FROM chat_installs i \
+         JOIN chat_links l ON l.install_id=i.id AND l.actor_id=$2 AND l.revoked_at IS NULL \
+         WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL \
+         ORDER BY l.created_at,l.id",
     )
+    .bind(org)
+    .bind(member)
+    .fetch_all(&state.pool)
+    .await?)
+}
+
+async fn accounts(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(org): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let member = member(&state, &user, org).await?;
+    account_list(&state, org, member).await.map(Json)
+}
+
+async fn account_list(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
+    let linked = linked(state, org, member).await?;
+    let Some((_, install, ..)) = linked.first() else {
+        return Ok(json!([]));
+    };
+    let install = super::install(state, *install).await.ok().flatten();
+    let install = install.as_ref();
+    let rows = linked.iter().map(|(id, _, chat_user, at)| async move {
+        let name = match install {
+            Some(install) => {
+                tokio::time::timeout(NAME_WAIT, install.provider.user_name(install, chat_user))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+            }
+            None => None,
+        };
+        json!({"id": id, "userId": chat_user, "name": name, "linkedAt": at})
+    });
+    Ok(futures::future::join_all(rows).await.into())
+}
+
+async fn disconnect(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, link)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let member = member(&state, &user, org).await?;
+    end_own(&state, org, member, Some(link)).await.map(Json)
+}
+
+async fn disconnect_all(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(org): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let member = member(&state, &user, org).await?;
+    end_own(&state, org, member, None).await.map(Json)
+}
+
+/// Ends one of `member`'s own links, or all of them, and returns what is still linked.
+async fn end_own(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+    only: Option<Uuid>,
+) -> AppResult<Value> {
+    let links: Vec<Uuid> = linked(state, org, member)
+        .await?
+        .into_iter()
+        .map(|(link, ..)| link)
+        .filter(|link| only.is_none_or(|only| only == *link))
+        .collect();
+    if links.is_empty() && only.is_some() {
+        return Err(AppError::NotFound);
+    }
+    let mut tx = state.pool.begin().await?;
+    super::link::end(&mut tx, &links, Some(super::link::DISCONNECTED_BY_MEMBER)).await?;
+    tx.commit().await?;
+    account_list(state, org, member).await
 }
 
 #[derive(Deserialize)]
@@ -310,6 +414,61 @@ mod tests {
             assert_eq!(chat_subscriptions().await?, subscribed, "and so does the sweep");
             // The retired dm_prompts_enabled column does not gate adminEnabled.
             assert_eq!(view(&state, bob.org_id, bob.actor_id).await?["adminEnabled"], true);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_member_sees_and_disconnects_only_their_own_slack_accounts()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_accounts", |pool| async move {
+            let state = events::state_for(pool.clone()).await?;
+            let bob = events::member(&state, "Bob").await?;
+            let ana = events::member(&state, "Ana").await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)")
+                .bind(bob.org_id).bind(ana.actor_id).execute(&pool).await?;
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UBOT','token-ref',5)")
+                .bind(install).bind(bob.org_id).execute(&pool).await?;
+            let connection = |actor: Uuid| {
+                let (pool, org, project) = (pool.clone(), bob.org_id, bob.project_id);
+                async move {
+                    sqlx::query_scalar::<_, Uuid>("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',$5,now()+interval '30 days') RETURNING id")
+                        .bind(Uuid::new_v4()).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).fetch_one(&pool).await
+                }
+            };
+            for (chat_user, actor) in [("U1", bob.actor_id), ("U2", bob.actor_id), ("U3", bob.actor_id), ("U9", ana.actor_id)] {
+                link(&pool, install, chat_user, actor, connection(actor).await?).await?;
+            }
+            let (org, me) = (bob.org_id, bob.actor_id);
+            let users = |list: &Value| -> Vec<String> {
+                list.as_array().unwrap().iter().map(|a| a["userId"].as_str().unwrap().to_owned()).collect()
+            };
+            let list = account_list(&state, org, me).await?;
+            assert_eq!(users(&list), ["U1", "U2", "U3"]);
+            // Slack did not name them here: the id still says which account it is.
+            assert!(list[0]["name"].is_null() && list[0]["linkedAt"].is_string());
+            let id = |list: &Value, n: usize| Uuid::parse_str(list[n]["id"].as_str().unwrap()).unwrap();
+            // Ana's link is not Bob's to see or end, and the other way round.
+            let hers = account_list(&state, org, ana.actor_id).await?;
+            assert_eq!(users(&hers), ["U9"]);
+            assert!(matches!(end_own(&state, org, me, Some(id(&hers, 0))).await, Err(AppError::NotFound)));
+            assert!(matches!(end_own(&state, org, ana.actor_id, Some(id(&list, 0))).await, Err(AppError::NotFound)));
+            // A person outside the organization reaches nothing.
+            let outsider = events::member(&state, "Cara").await?;
+            let cara = CurrentUser { user_id: outsider.actor_id, session_id: Uuid::new_v4() };
+            assert!(matches!(disconnect_all(State(state.clone()), cara, Path(org)).await, Err(AppError::NotFound)));
+
+            let live = || sqlx::query_scalar::<_, String>("SELECT l.external_user_id FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id WHERE l.revoked_at IS NULL AND c.revoked_at IS NULL AND c.token_hash IS NOT NULL ORDER BY 1").fetch_all(&pool);
+            assert_eq!(users(&end_own(&state, org, me, Some(id(&list, 0))).await?), ["U2", "U3"]);
+            assert_eq!(live().await?, ["U2", "U3", "U9"]);
+            assert!(matches!(end_own(&state, org, me, Some(id(&list, 0))).await, Err(AppError::NotFound)));
+            assert_eq!(end_own(&state, org, me, None).await?, json!([]));
+            assert_eq!(live().await?, ["U9"]);
+            let records: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='chat_link.ended' AND actor_id=$1 AND data->>'reason'='disconnected_by_member'").bind(me).fetch_one(&pool).await?;
+            assert_eq!(records, 3);
             Ok(())
         })
         .await

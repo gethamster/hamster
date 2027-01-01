@@ -4,8 +4,8 @@
 //! owner must additionally enforce the current grant and execution binding.
 //! It also holds the out-of-turn capability list that binding verification enforces,
 //! the thread agent's own ports, which are reserved from previews, and the bounds on a
-//! sandbox's wake that the preview open page waits out, and the names by which a caller
-//! renews the token of an open sandbox access stream.
+//! sandbox's wake that the preview open page waits out, the names by which a caller
+//! renews the token of an open sandbox access stream, and whether coding uses Cursor.
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +49,12 @@ pub const RUNTIME_CAPABILITIES: &[&str] = &[
     "team.knowledge.read",
     "team.knowledge.search",
 ];
+
+/// Whether delivery may start Cursor sessions; Studio offers Cursor for coding only then. Off
+/// since Foundry, November 2026: every Cursor start in a thread sandbox failed with "Start
+/// coding provider: Permission denied", and a connected Cursor was chosen before the built-in
+/// session. Turn this on again once a thread runs Cursor end to end.
+pub const CURSOR_CODING: bool = false;
 
 /// Port the thread agent serves on inside its sandbox. The sandbox entry
 /// (`apps/agent/sandbox/entry.sh`) spells it again in shell, in

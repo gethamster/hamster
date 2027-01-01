@@ -121,7 +121,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
     applying.current=true;setBusy('coding-agent');setError('');
     try {
       await saveCodingAgent(codingAgent);
-      queryClient.setQueryData<ModelSettings>(settingsKey, current => current ? {...current, codingAgent} : current);
+      queryClient.setQueryData<ModelSettings>(settingsKey, current => current ? {...current, codingAgent, codingAgentNote: null} : current);
     } catch(failure) {
       setError(userMessage(failure));
     } finally {applying.current=false;setBusy(undefined);}
@@ -155,11 +155,11 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
           saveError={errorRole==='decisions'?error:undefined}
           busy={!!busy||!settings.canManageInstance} saving={busy==='decisions'}
           onApply={value=>{setDrafts(current=>({...current,[key('instance','decisions')]:value}));void apply('decisions',value);}}/>}
-        {scope==='personal'&&<DividedList as="div" card><SettingsRow label="Coding agent" description="Threads use this coding agent unless a request names another."
+        {scope==='personal'&&<DividedList as="div" card><SettingsRow label="Coding agent" description={settings.codingAgentNote??'Threads use this coding agent unless a request names another.'}
           control={<div className="w-72 max-w-full"><PillPicker variant="field" value={settings.codingAgent??''} ariaLabel="Coding agent" disabled={!!busy}
             options={[{value:'',label:'Automatic'},...connectedAgents.map(agent=>({value:agent.id,label:agent.name})),
               // A saved choice whose subscription was disconnected stays visible.
-              ...(settings.codingAgent&&!connectedAgents.some(agent=>agent.id===settings.codingAgent)?[{value:settings.codingAgent,label:`${codingAgentNames[settings.codingAgent]} · not connected`}]:[])]}
+              ...(settings.codingAgent&&!connectedAgents.some(agent=>agent.id===settings.codingAgent)?[{value:settings.codingAgent,label:`${codingAgentNames[settings.codingAgent]} · ${settings.codingAgentNote?'not used now':'not connected'}`}]:[])]}
             onChange={value=>void applyCodingAgent(value)}/></div>}/></DividedList>}
       </div>
   </>;
