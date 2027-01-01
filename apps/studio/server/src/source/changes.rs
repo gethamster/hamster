@@ -2280,7 +2280,8 @@ struct ThreadSubmission {
 /// always the calling thread's (it names no other), the actor is the thread's own owner
 /// with their `git_write` check, and only the thread's running generation may ask. Without
 /// an `operationId` the submission is named by the thread, repository and head, so a retry
-/// replays it and a new head, such as one that merged the base branch, is a new submission.
+/// replays it. A new head moves the thread's open change to it, with no approval kept, and is a
+/// new submission once that change is merging, merged or rejected.
 pub(crate) async fn submit_thread_head(
     state: &AppState,
     context: &crate::intelligence::ExecutionContext,

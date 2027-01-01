@@ -111,9 +111,9 @@ const RETRYABLE: &str =
     "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
 /// resumes only through `team.retry`; completed work starts again only when Source asks it
-/// to resolve a conflict with its base branch (`base_conflict`); stopped work never
-/// resumes. `ended`
-/// is the same set for a state already read. Code that treats one of these states on its
+/// to resolve a conflict with its base branch (`base_conflict`), or for a message from a
+/// member who may steer it while its change is in review (`wake_in_review`); stopped work
+/// never resumes. `ended` is the same set for a state already read. Code that treats one of these states on its
 /// own (attention, completion, the sandbox and preview guards, the owner's `desired`, the
 /// `team.retry` guard on `"completed" | "stopped"`, and in the web `canStop`,
 /// `workspaceLine`, `redoesLostWork`, the MCP card's `threadComposer` and the shared-work
@@ -2085,6 +2085,44 @@ async fn wake_for_follow_up(
     Ok(None)
 }
 
+/// Starts finished work again for a message that steers it, while the thread's own change is
+/// open and not approved, so that what the message asks for lands on that change. Returns
+/// whether it did; the start holds only when the caller's transaction commits. New work goes
+/// to a new thread once the change is approved (it is merging), merged or rejected, or the
+/// thread is closed. A change raised from a member's own branch (`source_branch`) is not the
+/// delivery's to update. A linked pull request counts only for a thread with no Our Git change
+/// of its own; its record does not say whose branch it is.
+///
+/// The caller holds the thread's resource, which a merge also locks to end the work
+/// (`end_merged_in_tx`), so a merge at the same moment refuses the message or ends this work.
+/// An approval takes no such lock. One given meanwhile either merges the approved code, or
+/// finds the thread at a newer head and is dropped (`source::submissions`, `source::merge`).
+async fn wake_in_review(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<bool> {
+    let woken = sqlx::query(
+        "WITH own AS (SELECT DISTINCT ON (repository_id) state FROM source_submissions \
+           WHERE thread_id=$1 AND source_branch IS NULL ORDER BY repository_id,created_at DESC,id DESC) \
+         UPDATE team_work SET state='queued',progress=$2,updated_at=now() \
+         WHERE thread_id=$1 AND state='completed' \
+           AND NOT EXISTS(SELECT 1 FROM thread_closures WHERE thread_id=$1 AND state='closed') \
+           AND NOT EXISTS(SELECT 1 FROM own WHERE state='approved') \
+           AND (EXISTS(SELECT 1 FROM own WHERE state IN ('pending','held')) \
+             OR (NOT EXISTS(SELECT 1 FROM own) AND EXISTS(SELECT 1 FROM thread_external_changes \
+               WHERE thread_id=$1 AND merged_at IS NULL AND closed_at IS NULL)))",
+    )
+    .bind(thread)
+    .bind("Hamster started this thread again for a member's message.")
+    .execute(&mut **tx)
+    .await?;
+    if woken.rows_affected() != 1 {
+        return Ok(false);
+    }
+    minion::request_resume(tx, thread).await?;
+    Ok(true)
+}
+
 /// The refusal for a message to a thread that never started a delivery.
 fn no_delivery_to_steer() -> AppError {
     AppError::ConflictWithRecovery {
@@ -2094,8 +2132,9 @@ fn no_delivery_to_steer() -> AppError {
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have
-/// one. A thread that takes no messages says so first; only then must its owner
-/// still be able to run it.
+/// one. Finished work starts again while its change is in review (`wake_in_review`). A
+/// thread that takes no messages says so first; only then must its owner still be able to
+/// run it.
 #[allow(clippy::too_many_arguments)]
 async fn queue_follow_up(
     state: &AppState,
@@ -2126,7 +2165,9 @@ async fn queue_follow_up(
         if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("This message no longer matches the original request. Reload the page and try again.".into())); }
         return Ok(());
     }
-    if let Some(untaken) = wake_for_follow_up(tx, thread).await? {
+    if let Some(untaken) = wake_for_follow_up(tx, thread).await?
+        && !wake_in_review(tx, thread).await?
+    {
         return Err(untaken);
     }
     owner_can_run(state, owner, owner_id, thread).await?;

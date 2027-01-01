@@ -298,6 +298,89 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await;
     assert!(matches!(earlier, Err(AppError::Conflict(_))), "{earlier:?}");
 
+    // 5. An approval given just before a correction arrives is for the earlier code, so it does
+    // not stay. A merge worker that read that approval first records nothing.
+    use crate::source::merge::{self, Inputs, Write};
+    let change = rows[0].0;
+    let approve = |head_sha: String| {
+        crate::source::submissions::approve_as(
+            &state,
+            actor,
+            org,
+            project,
+            change,
+            crate::source::submissions::Approval { head_sha },
+        )
+    };
+    let submit = |head: String| {
+        let (state, context) = (&state, &context);
+        async move {
+            changes::submit_thread_head(
+                state,
+                context,
+                generation,
+                thread,
+                &json!({"headSha": head, "repositoryId": repository}),
+            )
+            .await
+        }
+    };
+    let stored = || {
+        sqlx::query_as::<_, (Uuid, String, String, bool)>(
+            "SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 ORDER BY created_at",
+        )
+        .bind(thread)
+        .fetch_all(&pool)
+    };
+    approve(corrected_head.clone()).await?;
+    let later_head = commit(&repo, "a correction while the approval waits")?;
+    submit(later_head.clone()).await?;
+    let waiting = vec![(change, "pending".to_owned(), later_head.clone(), false)];
+    assert_eq!(stored().await?, waiting, "the approval does not carry over");
+    let inputs = Inputs {
+        head: corrected_head,
+        merge: None,
+    };
+    merge::apply(&state, change, &inputs, Write::Keep("stale".into())).await?;
+    assert_eq!(
+        stored().await?,
+        waiting,
+        "the earlier approval merges nothing"
+    );
+
+    // Of two submissions at once, the one that read the thread first is the slower one here: the
+    // change has already moved to a head its checkout does not hold, and does not move back.
+    let moved = "f".repeat(40);
+    let head_is = |head: String| {
+        sqlx::query("UPDATE source_submissions SET head_sha=$2 WHERE id=$1")
+            .bind(change)
+            .bind(head)
+    };
+    head_is(moved.clone()).execute(&pool).await?;
+    let slower = submit(later_head.clone()).await;
+    assert!(matches!(slower, Err(AppError::Conflict(_))), "{slower:?}");
+    assert_eq!(
+        stored().await?,
+        vec![(change, "pending".to_owned(), moved, false)]
+    );
+    head_is(later_head.clone()).execute(&pool).await?;
+
+    // 6. Once its merge commit is made, the approved code merges as it is. A correction that
+    // arrives then is a change of its own, and waits for its own approval.
+    approve(later_head.clone()).await?;
+    merge::reconcile(&state).await?;
+    let last_head = commit(&repo, "a correction while the change merges")?;
+    let last = submit(last_head.clone()).await?;
+    assert_ne!(last["changeId"], first_change_id, "{last}");
+    merge::reconcile(&state).await?;
+    let settled = stored().await?;
+    assert_eq!(settled.len(), 2, "{settled:?}");
+    assert_eq!(settled[0], (change, "merged".to_owned(), later_head, true));
+    assert_eq!(
+        (settled[1].1.as_str(), &settled[1].2, settled[1].3),
+        ("pending", &last_head, false)
+    );
+
     server.abort();
     Ok(())
 }

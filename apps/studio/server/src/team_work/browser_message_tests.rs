@@ -844,6 +844,20 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An Our Git repository of `project` with its connection, once. No Git is behind it.
+pub(super) async fn our_git_repository(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'fixture','our-git','token',$1::text,'organization',$2,'Our Git',$1::text,$1::text,'active') ON CONFLICT(id) DO NOTHING")
+        .bind(repository).bind(org).execute(pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'org/'||$1::text,'main',true) ON CONFLICT(id) DO NOTHING")
+        .bind(repository).bind(project).execute(pool).await?;
+    Ok(())
+}
+
 /// Finished work takes a message from a member who may steer it while its own change is in
 /// review. Once that change is approved, merged or rejected, or the thread is closed, the
 /// message is refused. Help and a composer message never start it.
@@ -857,8 +871,7 @@ async fn finished_in_review(
     let (org, project) = (chief.organization_id, chief.project_id.unwrap());
     let repository = Uuid::new_v4();
     let submit = |repository: Uuid, change: &'static str, branch: Option<&'static str>| async move {
-        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',true) ON CONFLICT(id) DO NOTHING")
-            .bind(repository).bind(project).bind(format!("org/{repository}")).execute(pool).await?;
+        our_git_repository(pool, org, project, repository).await?;
         sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,created_at) VALUES($1,$2,$3,$4,'b','a','c',$5,$6,$7,clock_timestamp())")
             .bind(Uuid::new_v4()).bind(project).bind(thread).bind(repository).bind(change).bind(executor).bind(branch)
             .execute(pool).await
@@ -983,6 +996,22 @@ async fn finished_in_review(
         .await?;
         refused(send("review-pull-ended".into()).await, ended);
     }
+    // A pull request someone linked does not reopen work whose own change is settled.
+    sqlx::query(
+        "UPDATE thread_external_changes SET merged_at=NULL,closed_at=NULL WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .execute(pool)
+    .await?;
+    submit(repository, "merged", None).await?;
+    refused(
+        send("review-linked".into()).await,
+        "its own change is merged",
+    );
+    sqlx::query("DELETE FROM source_submissions WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
 
     // What this check queued is not the caller's.
     sqlx::query("DELETE FROM thread_external_changes WHERE thread_id=$1")

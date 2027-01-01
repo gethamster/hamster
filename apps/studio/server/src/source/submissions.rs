@@ -357,10 +357,12 @@ pub(super) async fn submit_as(
         }
     };
     // Lock the thread's latest submission in this repository so a new head advances an
-    // existing held submission in place instead of orphaning it, and concurrent
-    // `our_git_reconcile` + `team.source.submit` cannot create duplicate active rows.
-    let latest: Option<(Uuid, String, String, bool)> = sqlx::query_as(
-        "SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions \
+    // open submission in place instead of leaving the earlier code open for approval beside
+    // it, and concurrent `our_git_reconcile` + `team.source.submit` cannot create duplicate
+    // active rows. An approved one with no merge commit yet is still open (`raise::record`);
+    // with one it is merging, and a new head is a new submission.
+    let latest: Option<(Uuid, String, String, bool, bool)> = sqlx::query_as(
+        "SELECT id,state,head_sha,approved_by IS NOT NULL,merge_sha IS NOT NULL FROM source_submissions \
          WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL \
          ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE",
     )
@@ -370,9 +372,30 @@ pub(super) async fn submit_as(
     .fetch_optional(&mut *tx)
     .await?;
     let (submission_id, replaced_head) = match latest {
-        Some((existing_id, existing_state, existing_head, approved))
-            if existing_state == "held" =>
+        Some((existing_id, existing_state, existing_head, approved, merging))
+            if existing_state == "held"
+                || (existing_head != head
+                    && (existing_state == "pending"
+                        || (existing_state == "approved" && !merging))) =>
         {
+            // Two submissions at once: this one read the thread before the other moved the
+            // change on, so its head is the earlier code.
+            if existing_state != "held"
+                && !matches!(
+                    checkout
+                        .exit(
+                            &["merge-base", "--is-ancestor", &existing_head, &head],
+                            None,
+                            None,
+                        )
+                        .await?,
+                    (0, _)
+                )
+            {
+                return Err(AppError::Conflict(
+                    "Thread commit changed or has no changes.".into(),
+                ));
+            }
             let keep_approval = approved && existing_head == head && submitted == "pending";
             let next_state = if keep_approval { "approved" } else { submitted };
             sqlx::query(
@@ -383,7 +406,7 @@ pub(super) async fn submit_as(
                      file_stats=COALESCE($7,file_stats),\
                      description=COALESCE($8,description),\
                      updated_at=now() \
-                 WHERE id=$1 AND state='held'",
+                 WHERE id=$1",
             )
             .bind(existing_id)
             .bind(&base)
@@ -398,7 +421,7 @@ pub(super) async fn submit_as(
             let replaced = (existing_head != head).then_some(existing_head);
             (existing_id, replaced)
         }
-        Some((existing_id, existing_state, existing_head, _))
+        Some((existing_id, existing_state, existing_head, _, _))
             if matches!(existing_state.as_str(), "pending" | "approved")
                 && existing_head == head =>
         {
