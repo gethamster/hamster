@@ -211,20 +211,22 @@ pub(super) async fn submit(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
-    submit_as(&state, user.user_id, org, project, input)
+    submit_as(&state, user.user_id, org, project, input, false)
         .await
         .map(Json)
 }
 
 /// Freeze the thread's exact commit for review as `actor`, who needs `git_write`. The
 /// operation id names the submission: the same submission again is the same one. A thread
-/// its base branch has moved past is accepted too, as a held submission.
+/// its base branch has moved past is accepted too, as a held submission. On a change in review,
+/// the words of a `delivery` after the first follow those already there; anyone else's replace them.
 pub(super) async fn submit_as(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
     input: Input,
+    delivery: bool,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "git_write").await?;
     let title = super::raise::title(input.title.as_deref())?;
@@ -350,6 +352,7 @@ pub(super) async fn submit_as(
         .await?;
     require_live(&mut tx, org, project, &binding).await?;
     // Described by what its delivery reported, when it already reported.
+    let update = given_description.clone().unwrap_or_default();
     let description = match given_description {
         Some(given) => Some(given),
         None => {
@@ -361,8 +364,9 @@ pub(super) async fn submit_as(
     // it, and concurrent `our_git_reconcile` + `team.source.submit` cannot create duplicate
     // active rows. An approved one with no merge commit yet is still open (`raise::record`);
     // with one it is merging, and a new head is a new submission.
-    let latest: Option<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
-        "SELECT id,state,head_sha,approved_by,merge_sha IS NOT NULL FROM source_submissions \
+    type Latest = (Uuid, String, String, Option<Uuid>, bool, Option<String>);
+    let latest: Option<Latest> = sqlx::query_as(
+        "SELECT id,state,head_sha,approved_by,merge_sha IS NOT NULL,description FROM source_submissions \
          WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL \
          ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE",
     )
@@ -372,7 +376,7 @@ pub(super) async fn submit_as(
     .fetch_optional(&mut *tx)
     .await?;
     let (submission_id, replaced_head) = match latest {
-        Some((existing_id, existing_state, existing_head, approver, merging))
+        Some((existing_id, existing_state, existing_head, approver, merging, kept))
             if existing_state == "held"
                 || (existing_head != head
                     && (existing_state == "pending"
@@ -399,6 +403,24 @@ pub(super) async fn submit_as(
                     ),
                 });
             }
+            // Read under the lock, so of two corrections at once neither is lost. The same commit
+            // again changes nothing the text could tell.
+            let description = match kept {
+                Some(kept)
+                    if delivery
+                        && crate::team_work::completion::delivered_before(
+                            &mut tx,
+                            input.thread_id,
+                        )
+                        .await? =>
+                {
+                    Some(match existing_head == head {
+                        true => kept,
+                        false => crate::team_work::completion::updated_description(&kept, &update),
+                    })
+                }
+                _ => description,
+            };
             let keep_approval =
                 approver.is_some() && existing_head == head && submitted == "pending";
             let next_state = if keep_approval { "approved" } else { submitted };
@@ -434,7 +456,7 @@ pub(super) async fn submit_as(
             let replaced = (existing_head != head).then_some(existing_head);
             (existing_id, replaced)
         }
-        Some((existing_id, existing_state, existing_head, _, _))
+        Some((existing_id, existing_state, existing_head, _, _, _))
             if matches!(existing_state.as_str(), "pending" | "approved")
                 && existing_head == head =>
         {

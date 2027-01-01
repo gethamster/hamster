@@ -374,9 +374,10 @@ fn vocabulary_markdown(terminology: Option<&Value>, new_terms: &[Value]) -> Stri
 }
 
 /// A delivery sandbox's change description from its delivery's report: the session's own
-/// `details`, else its `summary`, cut at a line end to the length a change keeps.
+/// `details`, else its `summary`, cut at a line end to the length a change keeps, less the room
+/// for [`MORE`].
 pub(crate) fn change_description(details: Option<&str>, summary: Option<&str>) -> Option<String> {
-    let max = crate::source::raise::DESCRIPTION_MAX;
+    let max = crate::source::raise::DESCRIPTION_MAX - MORE.chars().count();
     let text = [details, summary]
         .into_iter()
         .flatten()
@@ -400,19 +401,53 @@ fn cut(text: &str, max: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
+/// The last line of a description that leaves out some of what an update changed.
+const MORE: &str = "\n\nUpdated again. The thread says what changed.";
+
 /// The description of a change in review after a later delivery updated it: what it says stays
 /// whole, because the approver approves all of it, and `update` follows in the room that is left.
+/// An update that does not fit whole is cut or left out, and [`MORE`] says so. The same update
+/// again adds nothing.
 pub(crate) fn updated_description(description: &str, update: &str) -> String {
     const LEAD: &str = "\n\nUpdate: ";
     /// Less than this says nothing useful.
     const LEAST: usize = 40;
     let update = update.trim();
-    let used = description.chars().count() + LEAD.chars().count();
-    let room = crate::source::raise::DESCRIPTION_MAX.saturating_sub(used);
-    if update.is_empty() || description.contains(update) || room < LEAST {
+    if update.is_empty() {
+        return moved_description(description);
+    }
+    let said = description.strip_suffix(MORE).unwrap_or(description);
+    let cut_before = || {
+        said.split(LEAD)
+            .skip(1)
+            .filter_map(|earlier| earlier.strip_suffix('…'))
+            .any(|kept| update.starts_with(kept))
+    };
+    if said.contains(update) || cut_before() {
         return description.to_owned();
     }
-    format!("{description}{LEAD}{}", cut(update, room))
+    let used = said.chars().count() + LEAD.chars().count();
+    let room = crate::source::raise::DESCRIPTION_MAX.saturating_sub(used);
+    let whole = said.len() == description.len() && update.chars().count() <= room;
+    let more = MORE.chars().count();
+    if whole {
+        return format!("{said}{LEAD}{update}");
+    }
+    match room.saturating_sub(more) {
+        room if room < LEAST => moved_description(said),
+        room => moved_description(&format!("{said}{LEAD}{}", cut(update, room))),
+    }
+}
+
+/// The description of a change that moved to newer code nobody described: it ends with [`MORE`].
+/// A text with no room for that line stays as it is, because what it says is never cut.
+pub(crate) fn moved_description(description: &str) -> String {
+    let full =
+        description.chars().count() + MORE.chars().count() > crate::source::raise::DESCRIPTION_MAX;
+    if full || description.ends_with(MORE) {
+        return description.to_owned();
+    }
+    format!("{description}{MORE}")
 }
 
 /// Whether a delivery on the thread has already reported a result, so what it sends now updates

@@ -225,8 +225,9 @@ pub(crate) struct Link {
 /// The most items `notChecked` carries, and the longest one.
 const NOT_CHECKED: usize = 5;
 const NOT_CHECKED_CHARS: usize = 300;
-/// The longest description a raised change shows (Studio's `ReviewInput`).
-const DESCRIPTION_CHARS: usize = 1000;
+/// The longest description a raised change starts with: Studio keeps 1,000 characters, and the
+/// rest is room for its line that the change was updated again.
+const DESCRIPTION_CHARS: usize = 950;
 /// The longest "Lessons applied" line a change description carries (about 40 short ids).
 /// There is no count cap on lessons; this bounds the line's size only.
 const APPLIED_CHARS: usize = 400;
