@@ -53,6 +53,8 @@ struct Fake {
     summaries: Mutex<Vec<String>>,
     /// The full arguments of each `team.complete`, in order.
     completions: Mutex<Vec<Value>>,
+    /// The progress saved when `team.complete` came: what an agent that stops there finds.
+    at_completion: Mutex<Progress>,
     /// Where the session saves screenshots; `/sandbox/.coding/screenshots` when unset.
     screenshots: Option<PathBuf>,
     /// What Studio stored, in order: (operationId, index, data). Studio replays an
@@ -513,6 +515,7 @@ impl Effects for Fake {
             .unwrap()
             .push(arguments["summary"].as_str().unwrap().to_owned());
         self.completions.lock().unwrap().push(arguments);
+        *self.at_completion.lock().unwrap() = self.load();
         match self.refusal {
             Some(refusal) => anyhow::bail!(refusal),
             None => Ok(json!({"published":true})),
@@ -4730,11 +4733,63 @@ async fn code_that_was_not_sent_for_review_is_said_first() {
     })
     .await;
     assert!(
-        summary.starts_with("It is not known whether the code was sent for review: Hamster did not answer. The code is on branch threads/0c69d7a4. Look for its review first, and send it only when there is none."),
+        summary.starts_with("It is not known whether the code was sent for review: Hamster did not confirm it. The code is on branch threads/0c69d7a4. Look for its review first, and send it only when there is none."),
         "{summary}"
     );
     let next = result["next"].as_str().unwrap();
     assert!(next.contains("it is not known whether"), "{next}");
+
+    // An error of Studio itself can come after it saved the change, whatever words it has.
+    let (result, summary, _) = unsent(Fake {
+        offered: one_repository(),
+        submit_refusal: Some((
+            500,
+            json!({"error":"Our Git operation timed out; retry the same submission"}),
+        )),
+        ..Fake::default()
+    })
+    .await;
+    assert!(
+        summary.starts_with("It is not known whether the code was sent for review: Hamster did not confirm it. The code is on branch threads/0c69d7a4. Look for its review first, and send it only when there is none."),
+        "{summary}"
+    );
+    let problem = result["changeProblem"].as_str().unwrap();
+    assert!(problem.contains("timed out"), "{problem}");
+}
+
+/// Studio takes 600 characters in a comment, and two long reasons fill them.
+#[tokio::test]
+async fn what_to_do_about_unsent_code_stays_when_the_reasons_are_long() {
+    let mut offered = one_repository();
+    offered.extend(one_repository());
+    offered[1].repository_id = "docs".into();
+    offered[1].full_name = "gethamster/docs".into();
+    let fake = Fake {
+        offered,
+        submit_refusal: Some((
+            409,
+            json!({"error":"This change has a conflict. ".repeat(20)}),
+        )),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered_with(json!({"repositories":[
+        {"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":HEAD},
+        {"path":"/sandbox/repos/docs","branch":"threads/0c69d7a4","commit":HEAD}]}))])
+    .with_checks(&[true]);
+    let task = input("round-1", Some("Fix the tabs."));
+    run(&fake, &task, LONG).await.unwrap();
+    let comments = fake.writes("comment");
+    let said = comments[0]["body"].as_str().unwrap();
+    assert!(said.chars().count() <= outbox::COMMENT_CHARS, "{said}");
+    assert!(
+        said.contains("oss-system: ") && said.contains("docs: "),
+        "{said}"
+    );
+    assert!(
+        said.ends_with("A person needs to send it for review."),
+        "{said}"
+    );
 }
 
 /// The thread gets Studio's reason. What the client adds for the model, and GitHub's own error
@@ -4837,7 +4892,6 @@ async fn the_comment_about_unsent_code_is_posted_once_and_only_when_it_is_true()
     let result = run(&stopped, &task, LONG).await.unwrap();
     assert_eq!(result["state"], "failed", "{result}");
     assert_eq!(stopped.count("comment:"), 0, "{:?}", stopped.calls());
-    assert!(stopped.load().unsent.is_some());
 
     // The same round again, and the code is sent now.
     let sent = round(None, stopped.load(), None);
@@ -4846,13 +4900,60 @@ async fn the_comment_about_unsent_code_is_posted_once_and_only_when_it_is_true()
     assert_eq!(sent.count("comment:"), 0, "{:?}", sent.calls());
 
     // The completion was taken and the agent stopped there: the next call says it, once.
-    let restarted = round(refusal(), stopped.load(), Some("completed"));
+    let there = stopped.at_completion.lock().unwrap().clone();
+    let restarted = round(refusal(), there, Some("completed"));
     for _ in 0..2 {
         run(&restarted, &task, LONG).await.unwrap();
     }
     let comments = restarted.writes("comment");
     assert_eq!(comments.len(), 1, "{comments:?}");
     assert_eq!(comments[0]["operationId"], "round-1:unsent");
+}
+
+/// The thread's page shows nothing else about it, so a comment that Studio could not take is
+/// posted by the next call, and one that it refuses is given up.
+#[tokio::test]
+async fn a_comment_about_unsent_code_that_fails_is_posted_by_the_next_call() {
+    let task = input("round-1", Some("Fix the tabs."));
+    let first = |status, said| {
+        Fake {
+            offered: one_repository(),
+            submit_refusal: Some((409, json!({"error":"This change has a conflict."}))),
+            write_refusal: Some((status, said)),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true])
+    };
+    let again = |progress: Progress| Fake {
+        state: Some("completed"),
+        progress: Mutex::new(progress),
+        ..Fake::default()
+    };
+    let failed = first(reqwest::StatusCode::BAD_GATEWAY, "Bad gateway");
+    let result = run(&failed, &task, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let next = result["next"].as_str().unwrap();
+    assert!(next.contains("Call delivery_run once more"), "{next}");
+    assert_eq!(failed.count("comment:"), 1, "{:?}", failed.calls());
+    // Finished work takes no status line.
+    let calls = failed.calls();
+    let said = |call: &String| call.starts_with("say:") && call.contains("not sent for review");
+    assert!(!calls.iter().any(said), "{calls:?}");
+    let later = again(failed.load());
+    for _ in 0..2 {
+        run(&later, &task, LONG).await.unwrap();
+    }
+    assert_eq!(later.writes("comment").len(), 1, "{:?}", later.calls());
+
+    let closed = first(reqwest::StatusCode::CONFLICT, "This thread is closed.");
+    let result = run(&closed, &task, LONG).await.unwrap();
+    let next = result["next"].as_str().unwrap();
+    assert!(!next.contains("once more"), "{next}");
+    let later = again(closed.load());
+    run(&later, &task, LONG).await.unwrap();
+    assert_eq!(later.count("comment:"), 0, "{:?}", later.calls());
 }
 
 /// The base commit is in review nowhere and is merged everywhere, so the work would be dropped

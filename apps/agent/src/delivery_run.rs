@@ -1922,14 +1922,34 @@ async fn tell<E: Effects>(effects: &E, progress: &mut Progress, operation: Strin
 
 /// Says on the finished thread that its code was not sent for review: the thread's page shows
 /// neither the summary nor the delivery agent's words. After the completion, because a try
-/// before it can still send the code.
-async fn tell_unsent<E: Effects>(effects: &E, progress: &mut Progress) -> anyhow::Result<()> {
-    if let Some(unsent) = progress.unsent.take() {
-        let operation = format!("{}:unsent", progress.operation_id);
-        tell(effects, progress, operation, &unsent).await;
-        effects.save(progress)?;
+/// before it can still send the code. True when Studio did not take it: it stays saved then,
+/// and the next call posts it. Studio keeps one comment for an operation, so never a second.
+async fn tell_unsent<E: Effects>(effects: &E, progress: &mut Progress) -> anyhow::Result<bool> {
+    let Some(unsent) = &progress.unsent else {
+        return Ok(false);
+    };
+    let operation = format!("{}:unsent", progress.operation_id);
+    let sent = effects
+        .comment(json!({"operationId": operation, "body": unsent}))
+        .await;
+    if let Err(error) = sent {
+        let refused = error
+            .downcast_ref::<crate::client::CapabilityError>()
+            .is_some_and(|refused| {
+                refused.status.is_client_error()
+                    && !matches!(refused.status.as_u16(), 401 | 408 | 429)
+            });
+        tracing::warn!(failure = %format!("{error:#}"), refused, "The thread was not told that its code was not sent for review");
+        // A refusal, as on a closed thread, stays one. Anything else can pass.
+        if !refused {
+            return Ok(true);
+        }
+    } else {
+        progress.last_comment = Some(effects.now());
     }
-    Ok(())
+    progress.unsent = None;
+    effects.save(progress)?;
+    Ok(false)
 }
 
 /// Ends the thread's session so another can start: one primary session runs at a time.
@@ -2606,7 +2626,7 @@ async fn raise<E: Effects>(
                 (false, true) => "The code was not sent for review",
                 (false, false) => "Part of the code was not sent for review",
             };
-            let then = match unknown {
+            let then = match problems.iter().any(|problem| problem.unknown) {
                 true => "Look for its review first, and send it only when there is none.",
                 false => SEND_IT,
             };
@@ -2614,8 +2634,10 @@ async fn raise<E: Effects>(
                 let problems: Vec<_> = problems.iter().map(text).collect();
                 format!("{what}: {}", problems.join("; "))
             };
+            // What to do next stays when the reasons fill a comment.
+            let room = outbox::COMMENT_CHARS - then.len() - 2;
             Err(Unsent {
-                thread: format!("{}. {then}", join(|problem| &problem.thread)),
+                thread: format!("{}. {then}", cut(&join(|problem| &problem.thread), room)),
                 agent: join(|problem| &problem.agent),
                 unknown,
             })
@@ -2666,7 +2688,8 @@ fn not_raised(
 }
 
 /// [`not_raised`] for Studio's answer `error`. The thread gets Studio's own reason, and no
-/// error text when Studio gave none.
+/// error text when Studio gave none. An error of Studio itself (500 and up) is no refusal: it
+/// can come after Studio saved the change.
 fn refused(
     repository: &Repository,
     delivered: &Delivered,
@@ -2674,13 +2697,14 @@ fn refused(
     error: &anyhow::Error,
 ) -> Unsent {
     match error.downcast_ref::<crate::client::CapabilityError>() {
-        Some(refused) if !refused.says_nothing() => {
-            let reason = cut(refused.reason().trim().trim_end_matches('.'), 250);
+        Some(refused) if !refused.says_nothing() && !refused.status.is_server_error() => {
+            let most = if single { 250 } else { 100 };
+            let reason = cut(refused.reason().trim().trim_end_matches('.'), most);
             let why = format!("Hamster answered \"{reason}\"");
             not_raised(repository, delivered, single, &why, &refused.message)
         }
         _ => {
-            let why = "Hamster did not answer";
+            let why = "Hamster did not confirm it";
             let detail = format!("{why}: {error:#}");
             Unsent {
                 unknown: true,
@@ -3171,7 +3195,11 @@ async fn after<E: Effects>(
     let completion = effects.complete(arguments).await;
     Ok(Step::Done(match completion {
         Ok(_) => {
-            tell_unsent(effects, progress).await?;
+            if tell_unsent(effects, progress).await? {
+                next = format!(
+                    "The thread was not told yet that its code is not in review. Call delivery_run once more with the same operationId before you suspend. {next}"
+                );
+            }
             let mut done =
                 json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next});
             if !report.not_checked.is_empty() {
