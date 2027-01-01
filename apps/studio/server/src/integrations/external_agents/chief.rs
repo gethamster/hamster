@@ -1686,11 +1686,15 @@ async fn invocation_with(
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
             }
-            // It ended without an answer: what it wrote on the way is shown with the reason.
-            if TurnFailure::latest(events).is_none()
-                && let Some(text) = events.iter().rev().find_map(written)
-            {
-                value["result"] = result(json!(text), state.config.origin());
+            // It ended without an answer: what it wrote on the way is shown with the reason, and
+            // Slack's setup guide still needs the setup that it found.
+            if TurnFailure::latest(events).is_none() {
+                if let Some(text) = events.iter().rev().find_map(written) {
+                    value["result"] = result(json!(text), state.config.origin());
+                }
+                if let Some(setup) = telemetry_setup(events) {
+                    value["telemetrySetup"] = setup;
+                }
             }
             let _ = crate::provider_models::fallback::attach_to_failed_ask(
                 state,

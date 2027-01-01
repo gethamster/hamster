@@ -5005,7 +5005,14 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         && result["status"] == "cancelled"
         && super::telemetry_guess::question_ended(state, grant.org_id, invocation, last_event_id)
             .await?;
-    let settled = if result["status"] == "completed" || asked.is_some() || resumed {
+    // The guide also answers a turn that ended without an answer: the model knows that its text is
+    // replaced, so it may write none.
+    let unanswered = result["status"] == "failed"
+        && matches!(
+            result["error"]["failure"]["code"].as_str(),
+            Some("model_reply_empty" | "turn_stopped")
+        );
+    let settled = if result["status"] == "completed" || asked.is_some() || resumed || unanswered {
         match super::telemetry_guess::settle(
             state,
             &install,
@@ -5023,6 +5030,10 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             // The model's answer, or its question, stays as it is.
             Err(error) => {
                 tracing::warn!(%error, %invocation, "telemetry answer for a guessed project not settled");
+                // The guide was to replace what the model wrote, so the failure does not show it.
+                if unanswered {
+                    result["result"] = Value::Null;
+                }
                 None
             }
         }
@@ -11901,6 +11912,46 @@ pub(in crate::chat) mod tests {
     fn postgres_a_guide_still_posts_when_studio_stops_after_its_question_ended()
     -> anyhow::Result<()> {
         question_behind_guide(BehindGuide::StudioStops)
+    }
+
+    /// The model writes a line, runs a tool and ends without an answer: the guide is the answer,
+    /// and the line, which the live reply hid, stays hidden.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_telemetry_setup_that_ends_without_an_answer_gets_the_guide() -> anyhow::Result<()>
+    {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("guide_unanswered", api, move |member| async move {
+                const LINE: &str = "Let me look at the setup.";
+                let super::slack_fixture::Member { state, pool, harness, project: system, install, grant, .. } = member;
+                let guide = format!("settings/projects/{system}/telemetry");
+                for (n, end) in ["turn.completed", "turn.cancelled"].into_iter().enumerate() {
+                    let (event, root) = (format!("setup{n}"), format!("190{n}.1"));
+                    harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(&event).bind(dm_event(&event, "U_MEMBER", "D_TEST", &root, None, "Set up telemetry for System")).execute(&pool).await?;
+                    assert!(super::next_event(&state).await?);
+                    let (id, session): (Uuid, String) = sqlx::query_as("SELECT c.id,c.harness_session_id FROM chat_asks a JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.thread_id=$1").bind(&root).fetch_one(&pool).await?;
+                    harness.emit(&session, json!({"type":"message.completed","data":{"message":LINE,"finishReason":"tool-calls"}}));
+                    harness.emit(&session, json!({"type":"action.result","data":{"result":{"callId":"guide","toolName":"setup_help","output":{"topic":"telemetry","setUp":{"projectId":system,"repository":"acme/app"}}}}}));
+                    harness.emit(&session, json!({"type":end}));
+                    harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                    harness.scripted.store(false, std::sync::atomic::Ordering::SeqCst);
+                    let read = super::run(&state, &grant, "chief.get", json!({"invocationId":id})).await?;
+                    assert_eq!((&read["status"], &read["telemetrySetup"]["repository"]), (&json!("failed"), &json!("acme/app")), "{read}");
+                    posts.lock().unwrap().clear();
+                    sqlx::query("UPDATE chat_asks SET next_check_at=now() WHERE state='working'").execute(&pool).await?;
+                    assert!(super::next_answer(&state).await?);
+                    let shown = posts.lock().unwrap().join("\n");
+                    assert!(shown.contains(&guide) && !shown.contains(LINE), "{end}: {shown}");
+                    let asked: String = sqlx::query_scalar("SELECT state FROM chat_asks WHERE thread_id=$1").bind(&root).fetch_one(&pool).await?;
+                    assert_eq!(asked, "answered", "{end}");
+                }
+                Ok(())
+            }).await
+        })
     }
 
     fn question_behind_guide(case: BehindGuide) -> anyhow::Result<()> {
