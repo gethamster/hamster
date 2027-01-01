@@ -692,6 +692,13 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
     }
     match ending(turn) {
         Some(Ending::Answered(text)) => ("completed", Some(json!(text))),
+        Some(Ending::Card) => {
+            let text = turn.iter().rev().find_map(written);
+            (
+                "completed",
+                Some(json!(text.unwrap_or("The next step is yours."))),
+            )
+        }
         Some(Ending::Unanswered(code)) => {
             let event =
                 json!({"type":"turn.failed","data":{"failure":{"code":code,"retryable":true}}});
@@ -709,6 +716,8 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
 /// How an ask's turn ended.
 enum Ending<'a> {
     Answered(&'a str),
+    /// It showed a card that the person can act on, and added no words: the card is the answer.
+    Card,
     /// The code of the failure to report (`turn-failures.json`).
     Unanswered(&'static str),
 }
@@ -766,11 +775,33 @@ fn ending(turn: &[Value]) -> Option<Ending<'_>> {
             }
             .and_then(written)
         });
+    let card = || {
+        runs.iter()
+            .any(|run| finished(run) && inline_card(run).is_some_and(|card| can_act(&card)))
+    };
     Some(match answer {
         Some(text) => Ending::Answered(text),
+        None if card() => Ending::Card,
         None if stopped(last) => Ending::Unanswered("turn_stopped"),
         None => Ending::Unanswered("model_reply_empty"),
     })
+}
+
+/// Whether the person can act on an inline card, such as a proposal to accept or GitHub to
+/// connect. A card that only reports or links is no answer.
+fn can_act(card: &Value) -> bool {
+    let source = card["kind"]
+        .as_str()
+        .and_then(crate::cards::CardKind::parse)
+        == Some(crate::cards::CardKind::Source);
+    if source {
+        return card["provider"] != "our_git"
+            && (card["sourceReady"] == false || card["openPicker"] == true);
+    }
+    card["data"]["canApprove"] == true
+        || card["actions"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().any(|action| action["allowed"] == true))
 }
 
 /// The text Chief wrote before asking a question in this turn: the last non-empty
@@ -1686,11 +1717,14 @@ async fn invocation_with(
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
             }
-            // It ended without an answer: what it wrote on the way is shown with the reason, and
-            // Slack's setup guide still needs the setup that it found.
+            // It ended without an answer: what it wrote and the card it showed on the way stay
+            // with the reason, and Slack's setup guide still needs the setup that it found.
             if TurnFailure::latest(events).is_none() {
                 if let Some(text) = events.iter().rev().find_map(written) {
                     value["result"] = result(json!(text), state.config.origin());
+                }
+                if let Some(card) = inline_card(events) {
+                    value["card"] = card;
                 }
                 if let Some(setup) = telemetry_setup(events) {
                     value["telemetrySetup"] = setup;
@@ -3347,6 +3381,47 @@ mod tests {
             reads(&[&received, &asked, &resolved, &asked, &completed, &waiting]),
             ("working", None)
         );
+        // A card that the person can act on is the answer. Hidden tool calls, a card that only
+        // reports, and a card of a stopped turn are not.
+        let tool = |name: &str, output: Value| json!({"type":"action.result","data":{"result":{"toolName":name,"output":output}}});
+        let connect = tool(
+            "source_readiness",
+            json!({"provider":"github","sourceReady":false,"githubConnected":false}),
+        );
+        let ready = tool(
+            "source_readiness",
+            json!({"provider":"github","sourceReady":true}),
+        );
+        let hidden = tool("knowledge_files", json!({"documents":[]}));
+        let decision = |allowed: bool| {
+            tool(
+                "knowledge_get",
+                json!({"card":{"kind":"decision","title":"Ship on Friday","summary":"Waiting for a decision.",
+                    "link":{"url":"https://studio.example/knowledge/1","label":"Open"},
+                    "actions":[{"id":"accept","label":"Accept","style":"primary","operation":"knowledge.decide","needs":"decide","allowed":allowed}]}}),
+            )
+        };
+        let (open, closed) = (decision(true), decision(false));
+        for card in [&connect, &open] {
+            assert_eq!(
+                reads(&[&received, &line, card, &completed, &waiting]),
+                ("completed", Some(json!("Let me look.")))
+            );
+            assert_eq!(
+                reads(&[&received, card, &completed, &waiting]),
+                ("completed", Some(json!("The next step is yours.")))
+            );
+            assert_eq!(
+                code(&[&received, card, &cancelled, &waiting]),
+                "turn_stopped"
+            );
+        }
+        for silent in [&hidden, &ready, &closed] {
+            assert_eq!(
+                code(&[&received, &line, silent, &completed, &waiting]),
+                "model_reply_empty"
+            );
+        }
         // A later turn of the same ask that had nothing to add leaves the answer.
         assert_eq!(
             reads(&[
