@@ -2294,7 +2294,7 @@ async fn in_review(
     if !crate::team_work::completion::delivered_before(&mut conn, thread).await? {
         return Ok(None);
     }
-    let row: Option<Row> = sqlx::query_as(&format!("SELECT {},s.description FROM source_submissions s WHERE s.thread_id=$1 AND s.project_id=$2 AND ($3::uuid IS NULL OR s.repository_id=$3) AND s.source_branch IS NULL AND s.state IN ('pending','held','approved') AND s.merge_sha IS NULL ORDER BY s.created_at DESC,s.id DESC LIMIT 1", super::change_title::PARTS))
+    let row: Option<Row> = sqlx::query_as(&format!("SELECT {},s.description FROM source_submissions s WHERE s.thread_id=$1 AND s.project_id=$2 AND ($3::uuid IS NULL OR s.repository_id=$3) AND s.source_branch IS NULL AND (s.state IN ('pending','held') OR (s.state='approved' AND s.merge_sha IS NULL)) ORDER BY s.created_at DESC,s.id DESC LIMIT 1", super::change_title::PARTS))
         .bind(thread)
         .bind(project)
         .bind(repository)

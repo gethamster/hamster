@@ -446,7 +446,32 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .status()?;
     assert!(!merging.success(), "expected a merge conflict on main");
     let resolved = commit(&repo, "resolved once more")?;
-    submit(resolved.clone()).await?;
+    // A merge that was tried before the hold leaves its commit on the change. The resolved
+    // change still says what all of it is.
+    sqlx::query("UPDATE source_submissions SET merge_sha='tried',description='All of it.',file_stats=COALESCE(file_stats,'{}')||'{\"subject\":\"The whole change\",\"subjectFrom\":\"raiser\"}' WHERE id=$1")
+        .bind(last).execute(&pool).await?;
+    changes::submit_thread_head(
+        &state,
+        &context,
+        generation,
+        thread,
+        &json!({"headSha": resolved, "repositoryId": repository, "title": "Resolve the conflict",
+            "description": "Both sides are kept."}),
+    )
+    .await?;
+    let words: (String, String) = sqlx::query_as(
+        "SELECT file_stats->>'subject',description FROM source_submissions WHERE id=$1",
+    )
+    .bind(last)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        words,
+        (
+            "The whole change".to_owned(),
+            "All of it.\n\nUpdate: Both sides are kept.".to_owned()
+        )
+    );
     approve(last, resolved.clone()).await?;
     let unsent = commit(&repo, "a correction not submitted yet")?;
     merge::reconcile(&state).await?;
