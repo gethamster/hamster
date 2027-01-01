@@ -413,6 +413,45 @@ async fn postgres_the_last_admin_stays() -> anyhow::Result<()> {
     .await
 }
 
+/// An admin restores a member they suspended, also after the member has talked with Hamster's
+/// agent in private. The conversation stays the member's own: the admin gets no access to it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_an_admin_restores_a_member_with_a_private_conversation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_restore_private", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let member = f.member().await?;
+        f.grant(f.owner, member, f.org, CONTRIBUTOR_TIER).await?;
+        // Without a private conversation the same admin suspends and restores the member.
+        change_membership_as(&f.state, f.owner, f.org, member, false).await?;
+        change_membership_as(&f.state, f.owner, f.org, member, true).await?;
+        assert!(f.allows(member, f.thread, "edit").await?);
+
+        // A conversation as `integrations::conversations` creates one outside a thread.
+        let conversation = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'conversation',true,$3)")
+            .bind(conversation).bind(f.org).bind(member).execute(&mut *tx).await?;
+        f.state
+            .authz
+            .grant_owner_in_tx(&mut tx, f.org, conversation, member)
+            .await?;
+        tx.commit().await?;
+        assert!(f.allows(member, conversation, "comment").await?);
+
+        change_membership_as(&f.state, f.owner, f.org, member, false).await?;
+        assert!(!f.allows(member, conversation, "read").await?);
+        let restored = change_membership_as(&f.state, f.owner, f.org, member, true).await;
+        assert!(restored.is_ok(), "the admin who suspended restores: {restored:?}");
+        assert!(f.allows(member, conversation, "comment").await?);
+        for action in ["read", "comment", "manage_access"] {
+            assert!(!f.allows(f.owner, conversation, action).await?, "{action}");
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
 async fn postgres_an_invalid_tier_masks_nothing() -> anyhow::Result<()> {
