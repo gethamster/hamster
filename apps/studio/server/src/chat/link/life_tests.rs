@@ -1193,6 +1193,26 @@ async fn postgres_the_end_is_told_only_to_a_person_who_can_link_again() -> anyho
             .run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'")
             .await?;
         assert_eq!(stack.sweep().await?.len(), 1);
+        // Silent until the last of five tries: sent then, once.
+        stack.answer.store(503, SeqCst);
+        assert_eq!(end().await?, 0, "first try");
+        for (attempt, sent) in [(2, 0), (3, 0), (4, 0), (5, 1), (6, 0)] {
+            stack
+                .run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'")
+                .await?;
+            assert_eq!(stack.sweep().await?.len(), sent, "try {attempt}");
+        }
+        // The early message is never sent without an answer.
+        stack.run("DELETE FROM chat_prompts").await?;
+        stack.restore().await?;
+        stack.age(27.5, 2.5).await?;
+        for _ in 0..7 {
+            assert!(stack.sweep().await?.is_empty());
+            stack
+                .run("UPDATE chat_prompts SET updated_at=now()-interval '1 hour'")
+                .await?;
+        }
+        stack.answer.store(ACTIVE, SeqCst);
         stack
             .run("UPDATE external_identities SET issuer='https://another.example'")
             .await?;

@@ -35,7 +35,7 @@ use uuid::Uuid;
 /// New prompts one member gets in an hour.
 pub(crate) const HOURLY: i64 = 20;
 /// A prompt whose post keeps failing is closed after this many tries.
-const MAX_POSTS: i32 = 5;
+pub(super) const MAX_POSTS: i32 = 5;
 /// A Studio-started ask waits this long for an answer in Studio before it posts as a DM.
 const HOLD_MINUTES: i32 = 2;
 /// Slack shows at most this much of a section; longer text is cut.

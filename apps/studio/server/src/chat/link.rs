@@ -519,15 +519,19 @@ pub(super) async fn ending(
     let Some(before) = prompt.detail["before"].as_str() else {
         let linked_again = live(&state.pool, install.id, &prompt.user).await?.is_some();
         // A person who lost access, or cannot sign in, could not use a new link. Without a
-        // sign-in service to ask, access alone decides.
-        let (actor_id, org_id): (Uuid, Uuid) = sqlx::query_as(
-            "SELECT l.actor_id,i.org_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.id=$1",
+        // sign-in service to ask, or when it stays silent until the last try, access alone
+        // decides: nobody gets neither message.
+        let (actor_id, org_id, last_try): (Uuid, Uuid, bool) = sqlx::query_as(
+            "SELECT l.actor_id,i.org_id,EXISTS(SELECT 1 FROM chat_prompts p WHERE p.id=$2 AND p.attempts>=$3)
+             FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.id=$1",
         )
         .bind(prompt.target)
+        .bind(prompt.id)
+        .bind(super::prompts::MAX_POSTS)
         .fetch_one(&state.pool)
         .await?;
         let (reads, account) = standing(state, actor_id, org_id).await?;
-        if account == Account::NoAnswer {
+        if account == Account::NoAnswer && !last_try {
             return Err(no_answer());
         }
         let can_link = !linked_again && reads && account != Account::Disabled;
