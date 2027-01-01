@@ -2055,6 +2055,54 @@ async fn postgres_a_message_to_work_in_review_meets_its_owner_and_its_merge() ->
             (state.as_str(), cause.as_deref()),
             ("withdrawn", Some("change_merged"))
         );
+
+        // A pull request merged in Studio settles it the same way.
+        use super::browser_message_tests::{delivered_pull_request, github_repositories};
+        sqlx::query("DELETE FROM source_submissions WHERE id=$1").bind(change).execute(&pool).await?;
+        github_repositories(&pool, f.org, project).await?;
+        let own = Some("https://github.com/acme/shop/pull/7");
+        delivered_pull_request(&pool, f.org, project, f.thread, f.owner, own).await?;
+        sqlx::query("INSERT INTO thread_external_changes(project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,'github','9','7',$3,$4)")
+            .bind(project).bind(f.thread).bind(f.owner).bind(Uuid::new_v4()).execute(&pool).await?;
+        let completed = || {
+            sqlx::query("UPDATE team_work SET state='completed',ended_by=NULL WHERE thread_id=$1")
+                .bind(f.thread)
+        };
+        let branch = format!("system/{}-fix", &f.thread.to_string()[..8]);
+
+        // The merge comes first: the message waits for it and is refused.
+        completed().execute(&pool).await?;
+        let mut merge = pool.begin().await?;
+        end_merged_in_tx(&mut merge, project, MergedChange::PullRequest(&branch)).await?;
+        sqlx::query("UPDATE thread_external_changes SET merged_at=now() WHERE thread_id=$1")
+            .bind(f.thread).execute(&mut *merge).await?;
+        let (late, committed) = tokio::join!(send("review-pull-late"), async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            merge.commit().await
+        });
+        committed?;
+        assert!(late.is_err(), "the pull request merged first: {late:?}");
+        assert_eq!(f.work().await?.0, "completed");
+
+        // The message comes first and is not committed yet: the merge waits and ends the work.
+        sqlx::query("UPDATE thread_external_changes SET merged_at=NULL WHERE thread_id=$1")
+            .bind(f.thread).execute(&pool).await?;
+        let mut message = pool.begin().await?;
+        sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+            .bind(f.thread).execute(&mut *message).await?;
+        assert!(wake_in_review(&mut message, f.thread).await?);
+        let mut merge = pool.begin().await?;
+        let (ended, woken) = tokio::join!(
+            end_merged_in_tx(&mut merge, project, MergedChange::PullRequest(&branch)),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                message.commit().await
+            }
+        );
+        woken?;
+        assert_eq!(ended?, [f.thread]);
+        merge.commit().await?;
+        assert_eq!(f.work().await?.0, "stopped");
         Ok(())
     })
     .await

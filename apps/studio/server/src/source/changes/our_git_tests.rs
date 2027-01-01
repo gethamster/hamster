@@ -302,13 +302,13 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // not stay. A merge worker that read that approval first records nothing.
     use crate::source::merge::{self, Inputs, Write};
     let change = rows[0].0;
-    let approve = |head_sha: String| {
+    let approve = |id: Uuid, head_sha: String| {
         crate::source::submissions::approve_as(
             &state,
             actor,
             org,
             project,
-            change,
+            id,
             crate::source::submissions::Approval { head_sha },
         )
     };
@@ -332,11 +332,34 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(thread)
         .fetch_all(&pool)
     };
-    approve(corrected_head.clone()).await?;
+    approve(change, corrected_head.clone()).await?;
+    // Slack previews of the change and of its thread, which still say "approved".
+    let install = Uuid::new_v4();
+    sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3)")
+        .bind(install).bind(org).bind(project).execute(&pool).await?;
+    for (kind, id) in [("change", change), ("thread", thread)] {
+        sqlx::query("WITH u AS (INSERT INTO chat_unfurls(install_id,org_id,channel_id,message_ts,sharer_actor_id,channel_kind,links,card_hash,expires_at) VALUES($1,$2,'C1',$3,$4,'private','[]','h',now()+interval '1 day') RETURNING id) INSERT INTO chat_unfurl_targets(unfurl_id,kind,entity_id) SELECT id,$3,$5 FROM u")
+            .bind(install).bind(org).bind(kind).bind(actor).bind(id).execute(&pool).await?;
+    }
     let later_head = commit(&repo, "a correction while the approval waits")?;
     submit(later_head.clone()).await?;
     let waiting = vec![(change, "pending".to_owned(), later_head.clone(), false)];
     assert_eq!(stored().await?, waiting, "the approval does not carry over");
+    // The thread says so once, to the approver, and only for the update that dropped an approval.
+    submit(later_head.clone()).await?;
+    let told = || {
+        sqlx::query_as::<_, (String, serde_json::Value, Vec<Uuid>)>(
+            "SELECT data->>'headSha',data->'approvalDropped',addressed FROM thread_activity WHERE thread_id=$1 AND kind='change' AND data->>'state'='updated' ORDER BY created_at",
+        )
+        .bind(thread)
+        .fetch_all(&pool)
+    };
+    let dropped = |head: &str| (head.to_owned(), json!(true), vec![actor]);
+    assert_eq!(told().await?, [dropped(&later_head)]);
+    let stale: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_unfurls WHERE dirty_at IS NULL")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(stale, 0, "both previews are read again");
     let inputs = Inputs {
         head: corrected_head,
         merge: None,
@@ -358,7 +381,10 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     head_is(moved.clone()).execute(&pool).await?;
     let slower = submit(later_head.clone()).await;
-    assert!(matches!(slower, Err(AppError::Conflict(_))), "{slower:?}");
+    assert!(
+        matches!(&slower, Err(AppError::ConflictWithRecovery { recovery, .. }) if recovery.contains(&moved)),
+        "{slower:?}"
+    );
     assert_eq!(
         stored().await?,
         vec![(change, "pending".to_owned(), moved, false)]
@@ -367,7 +393,7 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // 6. Once its merge commit is made, the approved code merges as it is. A correction that
     // arrives then is a change of its own, and waits for its own approval.
-    approve(later_head.clone()).await?;
+    approve(change, later_head.clone()).await?;
     merge::reconcile(&state).await?;
     let last_head = commit(&repo, "a correction while the change merges")?;
     let last = submit(last_head.clone()).await?;
@@ -375,10 +401,57 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
     merge::reconcile(&state).await?;
     let settled = stored().await?;
     assert_eq!(settled.len(), 2, "{settled:?}");
-    assert_eq!(settled[0], (change, "merged".to_owned(), later_head, true));
+    assert_eq!(
+        settled[0],
+        (change, "merged".to_owned(), later_head.clone(), true)
+    );
     assert_eq!(
         (settled[1].1.as_str(), &settled[1].2, settled[1].3),
         ("pending", &last_head, false)
+    );
+
+    // 7. A correction that conflicts with the base drops the approval too, and is held.
+    let last = settled[1].0;
+    approve(last, last_head).await?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    commit(&repo, "main conflicts once more")?;
+    git(&repo, &["checkout", "-q", &branch])?;
+    let conflicting = commit(&repo, "a correction that conflicts")?;
+    let held = submit(conflicting.clone()).await?;
+    assert_eq!(held["state"], "held", "{held}");
+    assert_eq!(told().await?, [dropped(&later_head), dropped(&conflicting)]);
+
+    // 8. The approval of a head the delivery has pushed past holds the change. Studio then moves
+    // the change to the newer head itself, which drops that approval.
+    let merging = fixture_git(&repo)
+        .args(["merge", "--no-commit", "main"])
+        .status()?;
+    assert!(!merging.success(), "expected a merge conflict on main");
+    let resolved = commit(&repo, "resolved once more")?;
+    submit(resolved.clone()).await?;
+    approve(last, resolved.clone()).await?;
+    let unsent = commit(&repo, "a correction not submitted yet")?;
+    merge::reconcile(&state).await?;
+    assert_eq!(
+        stored().await?[1],
+        (last, "held".to_owned(), resolved, true)
+    );
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    reconcile::pass(&state).await?;
+    assert_eq!(
+        stored().await?[1],
+        (last, "pending".to_owned(), unsent.clone(), false)
+    );
+    assert_eq!(
+        told().await?,
+        [
+            dropped(&later_head),
+            dropped(&conflicting),
+            dropped(&unsent)
+        ]
     );
 
     server.abort();

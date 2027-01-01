@@ -858,6 +858,37 @@ pub(super) async fn our_git_repository(
     Ok(())
 }
 
+/// Two GitHub repositories of `project`: `9` is acme/shop and `10` is acme/docs.
+pub(super) async fn github_repositories(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,91,'acme','Organization')")
+        .bind(org).execute(pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,91,9,'acme/shop','main'),($1,$2,91,10,'acme/docs','main')")
+        .bind(project).bind(org).execute(pool).await?;
+    Ok(())
+}
+
+/// A delivery result of `thread`, as its completion records one, for work in both repositories.
+pub(super) async fn delivered_pull_request(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    creator: Uuid,
+    pull_request: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data,created_at) VALUES($1,$2,$3,$4,'document',$5,$6,clock_timestamp())")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(thread).bind(creator)
+        .bind(json!({"deliveryOperationId": Uuid::new_v4(), "delivered": {"repositories": [
+            {"name": "docs", "branch": "system/fix", "commit": "abcdef1", "pullRequest": null},
+            {"name": "shop", "branch": "system/fix", "commit": "abcdef1", "pullRequest": pull_request}]}}))
+        .execute(pool).await?;
+    Ok(())
+}
+
 /// Finished work takes a message from a member who may steer it while its own change is in
 /// review. Once that change is approved, merged or rejected, or the thread is closed, the
 /// message is refused. Help and a composer message never start it.
@@ -981,15 +1012,34 @@ async fn finished_in_review(
         .execute(pool)
         .await?;
 
-    // A pull request on GitHub is in review until it is merged or closed.
-    sqlx::query("INSERT INTO thread_external_changes(project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,'github','9','7',$3,$4)")
-        .bind(project).bind(thread).bind(executor).bind(Uuid::new_v4()).execute(pool).await?;
+    // A pull request on GitHub is in review until it is merged or closed. A teammate's pull
+    // requests on the same thread are not the delivery's, even one with the same number.
+    github_repositories(pool, org, project).await?;
+    let link = |repository: &'static str, number: &'static str| {
+        sqlx::query("INSERT INTO thread_external_changes(project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,'github',$3,$4,$5,$6)")
+            .bind(project).bind(thread).bind(repository).bind(number).bind(executor).bind(Uuid::new_v4())
+    };
+    link("9", "8").execute(pool).await?;
+    link("10", "7").execute(pool).await?;
+    refused(send("review-theirs".into()).await, "no delivery result");
+    delivered_pull_request(pool, org, project, thread, executor, None).await?;
+    refused(
+        send("review-theirs".into()).await,
+        "a result with no pull request",
+    );
+    let own = Some("https://github.com/acme/shop/pull/7");
+    delivered_pull_request(pool, org, project, thread, executor, own).await?;
+    refused(
+        send("review-theirs".into()).await,
+        "only a teammate's pull requests are open",
+    );
+    link("9", "7").execute(pool).await?;
     send("review-pull".into()).await?;
     assert_eq!(work().await?, "queued");
     for ended in ["merged_at=now()", "merged_at=NULL,closed_at=now()"] {
         finish().await?;
         sqlx::query(&format!(
-            "UPDATE thread_external_changes SET {ended} WHERE thread_id=$1"
+            "UPDATE thread_external_changes SET {ended} WHERE thread_id=$1 AND external_repository_id='9' AND external_change_id='7'"
         ))
         .bind(thread)
         .execute(pool)
@@ -1013,7 +1063,11 @@ async fn finished_in_review(
         .execute(pool)
         .await?;
 
-    // What this check queued is not the caller's.
+    // What this check made is not the caller's.
+    sqlx::query("DELETE FROM resources WHERE parent_id=$1 AND data ? 'deliveryOperationId'")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     sqlx::query("DELETE FROM thread_external_changes WHERE thread_id=$1")
         .bind(thread)
         .execute(pool)

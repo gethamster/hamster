@@ -2703,4 +2703,61 @@ mod own_comments {
         assert_eq!(routed[0]["body"], "Ship it once phones pass.");
         Ok(())
     }
+    /// An approver hears in Slack that their approval no longer counts, with the default
+    /// setting. A follower who did not approve gets no direct message.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_dropped_approval_reaches_its_approver_in_slack() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("dropped_approval", |pool| async move {
+            let state = tests::state_for(pool.clone()).await?;
+            let ana = tests::member(&state, "Ana").await?;
+            let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+            let (thread, _) = tests::work(&pool, &ana).await?;
+            let install = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
+                .bind(install).bind(ana.org_id).bind(ana.project_id).execute(&pool).await?;
+            for (user, grant) in [("UANA", &ana), ("UBOB", &bob)] {
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+                    .bind(uuid::Uuid::new_v4()).bind(install).bind(user).bind(grant.actor_id).bind(grant.id).execute(&pool).await?;
+            }
+            super::super::chat::ensure(&state).await?;
+            let (repository, submission) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,state) VALUES($1,'','our-git','service','source','organization',$2,$3,'Headers','our-git','default','active')")
+                .bind(repository).bind(ana.org_id).bind(ana.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'local/headers','main')")
+                .bind(repository).bind(ana.project_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,'a','b','c',$5)")
+                .bind(submission).bind(ana.project_id).bind(thread).bind(repository).bind(bob.actor_id).execute(&pool).await?;
+            let mut conn = pool.acquire().await?;
+            crate::thread_conversation::subscribe(
+                &mut conn,
+                ana.org_id,
+                thread,
+                &[ana.actor_id, bob.actor_id],
+                crate::thread_conversation::Reason::Decided,
+            )
+            .await?;
+            for _ in 0..2 {
+                crate::thread_conversation::record_approval_dropped(
+                    &mut conn, submission, ana.actor_id, "earlier",
+                )
+                .await?;
+            }
+            drop(conn);
+            super::super::sweep::sweep(&state, &super::super::Sender::loopback()).await?;
+            let sent: Vec<(String, String)> = sqlx::query_as(
+                "SELECT external_user_id,detail->>'text' FROM chat_prompts WHERE detail->>'text' LIKE '%approv%'",
+            )
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].0, "UANA");
+            assert!(
+                sent[0].1.contains("was updated after Ana approved it, so that approval no longer counts and the new version needs a review"),
+                "{sent:?}"
+            );
+            Ok(())
+        })
+        .await
+    }
 }

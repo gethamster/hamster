@@ -347,6 +347,19 @@ pub async fn record_change_keyed(
     extra: Value,
     key: Option<&str>,
 ) -> AppResult<()> {
+    record_change_to(conn, submission, state, actor, Vec::new(), extra, key).await
+}
+
+/// [`record_change_keyed`] for an entry that is for `addressed`.
+async fn record_change_to(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+    addressed: Vec<Uuid>,
+    extra: Value,
+    key: Option<&str>,
+) -> AppResult<()> {
     type Row = (
         Uuid,
         Uuid,
@@ -379,7 +392,7 @@ pub async fn record_change_keyed(
             actor,
             kind: "change",
             subject: Some(Subject::Change(&change)),
-            addressed: Vec::new(),
+            addressed,
             body: None,
             data: {
                 let mut data = json!({"state": state, "title": title, "description": description, "headSha": head});
@@ -460,6 +473,30 @@ pub async fn record_change_moved(
     )
     .await?;
     Ok(())
+}
+
+/// Records that the thread's delivery updated its change after `approver` approved it, so the
+/// approval no longer counts: once per head, addressed to the approver.
+pub async fn record_approval_dropped(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    approver: Uuid,
+    previous: &str,
+) -> AppResult<()> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(approver)
+        .fetch_optional(&mut *conn)
+        .await?;
+    record_change_to(
+        conn,
+        submission,
+        "updated",
+        None,
+        vec![approver],
+        json!({"approvalDropped": true, "approvedBy": name, "previousHeadSha": previous}),
+        None,
+    )
+    .await
 }
 
 /// A thread's organization, project, the time now and its work's last progress.
@@ -1645,6 +1682,9 @@ fn summary_with_media_kinds(
             Some("updated") if data["returned"] == true => format!(
                 "The change{title} needs approval again: it can't merge until the contract passes"
             ),
+            Some("updated") if data["approvalDropped"] == true => {
+                approval_dropped(&title, data)
+            }
             Some("updated") => format!("The change{title} was updated to a new head"),
             Some("deployed") => match data["environment"].as_str().filter(|e| !e.is_empty()) {
                 Some(environment) => format!("The change{title} is live in {environment}"),
@@ -1811,6 +1851,18 @@ fn summary_with_media_kinds(
         }
         other => format!("{by}: {other}"),
     }
+}
+
+/// "The change “T” was updated after Ana approved it, so that approval no longer counts and the
+/// new version needs a review".
+fn approval_dropped(title: &str, data: &Value) -> String {
+    let after = match data["approvedBy"].as_str() {
+        Some(name) => format!("{name} approved it"),
+        None => "it was approved".to_owned(),
+    };
+    format!(
+        "The change{title} was updated after {after}, so that approval no longer counts and the new version needs a review"
+    )
 }
 
 /// `text` with its first letter in capitals: "the delivery sandbox" starts a line as "The".
