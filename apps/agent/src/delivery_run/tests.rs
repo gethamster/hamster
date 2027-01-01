@@ -528,6 +528,10 @@ impl Effects for Fake {
         self.write("comment", arguments)
     }
 
+    async fn question(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.write("question", arguments)
+    }
+
     async fn knowledge(&self, arguments: Value) -> anyhow::Result<Value> {
         self.write("knowledge", arguments)
     }
@@ -1446,12 +1450,13 @@ async fn a_session_whose_process_stops_is_continued_once_then_reported() {
         result["what"],
         "Codex stopped again without finishing: exit 134"
     );
+    let asked = twice.writes("question");
     assert!(
-        result["next"]
+        asked[0]["question"]
             .as_str()
             .unwrap()
-            .contains("connected again in Settings → Personal → Inference"),
-        "{result}"
+            .contains("connect it again, in Settings → Personal → Inference"),
+        "{asked:?}"
     );
     assert_eq!(twice.count("steer:"), 1);
     assert_eq!(twice.count("start:"), 1);
@@ -2535,9 +2540,12 @@ async fn the_built_in_coding_session_is_chosen_only_when_nothing_else_is_named_o
     let result = run(&fake, &plain, LONG).await.unwrap();
     assert_eq!(result["state"], "failed");
     let next = result["next"].as_str().unwrap();
+    assert!(next.contains("connect a coding subscription"), "{next}");
     assert!(
-        next.contains("connect a coding subscription") && next.contains("installation operator"),
-        "{next}"
+        fake.writes("question")[0]["question"]
+            .as_str()
+            .unwrap()
+            .contains("check built-in coding")
     );
 }
 
@@ -2721,10 +2729,73 @@ async fn why_built_in_coding_stopped_is_put_on_the_thread_once() {
     };
     run(&named, &asked, LONG).await.unwrap();
     assert_eq!(named.writes("comment").len(), 1);
-    // A subscription's session is not the team's model: nothing new for it.
+    // A subscription's session too, when nothing else is connected: the question that follows
+    // has a fixed text and does not say why.
     let codex = stopped(vec![Harness::Codex], None);
     run(&codex, &task(), LONG).await.unwrap();
-    assert!(codex.writes("comment").is_empty());
+    assert_eq!(
+        codex.writes("comment"),
+        [json!({"operationId":"round-1:stopped","body":"Codex stopped: exit 134"})]
+    );
+}
+
+/// The three ways a round ends for want of a subscription ask one marked question with one
+/// text, so that connecting a subscription answers it. Other questions are never marked.
+#[tokio::test(start_paused = true)]
+async fn a_round_that_needs_a_subscription_asks_for_one_in_one_way() {
+    let round = |subscriptions: Vec<Harness>, write_refusal| {
+        Fake {
+            offered: one_repository(),
+            subscriptions: Some(subscriptions),
+            write_refusal,
+            ..Fake::default()
+        }
+        .with_sessions(&["failed", "failed"])
+    };
+    let task = input("round-1", Some("Fix the tabs."));
+    let mut texts = Vec::new();
+    for connected in [vec![], vec![Harness::Native], vec![Harness::Codex]] {
+        let fake = round(connected, None);
+        let result = run(&fake, &task, LONG).await.unwrap();
+        assert_eq!(result["state"], "failed", "{result}");
+        let next = result["next"].as_str().unwrap();
+        assert!(
+            next.contains("Do not ask this again") && next.contains("End the turn"),
+            "{next}"
+        );
+        let asked = fake.writes("question");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["asksFor"], "coding_subscription");
+        assert_eq!(asked[0]["waitForAnswer"], true);
+        texts.push(asked[0]["question"].clone());
+    }
+    assert!(texts.iter().all(|text| *text == texts[0]), "{texts:?}");
+
+    // Studio refuses it: the model asks, as before.
+    let refused = round(
+        vec![],
+        Some((
+            reqwest::StatusCode::CONFLICT,
+            "Finished work cannot ask a question.",
+        )),
+    );
+    let result = run(&refused, &task, LONG).await.unwrap();
+    assert!(
+        result["next"]
+            .as_str()
+            .unwrap()
+            .contains("Ask the member with team_question"),
+        "{result}"
+    );
+
+    // Whether to use another connected agent is the member's choice: no sign-in answers it.
+    let choice = round(vec![Harness::Codex, Harness::Native], None);
+    let named = Input {
+        harness: Some(Harness::Codex),
+        ..task
+    };
+    run(&choice, &named, LONG).await.unwrap();
+    assert!(choice.writes("question").is_empty());
 }
 
 #[tokio::test(start_paused = true)]
