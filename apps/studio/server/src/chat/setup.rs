@@ -529,6 +529,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "chat_intros",
         "slack_thread_list_rows",
         "slack_thread_list_events",
+        "slack_thread_list_media",
         "slack_thread_list_project_channels",
         "slack_alignment_project_channels",
         "slack_alignment_cards",
