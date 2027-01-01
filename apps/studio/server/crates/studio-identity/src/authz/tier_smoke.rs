@@ -618,6 +618,38 @@ async fn postgres_a_restore_gives_back_only_what_the_admin_could_give() -> anyho
             CANNOT_GIVE,
         ));
 
+        // Their own conversations: one that they share, and one where somebody gave them a role.
+        let sharer = f.contributor().await?;
+        let shared = f.conversation(sharer).await?;
+        sqlx::query("UPDATE resources SET private=false,parent_id=$2 WHERE id=$1")
+            .bind(shared)
+            .bind(f.project)
+            .execute(&pool)
+            .await?;
+        seen.push((
+            "own shared conversation, admin lowered there",
+            f.restored_by(lowered, sharer).await?,
+            CANNOT_GIVE,
+        ));
+        let given = f.contributor().await?;
+        let own = f.conversation(given).await?;
+        f.store(("user", given), own, CONTRIBUTOR_TIER, "participant")
+            .await?;
+        seen.push((
+            "role given on own private conversation",
+            f.restored_by(admin, given).await?,
+            CANNOT_GIVE,
+        ));
+
+        let leader = f.contributor().await?;
+        f.store(("user", leader), f.project, ADMIN_TIER, TIER_SOURCE)
+            .await?;
+        seen.push((
+            "Admin of one project",
+            f.restored_by(admin, leader).await?,
+            "restored",
+        ));
+
         let secret = f.contributor().await?;
         f.store(("user", secret), hidden, CONTRIBUTOR_TIER, TIER_SOURCE)
             .await?;
@@ -707,20 +739,21 @@ async fn postgres_work_does_not_move_under_a_conversation() -> anyhow::Result<()
     studio_db::test_util::isolated("tier_move_conversation", |pool| async move {
         let f = Fixture::new(pool.clone()).await?;
         let conversation = f.conversation(f.owner).await?;
+        // As Studio adds a conversation's sandbox.
+        let sandbox = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$4,'sandbox',false,$5)")
+            .bind(sandbox).bind(f.org).bind(f.project).bind(conversation).bind(f.owner).execute(&pool).await?;
         let path = format!(
             "/api/v1/admin/organizations/{}/resources/{}/parent",
             f.org, f.thread
         );
-        let (status, body) = f
-            .send(
-                f.owner,
-                Method::POST,
-                &path,
-                json!({"parentId": conversation}),
-            )
-            .await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(body["error"], "Invalid security parent.", "{body}");
+        for parent in [conversation, sandbox] {
+            let (status, body) = f
+                .send(f.owner, Method::POST, &path, json!({"parentId": parent}))
+                .await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(body["error"], "Invalid security parent.", "{body}");
+        }
         let parent: Uuid = sqlx::query_scalar("SELECT parent_id FROM resources WHERE id=$1")
             .bind(f.thread)
             .fetch_one(&pool)

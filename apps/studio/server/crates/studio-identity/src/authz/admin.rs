@@ -801,9 +801,20 @@ async fn move_resource(
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(AppError::NotFound)?;
-    // Work under a private conversation would be out of every admin's reach.
+    // Work under a private conversation, or its sandbox, would be out of every admin's reach.
+    let in_conversation: bool = sqlx::query_scalar(
+        "WITH RECURSIVE up AS (\
+           SELECT id,parent_id,kind FROM resources WHERE org_id=$1 AND id=$2 \
+           UNION SELECT r.id,r.parent_id,r.kind FROM resources r JOIN up ON r.id=up.parent_id \
+           WHERE r.org_id=$1\
+         ) SELECT EXISTS(SELECT 1 FROM up WHERE kind='conversation')",
+    )
+    .bind(org)
+    .bind(input.parent_id)
+    .fetch_one(&mut *tx)
+    .await?;
     if kind == "organization"
-        || parent_kind == "conversation"
+        || in_conversation
         || ((kind == "business_unit" || kind == "project")
             && !["organization", "business_unit"].contains(&parent_kind.as_str()))
     {
