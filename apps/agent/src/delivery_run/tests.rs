@@ -1468,9 +1468,10 @@ async fn a_session_whose_process_stops_is_continued_once_then_reported() {
     assert_eq!(twice.count("start:"), 1);
 }
 
-/// What a Cursor turn leaves whose connection broke (local stack, 1 January 2027).
+/// What a Cursor turn leaves whose process was killed (local stack, 1 January 2027).
 fn broken() -> Value {
-    json!({"attemptId":"att-1","state":"failed","lastError":"[unavailable] Error"})
+    json!({"attemptId":"att-1","state":"failed",
+        "lastError":"The session's process was ended by signal 9. It printed no error."})
 }
 
 fn idle() -> Value {
@@ -1507,9 +1508,7 @@ async fn a_cursor_turn_that_fails_is_followed_by_a_new_session_that_gets_everyth
         .iter()
         .position(|call| {
             call.starts_with("say:")
-                && call.contains(
-                    "Cursor stopped: [unavailable] Error. Starting it again with the saved work.",
-                )
+                && call.contains("It printed no error. Starting it again with the saved work.")
         })
         .unwrap();
     assert!(
@@ -1558,6 +1557,13 @@ async fn a_second_failure_of_cursor_goes_to_the_next_agent_and_asks_for_no_subsc
     assert_eq!(result["state"], "completed", "{result}");
     assert_eq!(fake.count("start:"), 3, "{:?}", fake.calls());
     assert_eq!(fake.count("steer:"), 0);
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|call| call.ends_with("It printed no error. Starting Codex instead.")),
+        "{:?}",
+        fake.calls()
+    );
 
     // Alone, its connection works: the member hears why it stopped.
     let alone = with_cursor(&[], vec![broken(), broken(), idle()])

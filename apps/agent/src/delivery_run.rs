@@ -426,7 +426,7 @@ pub(crate) struct Progress {
     /// The harness of `attempt_id`. Absent in a file an earlier release wrote.
     harness: Option<Harness>,
     /// What the members asked of this thread, oldest first. Kept across rounds: a new session
-    /// knows nothing of the one it replaces.
+    /// knows nothing of the one it replaces. Only in this sandbox: a new one starts empty.
     asked: Vec<String>,
     /// Turns this round gave the session.
     turns: u32,
@@ -1889,7 +1889,8 @@ async fn unusable<E: Effects>(
         Some(next) if input.harness.is_none() => {
             effects
                 .say(&format!(
-                    "{stopped} could not run: {why}. Starting {} instead.",
+                    "{stopped} could not run: {}. Starting {} instead.",
+                    why.trim_end_matches('.'),
                     named(*next)
                 ))
                 .await;
@@ -2744,7 +2745,7 @@ async fn after<E: Effects>(
     let state = settled["state"].as_str().unwrap_or("unknown");
     // A Cursor session whose turn failed is not continued, now or in a later round: what it waits
     // for may be lost for good (local stack, 1 January 2027: 3 of 9 turns hung, and a new session
-    // finished each time). The next one is new and gets everything asked.
+    // finished each time). The next one is new and gets everything asked in this sandbox.
     let replaced = matches!(state, "failed" | "interrupted" | "exited_unobserved")
         && progress.harness == Some(Harness::Cursor);
     if replaced {
@@ -2788,7 +2789,8 @@ async fn after<E: Effects>(
         if replaced {
             effects
                 .say(&format!(
-                    "Cursor stopped: {why}. Starting it again with the saved work."
+                    "Cursor stopped: {}. Starting it again with the saved work.",
+                    why.trim_end_matches('.')
                 ))
                 .await;
             return Ok(Step::Turn(EARLIER.to_owned()));
