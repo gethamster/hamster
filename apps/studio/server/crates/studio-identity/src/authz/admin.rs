@@ -1053,8 +1053,9 @@ async fn set_membership_active(
         .await?;
     ensure_admin_remains(&mut *tx, org, had_admin).await?;
     if !active {
-        // A role that `user` gave, directly or through others, ends with their membership. An
-        // admin remains, so somebody else can do this.
+        // A role that `user` gave, directly or through others, ends with their membership. The
+        // last-admin rule above also counts someone who is an admin again only once `user` is
+        // gone, so the way out can first need a second, independent admin.
         let keeps_role: bool = sqlx::query_scalar(
             "SELECT authz_permission_valid($1,$2,$1,'manage_org',false,ARRAY[]::uuid[])",
         )

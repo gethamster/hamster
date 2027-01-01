@@ -925,6 +925,28 @@ async fn postgres_a_suspension_leaves_the_acting_admin_an_admin() -> anyhow::Res
     .await
 }
 
+/// Mal lowered Dan, the only other independent admin, so nobody else can suspend Mal yet: Dan
+/// is an admin again only once Mal is gone. Ben's way out is to make Dan an Admin first.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_dependent_admin_can_bring_back_an_independent_one() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_suspend_way_out", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let (mal, dan, ben) = (f.owner, f.admin().await?, f.member().await?);
+        f.grant(mal, ben, f.org, ADMIN_TIER).await?;
+        f.grant(mal, dan, f.org, READ_ONLY_TIER).await?;
+        assert!(!f.allows(dan, f.org, "manage_org").await?);
+        assert_eq!(answer(f.suspend(ben, mal).await), OWN_ROLE);
+
+        f.grant(ben, dan, f.org, ADMIN_TIER).await?;
+        f.suspend(dan, mal).await?;
+        assert!(f.allows(dan, f.org, "manage_org").await?);
+        assert!(!f.allows(mal, f.org, "manage_org").await?);
+        Ok(())
+    })
+    .await
+}
+
 /// Ben holds the Admin role from Ana and from Eva. Each alone may go, but not both: the
 /// second of two suspensions at the same moment sees the first.
 #[tokio::test]
