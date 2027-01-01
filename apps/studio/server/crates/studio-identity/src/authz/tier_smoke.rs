@@ -171,6 +171,59 @@ impl Fixture {
         Ok(id)
     }
 
+    /// A role the routes would refuse, such as one with `delegate`.
+    async fn custom_role(&self, name: &str, actions: &[&str]) -> anyhow::Result<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+            .bind(id)
+            .bind(self.org)
+            .bind(name)
+            .bind(actions)
+            .execute(&self.state.pool)
+            .await?;
+        Ok(id)
+    }
+
+    /// A delegable grant of `role` as it is stored, without the checks of `create_grant_as`.
+    async fn store_role(
+        &self,
+        subject: (&str, Uuid),
+        resource: Uuid,
+        role: Uuid,
+    ) -> anyhow::Result<()> {
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) VALUES($1,$2,$3,$4,$5,$6,'allow',true)")
+            .bind(Uuid::new_v4()).bind(self.org).bind(resource).bind(subject.0).bind(subject.1)
+            .bind(role).execute(&self.state.pool).await?;
+        Ok(())
+    }
+
+    /// Makes `user` an Admin a second time, through a group that `actor` made an Admin.
+    async fn grant_through_group(&self, actor: Uuid, user: Uuid) -> anyhow::Result<()> {
+        let group = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Admins')")
+            .bind(group)
+            .bind(self.org)
+            .execute(&self.state.pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(self.org)
+            .bind(group)
+            .bind(user)
+            .execute(&self.state.pool)
+            .await?;
+        let input = GrantInput {
+            resource_id: self.org,
+            subject_type: "group".into(),
+            subject_id: group,
+            role_id: self.role(ADMIN_TIER),
+            effect: "allow".into(),
+            delegable: false,
+            expires_at: None,
+        };
+        create_grant_as(&self.state, actor, self.org, input).await?;
+        Ok(())
+    }
+
     /// An Admin through the account site, so the role depends on nobody else's.
     async fn admin(&self) -> anyhow::Result<Uuid> {
         let user = self.member().await?;
@@ -688,6 +741,29 @@ async fn postgres_a_restore_gives_back_only_what_the_admin_could_give() -> anyho
         ));
         seen.push(("group", answer(f.restore(admin, grouped).await), "restored"));
 
+        // An admin inside the private project needs both rights there to pass on any role.
+        let reader = f.custom_role("Reader", &["read"]).await?;
+        let guest = f.contributor().await?;
+        f.store_role(("user", guest), hidden, reader).await?;
+        for (case, actions, expected) in [
+            (
+                "without manage access",
+                &["read", "delegate"][..],
+                CANNOT_GIVE,
+            ),
+            ("without delegate", &["read", "manage_access"], CANNOT_GIVE),
+            (
+                "with both",
+                &["read", "delegate", "manage_access"],
+                "restored",
+            ),
+        ] {
+            let keeper = f.admin().await?;
+            let role = f.custom_role(case, actions).await?;
+            f.store_role(("user", keeper), hidden, role).await?;
+            seen.push((case, f.restored_by(keeper, guest).await?, expected));
+        }
+
         // Someone who is not an admin reads the old sentence, and learns nothing new.
         f.suspend(f.owner, secret).await?;
         seen.push((
@@ -794,8 +870,96 @@ async fn postgres_a_restore_sees_a_project_made_private_while_it_waits() -> anyh
     .await
 }
 
-/// The identity API keeps the last admin and restores only whom People restores. Ana made Ben
-/// an Admin, so without her he is none.
+/// What an admin reads when a suspension would take their own role away.
+const OWN_ROLE: &str = "You cannot suspend this person. Your own admin role depends on theirs, so you would lose it too. Ask another admin to suspend them.";
+
+/// Ana made Ben an Admin and Ben made Cleo one, so both lose the role with Ana's membership:
+/// neither may suspend her, and an admin with a role of their own may. `dan` is that admin in
+/// every case, so the rule that keeps the last admin never answers first.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_suspension_leaves_the_acting_admin_an_admin() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_suspend_own_role", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let (ana, dan) = (f.admin().await?, f.admin().await?);
+        let (ben, cleo) = (f.member().await?, f.member().await?);
+        f.grant(ana, ben, f.org, ADMIN_TIER).await?;
+        f.grant(ben, cleo, f.org, ADMIN_TIER).await?;
+
+        // The People page's own route, for the direct grant and for the longer chain.
+        let path = format!("/api/v1/admin/organizations/{}/members/{ana}", f.org);
+        for actor in [ben, cleo] {
+            let (status, body) = f
+                .send(actor, Method::POST, &path, json!({"active": false}))
+                .await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(body["error"], OWN_ROLE, "{body}");
+        }
+        for admin in [ana, ben, cleo] {
+            assert!(f.allows(admin, f.org, "manage_org").await?);
+        }
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE action='membership.status'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(audited, 0, "a refused suspension leaves no trace");
+
+        // Someone whose role does not depend on Ana's suspends her, and Ben's role goes too.
+        f.suspend(dan, ana).await?;
+        assert!(!f.allows(ben, f.org, "manage_org").await?);
+        f.restore(dan, ana).await?;
+
+        // Ben may suspend someone the role does not come from.
+        f.suspend(ben, cleo).await?;
+        // With a second role from Dan, Ben may suspend Ana and stays an admin.
+        f.grant_through_group(dan, ben).await?;
+        f.suspend(ben, ana).await?;
+        assert!(f.allows(ben, f.org, "manage_org").await?);
+
+        // A person's own membership is the shortest chain.
+        let own = f.suspend(ben, ben).await;
+        assert_eq!(answer(own), OWN_ROLE);
+        Ok(())
+    })
+    .await
+}
+
+/// Ben holds the Admin role from Ana and from Eva. Each alone may go, but not both: the
+/// second of two suspensions at the same moment sees the first.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_two_suspensions_at_once_leave_the_acting_admin_an_admin() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_suspend_race", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let (ana, eva, _dan) = (f.admin().await?, f.admin().await?, f.admin().await?);
+        let ben = f.member().await?;
+        f.grant(ana, ben, f.org, ADMIN_TIER).await?;
+        f.grant_through_group(eva, ben).await?;
+
+        let mut tx = pool.begin().await?;
+        lock_organization(&mut tx, f.org).await?;
+        let suspend = |user: Uuid| {
+            let (state, org) = (f.state.clone(), f.org);
+            tokio::spawn(async move { change_membership_as(&state, ben, org, user, false).await })
+        };
+        let (first, second) = (suspend(ana), suspend(eva));
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!first.is_finished() && !second.is_finished(), "both wait");
+        tx.commit().await?;
+
+        let mut answers = [first.await?, second.await?]
+            .map(|done| done.map_or_else(|error| error.to_string(), |()| "suspended".into()));
+        answers.sort();
+        assert_eq!(answers, [OWN_ROLE, "suspended"]);
+        assert!(f.allows(ben, f.org, "manage_org").await?);
+        Ok(())
+    })
+    .await
+}
+
+/// The identity API keeps the last admin and the acting admin's own role, and restores only
+/// whom People restores. Ana made Ben an Admin, so without her he is none.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
 async fn postgres_the_identity_api_follows_the_people_rules() -> anyhow::Result<()> {
@@ -809,13 +973,16 @@ async fn postgres_the_identity_api_follows_the_people_rules() -> anyhow::Result<
                     .extension(crate::auth::AgentPerson::of(actor))
                     .body(Body::from(json!({"active": active}).to_string()))?;
                 let router = crate::auth::identity_admin::router().with_state(state);
-                anyhow::Ok(router.oneshot(request).await?.status())
+                let response = router.oneshot(request).await?;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await?;
+                anyhow::Ok((status, String::from_utf8(body.to_vec())?))
             }
         };
         // Studio reads its sign-in service from the environment, so the rules run in a child
         // process that has one. Without one there are no such accounts to change.
         if std::env::var_os("STUDIO_ZITADEL_API_URL").is_none() {
-            let unconfigured = set(f.owner, f.contributor().await?, false).await?;
+            let (unconfigured, _) = set(f.owner, f.contributor().await?, false).await?;
             assert_eq!(unconfigured, StatusCode::SERVICE_UNAVAILABLE);
             let test = "authz::tier_smoke::postgres_the_identity_api_follows_the_people_rules";
             let child = tokio::process::Command::new(std::env::current_exe()?)
@@ -836,15 +1003,21 @@ async fn postgres_the_identity_api_follows_the_people_rules() -> anyhow::Result<
         }
         let (ana, ben) = (f.owner, f.member().await?);
         f.grant(ana, ben, f.org, ADMIN_TIER).await?;
-        assert_eq!(set(ben, ana, false).await?, StatusCode::CONFLICT);
+        assert_eq!(set(ben, ana, false).await?.0, StatusCode::CONFLICT);
         assert!(f.allows(ana, f.org, "manage_org").await?);
 
         let (admin, member) = (f.admin().await?, f.contributor().await?);
+        // Another admin would remain now, but Ben would still lose the role.
+        let (status, body) = set(ben, ana, false).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains(OWN_ROLE), "{body}");
+        assert!(f.allows(ben, f.org, "manage_org").await?);
+
         let hidden = f.new_project(true).await?;
         f.store(("user", member), hidden, CONTRIBUTOR_TIER, TIER_SOURCE)
             .await?;
-        assert_eq!(set(admin, member, false).await?, StatusCode::OK);
-        assert_eq!(set(admin, member, true).await?, StatusCode::FORBIDDEN);
+        assert_eq!(set(admin, member, false).await?.0, StatusCode::OK);
+        assert_eq!(set(admin, member, true).await?.0, StatusCode::FORBIDDEN);
         assert!(!f.allows(member, hidden, "read").await?);
         Ok(())
     })

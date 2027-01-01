@@ -900,11 +900,14 @@ async fn change_membership(
 }
 /// An admin's refused restore. It names nothing the person has access to.
 pub const RESTORE_REFUSED: &str = "You cannot restore this person. They have access that you cannot give, for example to a private project. Ask another admin to restore them.";
+/// A suspension that would end the acting admin's own role, which they could not undo.
+const OWN_ROLE_REFUSED: &str = "You cannot suspend this person. Your own admin role depends on theirs, so you would lose it too. Ask another admin to suspend them.";
 /// Suspend or restore `user`'s membership as `actor`, an organization admin. Restoring also
-/// needs delegation of the access it gives back (`RESTORABLE`). Settings > People, the
-/// identity API and the actor's agent all use it. Someone who is not a member of `org` is
-/// `NotFound`; a membership already as asked changes nothing, and is answered before the
-/// member's access is looked at, so the answer tells nothing about it.
+/// needs delegation of the access it gives back (`RESTORABLE`), and a suspension must leave
+/// `actor` an admin. Settings > People, the identity API and the actor's agent all use it.
+/// Someone who is not a member of `org` is `NotFound`; a membership already as asked changes
+/// nothing, and is answered before the member's access is looked at, so the answer tells
+/// nothing about it.
 pub async fn change_membership_as(
     s: &AppState,
     actor: Uuid,
@@ -1050,6 +1053,18 @@ async fn set_membership_active(
         .await?;
     ensure_admin_remains(&mut *tx, org, had_admin).await?;
     if !active {
+        // A role that `user` gave, directly or through others, ends with their membership. An
+        // admin remains, so somebody else can do this.
+        let keeps_role: bool = sqlx::query_scalar(
+            "SELECT authz_permission_valid($1,$2,$1,'manage_org',false,ARRAY[]::uuid[])",
+        )
+        .bind(org)
+        .bind(actor)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !keeps_role {
+            return Err(AppError::Invalid(OWN_ROLE_REFUSED.into()));
+        }
         crate::chat_links::end_suspended(&mut *tx, org, user).await?;
     }
     Authorization::bump_in_tx(

@@ -554,13 +554,24 @@ pub(super) async fn exercise(
     .await?;
     let revoked_ids = [c::id(&revoked, "id")?];
     let before_revoke = snapshot(state, &revoked_ids).await?;
-    admin(
-        state,
+    // The fixture owner is the only actor, and an admin cannot suspend themselves, so this is
+    // the same write change_membership performs for another admin.
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
         actor,
-        &format!("/api/v1/admin/organizations/{org}/members/{actor}"),
-        json!({"active":false}),
+        org,
+        "membership.status",
+        json!({"userId":actor,"active":false}),
     )
     .await?;
+    tx.commit().await?;
     assert!(matches!(
         super::super::session_context(state, &scope).await,
         Err(AppError::Forbidden)
@@ -584,7 +595,7 @@ pub(super) async fn exercise(
     // Deactivation bumps the policy revision, so the envelope can never send again.
     withdrawn(state, &revoked_ids, &before_revoke).await?;
     assert_eq!(snapshot(state, &stale).await?, before);
-    // Restore the shared fixture owner with the same write change_membership performs.
+    // Restore the shared fixture owner the same way.
     let mut tx = state.pool.begin().await?;
     sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2")
         .bind(org)

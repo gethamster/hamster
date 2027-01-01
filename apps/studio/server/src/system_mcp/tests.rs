@@ -2745,6 +2745,31 @@ async fn postgres_suspension_rules() -> anyhow::Result<()> {
             "{refused}"
         );
         assert!(!membership_active(&pool, &teammate).await?);
+
+        // The owner makes someone an Admin; that person's agent may not suspend the owner, as
+        // their own role would end too.
+        let made = viewer(&state, &owner, "Made admin").await?;
+        let input = serde_json::from_value(json!({
+            "resourceId": owner.org_id, "subjectType": "user", "subjectId": made.actor_id,
+            "roleId": sqlx::query_scalar::<_, uuid::Uuid>(
+                "SELECT id FROM authz_roles WHERE org_id=$1 AND tier=3",
+            )
+            .bind(owner.org_id)
+            .fetch_one(&pool)
+            .await?,
+            "effect": "allow", "delegable": false,
+        }))?;
+        crate::authz::create_grant_as(&state, owner.actor_id, owner.org_id, input).await?;
+        let path = format!("members/{}/suspension", owner.actor_id);
+        let refused = update_as(&state, &made, path).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{refused}");
+        assert_eq!(
+            error["message"],
+            "You cannot suspend this person. Your own admin role depends on theirs, so you would lose it too. Ask another admin to suspend them.",
+            "{refused}"
+        );
+        assert!(membership_active(&pool, &owner).await?);
         Ok(())
     })
     .await
