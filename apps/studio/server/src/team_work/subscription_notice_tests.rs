@@ -134,7 +134,7 @@ async fn postgres_a_subscription_answers_only_the_question_that_asked_for_one() 
         assert_eq!(f.answer(other).await?, (None, None));
         assert_eq!(
             f.told().await?,
-            [(None, "Owner connected Codex as their coding subscription. The open question on this thread still needs an answer from Owner. Keep waiting for it and do not ask it again. Only if that question was just waiting for a coding subscription, retry the coding session now.".into())]
+            [(None, "Owner connected Codex as their coding subscription. Any open question on this thread for Owner still needs an answer. Keep waiting for it and do not ask it again. Only if such a question was just waiting for a coding subscription, retry the coding session now.".into())]
         );
         assert_eq!(f.lifecycle().await?, "queued");
 

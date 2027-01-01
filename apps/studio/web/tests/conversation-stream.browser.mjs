@@ -122,18 +122,29 @@ const input = page.getByRole('textbox', { name: 'Message Chief', exact: true });
 const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 // A refusal of the conversation shows in the conversation, never in the composer's error slot.
 const conversationAlert = text => page.getByRole('log', { name: 'Conversation', exact: true }).getByRole('alert').filter({ hasText: text });
+// The page says its own sentence for a 403, and Studio's for every other refusal.
+const NO_ACCESS = "You don't have access to this conversation.";
 const composerAlerts = () => page.locator('form.chat-composer p.chat-composer-error').count();
 // Chief opens as a new, empty chat; a member opens an earlier conversation from search.
 async function openConversation() {
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('option', { name: /Conversation/ }).first().click();
 }
+/** While Chief has a message or works on one, Stop takes the place of Send and Enter sends nothing. */
+async function assertSendHeld(fixture, message) {
+  const posts = fixture.posts.length;
+  assert.equal(await page.getByRole('button', { name: 'Stop work', exact: true }).isEnabled(), true, message);
+  assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).count(), 0, message);
+  assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getAttribute('aria-busy'), 'true', message);
+  await input.fill('A second message too early');
+  await input.press('Enter');
+  await settle();
+  assert.equal(fixture.posts.length, posts, message);
+  await input.fill('');
+}
 async function waitFor(predicate, attempts = 100) { for (let i = 0; i < attempts; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } assert.ok(predicate(), 'Expected fixture request'); }
 
 try {
-  await page.addInitScript(origin => {
-    if (location.origin === origin) sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old');
-  }, new URL(server.resolvedUrls.local[0]).origin);
   await page.goto(`${server.resolvedUrls.local[0]}#system`);
   await openConversation();
   await page.getByText('Live history', { exact: true }).waitFor();
@@ -399,7 +410,7 @@ try {
     fixture.status[source] = status;
     if (source === 'snapshot') fixture.hold.stream = true;
     fixture.streams.at(-1).end();
-    await conversationAlert(fixture.error).waitFor();
+    await conversationAlert(status === 403 ? NO_ACCESS : fixture.error).waitFor();
     assert.equal(await composerAlerts(), 0, 'The refusal is not in the composer’s error slot.');
     await settle();
     assert.ok(fixture.contacts[source] > 0, `The actual conversation observation hits ${source} ${status}.`);
@@ -513,47 +524,68 @@ try {
     fixture.streams.at(-1).write(JSON.stringify(event('reasoning.appended', 'new-send-turn', { reasoningDelta: 'Current unscoped reasoning after the older read.' })) + '\n');
     await page.locator(ownActivity).getByText('Thinking…', { exact: true }).waitFor();
     await assertOwnMark(true, 'A late initial no-session snapshot or access refusal cannot clear newer send activity.');
-    assert.equal(await page.getByRole('alert').filter({ hasText: 'Outdated initial snapshot refusal.' }).count(), 0, 'A stale load catch cannot deny the newer stream.');
+    for (const refusal of ['Outdated initial snapshot refusal.', NO_ACCESS]) assert.equal(await page.getByRole('alert').filter({ hasText: refusal }).count(), 0, 'A stale load catch cannot deny the newer stream.');
     await consumed(fixture, event('turn.completed', 'new-send-turn'));
     await assertOwnMark(false, 'Current unscoped terminal events still end the replacement turn.');
   }
 
   const restoredAccess = await freshOwnScenario();
-  await consumed(restoredAccess, event('turn.started', 'revoked-access-turn'));
+  const revokedTurn = event('turn.started', 'revoked-access-turn');
+  await consumed(restoredAccess, revokedTurn);
   restoredAccess.status.stream = 403;
   restoredAccess.error = 'You no longer have access to this conversation.';
   restoredAccess.streams.at(-1).end('{"$eve":"stream.lease-ended","version":1}\n');
-  await conversationAlert(restoredAccess.error).waitFor();
+  await conversationAlert(NO_ACCESS).waitFor();
   assert.equal(await composerAlerts(), 0);
   await assertOwnMark(false);
+  assert.equal(await input.count(), 0, 'Nothing can be sent while access is refused.');
+  // Access returns after that turn has ended: coming back to the window reads the conversation again.
+  restoredAccess.events = [revokedTurn, event('turn.completed', 'revoked-access-turn')];
   restoredAccess.status.stream = 0;
   restoredAccess.hold.stream = true;
   restoredAccess.postSessionId = 'restored-access-session';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await input.waitFor();
+  assert.equal(await conversationAlert(NO_ACCESS).count(), 0, 'Returned access clears the refusal.');
+  await assertOwnMark(false, 'Returned access does not revive the ended turn.');
+  await waitFor(() => restoredAccess.held.some(item => item.kind === 'stream'));
+  restoredAccess.held = [];
   await input.fill('A new authorized turn after access returns');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await waitFor(() => restoredAccess.posts.length === 1 && restoredAccess.held.some(item => item.kind === 'stream'));
   await settle();
-  const waitingForChief = page.getByRole('button', { name: 'Waiting for Chief', exact: true });
-  assert.equal(await waitingForChief.isDisabled(), true, 'A complete POST receipt after refusal still blocks a second send until runtime delivery is received.');
-  assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getAttribute('aria-busy'), 'true', 'Accepted unreceived delivery remains admission-blocking despite the earlier refusal.');
-  await assertOwnMark(false, 'Admission waiting must not revive runtime animation while successful stream contact is still denied.');
+  await assertOwnMark(true, 'The new message shows the working indicator at once.');
+  await assertSendHeld(restoredAccess, 'A complete POST receipt after refusal still blocks a second send until runtime delivery is received.');
   const restoredStream = restoredAccess.held.find(item => item.kind === 'stream');
   restoredAccess.hold.stream = false;
   restoredStream.response.setHeader('Content-Type', 'application/x-ndjson');
   restoredStream.response.flushHeaders();
   restoredAccess.streams.push(restoredStream.response);
   await settle();
-  assert.equal(await waitingForChief.isDisabled(), true, 'Opening the authorized stream alone does not acknowledge runtime delivery.');
+  await assertSendHeld(restoredAccess, 'Opening the authorized stream alone does not acknowledge runtime delivery.');
   const authorizedReceived = event('message.received', 'authorized-turn', { message: restoredAccess.posts[0].text });
   authorizedReceived.meta.deliveryIds = [`runtime:${restoredAccess.posts[0].operationId}`];
   await consumed(restoredAccess, authorizedReceived, event('turn.started', 'authorized-turn'));
   await assertOwnMark(true, 'Current successful authorized stream contact clears the previous access-denied presentation.');
-  assert.equal(await waitingForChief.isDisabled(), true, 'Reconciled delivery keeps admission blocked while its confirmed turn is active.');
+  await assertSendHeld(restoredAccess, 'Reconciled delivery keeps admission blocked while its confirmed turn is active.');
   await consumed(restoredAccess, event('turn.completed', 'authorized-turn'));
   await assertOwnMark(false);
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await input.fill('Next authorized message');
   assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).isEnabled(), true, 'Delivery and turn completion together release admission for the next draft.');
+
+  const refusedWhileWaiting = await freshOwnScenario();
+  await input.fill('Sent just before access ended');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await waitFor(() => refusedWhileWaiting.posts.length === 1 && refusedWhileWaiting.streams.length > 1);
+  await settle();
+  await assertOwnMark(true, 'A sent message shows the working indicator until Chief receives it.');
+  refusedWhileWaiting.status.stream = 403;
+  refusedWhileWaiting.error = 'You no longer have access to this conversation.';
+  refusedWhileWaiting.streams.at(-1).end('{"$eve":"stream.lease-ended","version":1}\n');
+  await conversationAlert(NO_ACCESS).waitFor();
+  await settle();
+  await assertOwnMark(false, 'A message still on its way does not keep the working indicator once access is refused.');
 
   /** Light and dark full-page captures, when evidence was asked for; back to light after. */
   async function themed(name) {
@@ -673,7 +705,6 @@ try {
     await input.fill('Please summarize the export.');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     await waitFor(() => fixture.posts.length === 1 && fixture.streams.length > 1);
-    const waitingForChief = page.getByRole('button', { name: 'Waiting for Chief', exact: true });
     await endLease(fixture);
     await consumed(fixture, event('reasoning.appended', 'unseen-turn', { reasoningDelta: 'Still starting.' }));
     await endLease(fixture);
@@ -686,7 +717,7 @@ try {
     await endLease(fixture);
     await endLease(fixture);
     assert.equal(await conversationAlert(stopped).count(), 0, 'Quiet leases after the message arrived do not stop the reads');
-    assert.equal(await waitingForChief.isDisabled(), true, 'Chief is replying: Send stays held');
+    await assertSendHeld(fixture, 'Chief is replying: Send stays held');
   }
 
   // A failed conversation-list read with nothing on screen shows its reason in place of the empty
@@ -716,8 +747,8 @@ try {
       response.statusCode = 403;
       json(response, { code: 'access_revoked', error: fixture.error });
     }
-    await conversationAlert('You no longer have access to this conversation.').waitFor();
-    assert.equal(await page.getByText('What’s on your mind?', { exact: true }).count(), 0, 'The refusal replaces the empty state');
+    await conversationAlert(NO_ACCESS).waitFor();
+    assert.equal(await page.getByText('Start a thread', { exact: true }).count(), 0, 'The refusal replaces the empty state');
     await themed('chief-refused-empty');
   }
 

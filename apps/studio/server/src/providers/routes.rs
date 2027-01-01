@@ -31,6 +31,7 @@ pub(super) fn response(value: Value) -> Response {
 }
 async fn library(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     let mut providers = system_provider_library::catalog();
+    providers.retain(|entry| super::used_for_coding(entry.id));
     if !crate::provider_models::endpoints::available().await {
         providers.retain(|entry| entry.id != "openai-compatible");
     }

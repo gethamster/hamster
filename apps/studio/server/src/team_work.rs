@@ -182,7 +182,7 @@ pub(crate) fn coding_agent(args: &Value) -> AppResult<Option<&str>> {
         None => Ok(None),
         Some(Value::String(name)) if CODING_AGENTS.contains(&name.as_str()) => Ok(Some(name)),
         Some(_) => Err(AppError::Invalid(
-            "codingAgent must be claude, codex or cursor.".into(),
+            "codingAgent must be claude or codex.".into(),
         )),
     }
 }
@@ -2509,7 +2509,7 @@ pub(crate) async fn native(
         return Ok(preview);
     } else if operation == "team.verdict_refresh.complete" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        verdict_refresh::complete(&mut tx, binding, &args).await?;
+        verdict_refresh::complete(state, &mut tx, binding, &args).await?;
     } else if operation == "team.validation" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         validation::record(&mut tx, binding, &args).await?;

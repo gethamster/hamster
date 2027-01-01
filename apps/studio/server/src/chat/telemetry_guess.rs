@@ -338,7 +338,7 @@ pub(crate) async fn settle(
     };
     let (org, project) = (grant.org_id, grant.project_id);
     let repeated = chat[QUESTION].is_string();
-    if !repeated && result["status"] != "completed" {
+    if !repeated && !matches!(result["status"].as_str(), Some("completed" | "failed")) {
         return Ok(None);
     }
     if !repeated

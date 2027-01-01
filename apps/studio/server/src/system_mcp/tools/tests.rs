@@ -4683,14 +4683,24 @@ fn a_secret_is_never_created_through_this_connection() {
 fn the_root_says_when_the_sign_in_ends() {
     let now: chrono::DateTime<chrono::Utc> = "2026-11-20T09:00:00Z".parse().unwrap();
     let mut result = ontology(None, true);
-    with_connection(&mut result, now + chrono::Duration::days(20), now);
+    with_connection(
+        &mut result,
+        "claude-code",
+        now + chrono::Duration::days(20),
+        now,
+    );
     assert_eq!(
         result["structuredContent"]["connection"],
         json!({"expiresAt": "2026-12-10T09:00:00Z"})
     );
 
     let mut result = ontology(None, true);
-    with_connection(&mut result, now + chrono::Duration::hours(50), now);
+    with_connection(
+        &mut result,
+        "claude-code",
+        now + chrono::Duration::hours(50),
+        now,
+    );
     assert_eq!(
         result["structuredContent"]["connection"],
         json!({
@@ -4700,12 +4710,25 @@ fn the_root_says_when_the_sign_in_ends() {
     );
 
     let mut result = ontology(None, true);
-    with_connection(&mut result, now + chrono::Duration::hours(5), now);
+    with_connection(
+        &mut result,
+        "claude-code",
+        now + chrono::Duration::hours(5),
+        now,
+    );
     assert!(
         result["structuredContent"]["connection"]["detail"]
             .as_str()
             .unwrap()
             .starts_with("This sign-in ends today ")
+    );
+
+    // Use in Slack extends a Slack link, so nobody is told that it does not renew.
+    let mut result = ontology(None, true);
+    with_connection(&mut result, "slack", now + chrono::Duration::hours(50), now);
+    assert_eq!(
+        result["structuredContent"]["connection"],
+        json!({"expiresAt": "2026-11-22T11:00:00Z"})
     );
 }
 

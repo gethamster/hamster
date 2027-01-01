@@ -214,6 +214,7 @@ export function decisionCard(data) {
       rationale: inlineText(doc.rationale),
       appliesTo: list(doc.appliesTo).map(text).filter(Boolean),
       body: body.trim(),
+      linkWarning: text(doc.linkWarning),
       status: text(meta.find(([key]) => key === "supabuild.status")?.[1]),
       studioUrl,
     },
@@ -1508,7 +1509,7 @@ export function captureContext(card) {
       return `${capture} completed and ${savedDocuments(card.proposed)}. ${reply}`;
     }
     case "failed":
-      if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
+      if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}.${card.resultText ? ` Before it ended, Chief wrote: ${fence(card.resultText)}.` : ""} No question is open.`;
       return `${capture} ${savedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would save it a second time. No question is open.`;
     case "cancelled":
       return `${capture} was cancelled. No question is open.${card.proposed?.length ? ` It ${savedDocuments(card.proposed)}. Those documents are kept.` : ""}`;

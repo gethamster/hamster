@@ -39,7 +39,7 @@ Claude Code, Codex, Cursor and Grok Bot connect over MCP and work on the same th
 
 ### Any model and provider
 
-Reuse your Claude, Codex or Cursor subscription, your API keys, your cloud account or a local endpoint. Switch in Settings and the same task starts on the new model.
+Reuse your Claude or Codex subscription, your API keys, your cloud account or a local endpoint. Switch in Settings and the same task starts on the new model.
 
 [Details →](#any-model-and-provider)
 
@@ -187,7 +187,7 @@ Studio also offers an agent kit for Claude Code, Codex, Cursor, Antigravity, Cap
 
 Connect a provider in **Settings → Providers**, pick the model for Chief and the delivery sandboxes, and reuse what you already pay for:
 
-- **Subscriptions:** Claude, Codex or Cursor.
+- **Subscriptions:** Claude or Codex.
 - **API keys:** OpenRouter, OpenAI or Claude.
 - **Your cloud account:** GCP Agent Platform (Vertex AI), Amazon Bedrock or Azure AI Foundry.
 - **Local model servers:** any OpenAI-compatible endpoint, such as Ollama or LM Studio on your own machine.

@@ -2568,6 +2568,11 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         let state = events::state_for(pool.clone()).await?;
         let bob = events::member(&state, "Bob").await?;
         let cara = events::member(&state, "Cara").await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)")
+            .bind(bob.org_id)
+            .bind(cara.actor_id)
+            .execute(&pool)
+            .await?;
         let install = app(&pool, &bob).await?;
         set_enabled(&pool, install, false).await?;
         link_only(&pool, install, "U1", &bob).await?;
