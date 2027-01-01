@@ -340,7 +340,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": SETUP_UPDATED,
-            "description": concat!(r#"A setup step you started finished in the browser, or failed: connecting GitHub, a Claude Code, Codex or Cursor sign-in, or repositories chosen in "#, studio_core::product_name!(), r#" Settings. As step signalsHandoff, an incident on your Signals hand-off started no work, or its fix's hold ran out and it opened the issue's next thread. Always tell the person the summary as a "#, studio_core::product_name!(), r#" update, even when the step was already done, then read source for what remains; they do not need to tell you it is done."#),
+            "description": concat!(r#"A setup step you started finished in the browser, or failed: connecting GitHub, a Claude Code or Codex sign-in, or repositories chosen in "#, studio_core::product_name!(), r#" Settings. As step signalsHandoff, an incident on your Signals hand-off started no work, or its fix's hold ran out and it opened the issue's next thread. Always tell the person the summary as a "#, studio_core::product_name!(), r#" update, even when the step was already done, then read source for what remains; they do not need to tell you it is done."#),
             "delivery": ["webhook"],
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "payloadSchema": {

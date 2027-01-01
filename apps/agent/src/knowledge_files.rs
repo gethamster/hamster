@@ -1495,12 +1495,21 @@ pub enum CodingAgent {
     Cursor,
 }
 
-/// Tells Chief when Studio did not record the coding agent it asked for. An older Studio
-/// ignores the field and its receipt does not echo it; the thread then uses the member's
-/// default.
+/// Tells Chief when the thread does not use the coding agent it asked for: Cursor while it is
+/// off, or any that an older Studio ignores, whose receipt does not echo the field. The thread
+/// then uses the member's default.
 pub fn delegate_receipt(arguments: &Value, mut receipt: Value) -> Value {
     let asked = &arguments["codingAgent"];
-    if !asked.is_null()
+    if !system_identity::CURSOR_CODING
+        && asked == "cursor"
+        && let Some(fields) = receipt.as_object_mut()
+    {
+        fields.insert("codingAgent".into(), Value::Null);
+        fields.insert(
+            "codingAgentNote".into(),
+            "Hamster does not use Cursor for coding now, so the thread uses the member's default coding agent. Tell the member this in your reply.".into(),
+        );
+    } else if !asked.is_null()
         && receipt["codingAgent"] != *asked
         && let Some(fields) = receipt.as_object_mut()
     {
@@ -2024,7 +2033,7 @@ mod delegate_receipt_tests {
 
     #[test]
     fn a_receipt_without_the_coding_agent_tells_chief() {
-        let sent = json!({"title":"t","codingAgent":"cursor"});
+        let sent = json!({"title":"t","codingAgent":"codex"});
         let noted = delegate_receipt(&sent, json!({"threadId":"t1"}));
         assert!(
             noted["codingAgentNote"]
@@ -2032,8 +2041,16 @@ mod delegate_receipt_tests {
                 .unwrap()
                 .contains("default")
         );
-        let echoed = json!({"threadId":"t1","codingAgent":"cursor"});
+        let echoed = json!({"threadId":"t1","codingAgent":"codex"});
         assert_eq!(delegate_receipt(&sent, echoed.clone()), echoed);
+        // Studio records a named Cursor, but delivery uses it only while it is on.
+        let cursor = json!({"title":"t","codingAgent":"cursor"});
+        let recorded = delegate_receipt(&cursor, json!({"threadId":"t1","codingAgent":"cursor"}));
+        assert_eq!(
+            recorded["codingAgentNote"].is_string(),
+            !system_identity::CURSOR_CODING,
+            "{recorded}"
+        );
         let plain = json!({"threadId":"t1"});
         assert_eq!(
             delegate_receipt(&json!({"title":"t"}), plain.clone()),

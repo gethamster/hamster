@@ -263,7 +263,7 @@ egress. The guest uses its loopback callback relay.
 and cloud credentials. Select **Add provider**, find the provider in the library,
 choose **Just me** or **Entire instance**, and supply the fields for its connection
 method. Only an installation administrator can create or manage instance-wide
-providers. The library includes Claude, Codex, Cursor, OpenRouter, Tuara, OpenAI,
+providers. The library includes Claude, Codex, OpenRouter, Tuara, OpenAI,
 Anthropic, Amazon Bedrock, GCP Agent Platform, Azure AI Foundry and custom
 OpenAI-compatible endpoints.
 

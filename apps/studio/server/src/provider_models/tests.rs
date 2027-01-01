@@ -256,7 +256,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         body(refused)
             .await
             .to_string()
-            .contains("Choose Claude Code, Codex or Cursor")
+            .contains("Choose Claude Code or Codex")
     );
     assert_eq!(set(Value::Null).await.status(), StatusCode::OK);
     let listed = body(get(&app, "/api/v1/models/settings", &cookie).await).await;

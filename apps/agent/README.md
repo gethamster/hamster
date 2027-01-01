@@ -23,7 +23,7 @@ Completions providers and preserve the exact model ID. OpenRouter defaults to
 connect them through **Settings → Personal → Inference** (or **Settings → Instance → Inference**). Choose a recipe from the Provider
 Library, then **Just me** or **Entire instance**. The gateway owns the credentials;
 the sandbox receives only provider references. The same connection flow covers
-Claude, Codex and Cursor subscriptions, API keys, and cloud credentials. See the
+Claude and Codex subscriptions, API keys, and cloud credentials. See the
 [provider connection contract](../studio/server/examples/THREAD_MINION.md#provider-connections)
 for scope, refresh and migration behavior.
 Selecting a provider chooses its credentials; the packaged execution profile

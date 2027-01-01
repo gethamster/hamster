@@ -6126,9 +6126,9 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
         assert_eq!(refused["error"]["code"], "conflict", "{refused}");
         assert_eq!(connection.call("read", models_key, None).await?["value"]["codingAgent"], "codex");
         // A saved choice whose subscription was disconnected stays in the picker, so it saves again.
-        sqlx::query("UPDATE users SET preferred_coding_agent='cursor' WHERE id=$1").bind(owner.actor_id).execute(&pool).await?;
-        let kept = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "cursor"}).to_string())).await?;
-        assert_eq!(kept["answer"]["codingAgent"], "cursor", "{kept}");
+        sqlx::query("UPDATE users SET preferred_coding_agent='claude' WHERE id=$1").bind(owner.actor_id).execute(&pool).await?;
+        let kept = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "claude"}).to_string())).await?;
+        assert_eq!(kept["answer"]["codingAgent"], "claude", "{kept}");
         let automatic = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": null}).to_string())).await?;
         assert_eq!(automatic["changed"], true, "{automatic}");
 

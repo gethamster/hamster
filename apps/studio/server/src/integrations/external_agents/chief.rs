@@ -51,6 +51,25 @@ fn operations(project: Uuid, key: &str) -> AppResult<(String, String)> {
     Ok((base.clone(), format!("{base}-start")))
 }
 
+/// Whether an ask with these operations already started its conversation or sent its message.
+async fn started_before(
+    state: &AppState,
+    grant: &Grant,
+    create: &str,
+    send: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3)
+             OR EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$4)",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(create)
+    .bind(send)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
 /// The creation operation of the conversation a new ask with `key` starts in `project`.
 pub(crate) fn creation_operation(project: Uuid, key: &str) -> AppResult<String> {
     operations(project, key).map(|(create, _)| create)
@@ -1969,6 +1988,15 @@ pub(super) async fn execute(
             let text = message(args)?;
             let media_ids = crate::media::payload_ids(args)?;
             let coding_agent = crate::team_work::coding_agent(args)?;
+            // A retry of an ask that was already accepted still returns it.
+            if coding_agent.is_some_and(|agent| !crate::providers::used_for_coding(agent))
+                && !started_before(state, grant, &create, &send).await?
+            {
+                return Err(AppError::Invalid(format!(
+                    "{} Send the ask without codingAgent, or name claude or codex.",
+                    crate::providers::CURSOR_UNUSED
+                )));
+            }
             let continued = args
                 .get("continueInvocationId")
                 .is_some_and(|v| !v.is_null());
