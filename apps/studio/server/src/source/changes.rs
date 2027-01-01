@@ -1526,7 +1526,7 @@ pub(super) async fn review(
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
     Json(input): Json<ReviewInput>,
 ) -> AppResult<Json<Change>> {
-    let result = review_as(&state, user.user_id, org, project, &id, input).await;
+    let result = review_as(&state, user.user_id, org, project, &id, input, false).await;
     cache::invalidate_project(project);
     result.map(Json)
 }
@@ -1596,6 +1596,7 @@ pub(super) async fn refresh_verdict(
 /// (frozen) for approval; any other change is only checked against its current head. A
 /// thread its base branch has moved past is accepted as it is: Studio brings it up to date
 /// (it merges the base, or asks the thread to resolve conflicts) before it can be approved.
+/// `delivery`: the thread's own sandbox submits (`submissions::submit_as`).
 async fn review_as(
     state: &AppState,
     actor: Uuid,
@@ -1603,6 +1604,7 @@ async fn review_as(
     project: Uuid,
     id: &str,
     input: ReviewInput,
+    delivery: bool,
 ) -> AppResult<Change> {
     let id = ChangeId::parse(id)?;
     let access = require_change(state, actor, org, project, &id).await?;
@@ -1624,6 +1626,7 @@ async fn review_as(
                     title: input.title,
                     description: input.description,
                 },
+                delivery,
             )
             .await?;
             let submission_id = submitted["id"]
@@ -2276,37 +2279,27 @@ struct ThreadSubmission {
     _minion_binding: Option<Uuid>,
 }
 
-/// The title and description of the thread's change in review when an earlier delivery already
-/// reported it: a later one updates that change, so its own words don't replace them.
-async fn in_review(
+/// The title of the thread's change in review when an earlier delivery already reported it: a
+/// later one updates that change, so its own title doesn't replace it.
+async fn title_in_review(
     state: &AppState,
     project: Uuid,
     thread: Uuid,
     repository: Option<Uuid>,
-) -> AppResult<Option<(Option<String>, Option<String>)>> {
-    type Row = (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    );
+) -> AppResult<Option<String>> {
+    type Row = (Option<String>, Option<String>, Option<String>);
     let mut conn = state.pool.acquire().await?;
     if !crate::team_work::completion::delivered_before(&mut conn, thread).await? {
         return Ok(None);
     }
-    let row: Option<Row> = sqlx::query_as(&format!("SELECT {},s.description FROM source_submissions s WHERE s.thread_id=$1 AND s.project_id=$2 AND ($3::uuid IS NULL OR s.repository_id=$3) AND s.source_branch IS NULL AND (s.state IN ('pending','held') OR (s.state='approved' AND s.merge_sha IS NULL)) ORDER BY s.created_at DESC,s.id DESC LIMIT 1", super::change_title::PARTS))
+    let row: Option<Row> = sqlx::query_as(&format!("SELECT {} FROM source_submissions s WHERE s.thread_id=$1 AND s.project_id=$2 AND ($3::uuid IS NULL OR s.repository_id=$3) AND s.source_branch IS NULL AND (s.state IN ('pending','held') OR (s.state='approved' AND s.merge_sha IS NULL)) ORDER BY s.created_at DESC,s.id DESC LIMIT 1", super::change_title::PARTS))
         .bind(thread)
         .bind(project)
         .bind(repository)
         .fetch_optional(&mut *conn)
         .await?;
-    Ok(row.map(|(subject, from, delivered, description)| {
-        let title = super::change_title::own_title(
-            subject.as_deref(),
-            from.as_deref(),
-            delivered.as_deref(),
-        );
-        (title, description)
+    Ok(row.and_then(|(subject, from, delivered)| {
+        super::change_title::own_title(subject.as_deref(), from.as_deref(), delivered.as_deref())
     }))
 }
 
@@ -2391,17 +2384,9 @@ pub(crate) async fn submit_thread_head(
         ),
         None => None,
     };
-    let (title, description) = match in_review(state, project, thread, repository_uuid).await? {
-        Some((title, Some(description))) => (
-            title.or(input.title),
-            Some(crate::team_work::completion::updated_description(
-                &description,
-                input.description.as_deref().unwrap_or_default(),
-            )),
-        ),
-        Some((title, None)) => (title.or(input.title), input.description),
-        None => (input.title, input.description),
-    };
+    let title = title_in_review(state, project, thread, repository_uuid)
+        .await?
+        .or(input.title);
     let operation = input
         .operation_id
         .unwrap_or_else(|| head_operation(thread, input.repository_id.as_deref(), &input.head_sha));
@@ -2419,8 +2404,9 @@ pub(crate) async fn submit_thread_head(
             operation_id: operation,
             head_sha: input.head_sha,
             title,
-            description,
+            description: input.description,
         },
+        true,
     )
     .await?;
     cache::invalidate_project(project);
@@ -2498,6 +2484,7 @@ pub(crate) async fn submit_as_member(
         grant.project_id,
         change,
         input,
+        false,
     )
     .await?;
     cache::invalidate_project(grant.project_id);

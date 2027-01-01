@@ -2447,6 +2447,44 @@ async fn postgres_submit_thread_head_github_defer_open_and_adopt() -> anyhow::Re
         .await?;
         assert_eq!(told, "Updated banner copy.\n\nUpdate: The banner is shorter.");
 
+        // 6. Of two corrections at once, neither loses its words.
+        let mut first = pool.begin().await?;
+        sqlx::query("UPDATE thread_external_changes SET description='Updated banner copy.\n\nUpdate: The first.' WHERE thread_id=$1")
+            .bind(thread)
+            .execute(&mut *first)
+            .await?;
+        let args = json!({
+            "headSha": head,
+            "repositoryId": "9",
+            "branch": delivery_branch,
+            "description": "The second.",
+            "mediaIds": [],
+            "deferIfShortOfEvidence": false
+        });
+        tokio::try_join!(
+            async {
+                super::super::submit_thread_head(&state, &context, 1, thread, &args).await?;
+                Ok(())
+            },
+            async {
+                while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')")
+                    .fetch_one(&pool)
+                    .await?
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                first.commit().await?;
+                Ok::<_, anyhow::Error>(())
+            }
+        )?;
+        let told: String = sqlx::query_scalar(
+            "SELECT description FROM thread_external_changes WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(told, "Updated banner copy.\n\nUpdate: The first.\n\nUpdate: The second.");
+
         gh_server.abort();
         sa_server.abort();
         Ok(())

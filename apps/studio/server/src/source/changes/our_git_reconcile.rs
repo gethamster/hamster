@@ -654,6 +654,7 @@ struct Latest {
     head: String,
     base: String,
     approver: Option<Uuid>,
+    description: Option<String>,
 }
 
 impl Latest {
@@ -664,15 +665,19 @@ impl Latest {
         project: Uuid,
         repository: Uuid,
     ) -> AppResult<Option<Self>> {
-        let row: Option<(Uuid, String, String, String, Option<Uuid>)> = sqlx::query_as("SELECT id,state,head_sha,base_sha,approved_by FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
+        type Row = (Uuid, String, String, String, Option<Uuid>, Option<String>);
+        let row: Option<Row> = sqlx::query_as("SELECT id,state,head_sha,base_sha,approved_by,description FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
             .bind(thread).bind(project).bind(repository).fetch_optional(&mut **tx).await?;
-        Ok(row.map(|(id, state, head, base, approver)| Self {
-            id,
-            state,
-            head,
-            base,
-            approver,
-        }))
+        Ok(
+            row.map(|(id, state, head, base, approver, description)| Self {
+                id,
+                state,
+                head,
+                base,
+                approver,
+                description,
+            }),
+        )
     }
 
     /// Whether a decision on this submission keeps the thread at `head`: it is approved, so
@@ -759,8 +764,15 @@ impl Latest {
     ) -> AppResult<bool> {
         let approved = self.state == "held" && self.approver.is_some() && self.head == thread_head;
         let state = if approved { "approved" } else { "pending" };
-        sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,approved_by=CASE WHEN $6 THEN approved_by END,approved_at=CASE WHEN $6 THEN approved_at END,updated_at=now() WHERE id=$1")
-            .bind(self.id).bind(base).bind(head).bind(tree).bind(state).bind(approved)
+        // The thread pushed past this change and nobody described that. A merge of the base alone
+        // is no news for the text.
+        let description = self
+            .description
+            .as_deref()
+            .filter(|_| self.head != thread_head)
+            .map(crate::team_work::completion::moved_description);
+        sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,approved_by=CASE WHEN $6 THEN approved_by END,approved_at=CASE WHEN $6 THEN approved_at END,description=COALESCE($7,description),updated_at=now() WHERE id=$1")
+            .bind(self.id).bind(base).bind(head).bind(tree).bind(state).bind(approved).bind(description)
             .execute(&mut **tx).await?;
         if landed {
             super::landed::record_emptied(tx, self.id).await?;

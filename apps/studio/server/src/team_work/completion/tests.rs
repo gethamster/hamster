@@ -650,9 +650,9 @@ fn delivered_reads_the_optional_title_and_repositories() {
 }
 
 /// A delivery sandbox's change takes the session's details first, else its summary, cut at a
-/// line end to 1,000 characters with an ellipsis.
+/// line end with an ellipsis, which leaves room to say that the change was updated again.
 #[test]
-fn a_delivery_describes_its_change_in_at_most_1000_characters() {
+fn a_delivery_describes_its_change_with_room_for_an_update() {
     assert_eq!(change_description(None, None), None);
     assert_eq!(
         change_description(Some("  "), Some(" Summary ")).as_deref(),
@@ -667,8 +667,8 @@ fn a_delivery_describes_its_change_in_at_most_1000_characters() {
     assert_eq!(cut, format!("{}…", "a".repeat(700)));
     let one_line = "c".repeat(1500);
     let cut = change_description(Some(&one_line), None).unwrap();
-    assert_eq!(cut.chars().count(), 1000);
     assert!(cut.ends_with('…'));
+    assert_ne!(moved_description(&cut), cut);
 }
 
 #[tokio::test]
@@ -829,15 +829,45 @@ fn an_update_never_cuts_what_the_change_already_says() {
         updated_description("Adds a greeting.", " It says welcome. "),
         "Adds a greeting.\n\nUpdate: It says welcome."
     );
-    // The same words again, or none, add nothing.
+    // The same words again add nothing.
     let once = updated_description("Adds a greeting.", "It says welcome.");
     assert_eq!(updated_description(&once, "It says welcome."), once);
-    assert_eq!(updated_description(&once, " "), once);
-    // A long update is the one that is cut, and a full text stays as it is.
-    let first = "é".repeat(max - 100);
+    // An update that is cut, left out or has no words leaves one fixed line, and only once.
+    let more = "\n\nUpdated again. The thread says what changed.";
+    assert_eq!(updated_description(&once, " "), format!("{once}{more}"));
+    let first = "é".repeat(max - 200);
     let long = updated_description(&first, &"x".repeat(max));
     assert_eq!(long.chars().count(), max);
-    assert!(long.starts_with(&first) && long.ends_with('…'));
+    assert!(long.starts_with(&first) && long.ends_with(&format!("x…{more}")));
+    let nearly = "é".repeat(max - 60);
+    let left_out = updated_description(&nearly, &"It says welcome.".repeat(4));
+    assert_eq!(left_out, format!("{nearly}{more}"));
+    for (text, update) in [(&long, "x".repeat(max)), (&left_out, "Another.".repeat(9))] {
+        assert_eq!(updated_description(text, &update), *text);
+        assert_eq!(moved_description(text), *text);
+    }
+    // Cut at a line end, an update leaves room that the same update does not use again.
+    let lines = format!("{}\n{}", "a".repeat(200), "b".repeat(200));
+    let at_line = updated_description(&"é".repeat(600), &lines);
+    assert!(at_line.ends_with(&format!("a…{more}")));
+    assert_eq!(updated_description(&at_line, &lines), at_line);
+    // Several corrections: the room for the line stays free, so the one left out is not hidden.
+    let first = "é".repeat(450);
+    let text = ["a", "b", "c"].iter().fold(first.clone(), |text, letter| {
+        updated_description(&text, &letter.repeat(250))
+    });
+    assert_eq!(text.chars().count(), max);
+    assert!(text.starts_with(&format!("{first}\n\nUpdate: {}", "a".repeat(250))));
+    assert!(text.ends_with(more));
+    // One update that just fits stays whole, with no line.
+    let fits = "a".repeat(max - 450 - 56);
+    assert!(updated_description(&first, &fits).ends_with(&format!("Update: {fits}")));
+    // A later update that fits goes before that line.
+    assert_eq!(
+        updated_description(&format!("{once}{more}"), "It says goodbye."),
+        format!("{once}\n\nUpdate: It says goodbye.{more}")
+    );
+    // A first text with no room for the line is never cut for it.
     let full = "é".repeat(max - 20);
     assert_eq!(updated_description(&full, "It says welcome."), full);
 }

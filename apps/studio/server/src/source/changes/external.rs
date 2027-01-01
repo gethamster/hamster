@@ -304,16 +304,6 @@ async fn adopt_with_mode(
     .fetch_optional(&state.pool)
     .await?
     .flatten();
-    // A later delivery updates the change in review: its words follow those already there.
-    let description = match (&mode, &stored, description) {
-        (AdoptMode::DeliverySandbox { .. }, Some(stored), Some(update))
-            if completion::delivered_before(&mut *state.pool.acquire().await?, adopt.thread_id)
-                .await? =>
-        {
-            Some(completion::updated_description(stored, &update))
-        }
-        (_, _, description) => description,
-    };
     let items = evidence_check::items_on(state, &change_id).await;
     let paths: Vec<&str> = verified
         .files
@@ -334,6 +324,30 @@ async fn adopt_with_mode(
         .authz
         .check_in_tx(&mut tx, actor, org, project, "git_write")
         .await?;
+    // A later delivery updates the change in review: its words follow those already there, read
+    // under the lock, so of two corrections at once neither is lost.
+    let description = match (&mode, description) {
+        (AdoptMode::DeliverySandbox { .. }, Some(update))
+            if completion::delivered_before(&mut tx, adopt.thread_id).await? =>
+        {
+            let kept: Option<String> = sqlx::query_scalar(
+                "SELECT description FROM thread_external_changes WHERE project_id=$1 AND thread_id=$2 AND provider=$3 AND external_repository_id=$4 AND external_change_id=$5 FOR UPDATE",
+            )
+            .bind(project)
+            .bind(adopt.thread_id)
+            .bind(host.name())
+            .bind(&adopt.repository_id)
+            .bind(&verified.number)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+            Some(match kept {
+                Some(kept) => completion::updated_description(&kept, &update),
+                None => update,
+            })
+        }
+        (_, description) => description,
+    };
     let upserted: Option<(Option<String>,)> = sqlx::query_as(
         "INSERT INTO thread_external_changes(project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,description,operation_id,merged_at)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)

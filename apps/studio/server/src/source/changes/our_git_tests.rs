@@ -439,6 +439,27 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(held["state"], "held", "{held}");
     assert_eq!(told().await?, [dropped(&later_head), dropped(&conflicting)]);
 
+    // The same commit again in other words has nothing new to tell.
+    let text = || {
+        sqlx::query_scalar::<_, String>("SELECT description FROM source_submissions WHERE id=$1")
+            .bind(last)
+            .fetch_one(&pool)
+    };
+    sqlx::query("UPDATE source_submissions SET description='All of it.' WHERE id=$1")
+        .bind(last)
+        .execute(&pool)
+        .await?;
+    changes::submit_thread_head(
+        &state,
+        &context,
+        generation,
+        thread,
+        &json!({"operationId": Uuid::new_v4(), "headSha": conflicting, "repositoryId": repository,
+            "description": "The same correction in other words."}),
+    )
+    .await?;
+    assert_eq!(text().await?, "All of it.");
+
     // 8. The approval of a head the delivery has pushed past holds the change. Studio then moves
     // the change to the newer head itself, which drops that approval.
     let merging = fixture_git(&repo)
@@ -495,6 +516,47 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
             dropped(&conflicting),
             dropped(&unsent)
         ]
+    );
+    // Nobody described that newer commit, so the text says that there is more.
+    let more = "Updated again. The thread says what changed.";
+    assert_eq!(
+        text().await?,
+        format!("All of it.\n\nUpdate: Both sides are kept.\n\n{more}")
+    );
+
+    // 9. Of two corrections at once, neither loses its words.
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let second = commit(&repo, "two corrections at once")?;
+    let mut first = pool.begin().await?;
+    sqlx::query(
+        "UPDATE source_submissions SET description='All of it.\n\nUpdate: The first.' WHERE id=$1",
+    )
+    .bind(last)
+    .execute(&mut *first)
+    .await?;
+    let args = json!({"headSha": second, "repositoryId": repository, "description": "The second."});
+    tokio::try_join!(
+        async {
+            changes::submit_thread_head(&state, &context, generation, thread, &args).await?;
+            Ok(())
+        },
+        async {
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')")
+                .fetch_one(&pool)
+                .await?
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            first.commit().await?;
+            Ok::<_, anyhow::Error>(())
+        }
+    )?;
+    assert_eq!(
+        text().await?,
+        "All of it.\n\nUpdate: The first.\n\nUpdate: The second."
     );
 
     server.abort();
@@ -1307,6 +1369,10 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(early.held_reason.as_deref(), Some("working"));
     assert!(!early.can_approve && !early.can_review);
     assert_eq!(git(&repo, &["rev-parse", &branch])?, change);
+    sqlx::query("UPDATE source_submissions SET description='Clearer.' WHERE id=$1")
+        .bind(operation)
+        .execute(&pool)
+        .await?;
     sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
         .bind(thread)
         .execute(&pool)
@@ -1358,6 +1424,13 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         current,
         "the worker's pass finds nothing left to do"
     );
+    // Studio only merged main, so the text of the change stays as it is.
+    let merged: (String, String) =
+        sqlx::query_as("SELECT head_sha,description FROM source_submissions WHERE id=$1")
+            .bind(operation)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(merged, (current.clone(), "Clearer.".to_owned()));
     assert_eq!(git(&repo, &["rev-parse", &format!("{current}^1")])?, change);
     assert_eq!(git(&repo, &["rev-parse", &format!("{current}^2")])?, moved);
     let checkout = Checkout::fetch(&remote, "main", &branch).await?;

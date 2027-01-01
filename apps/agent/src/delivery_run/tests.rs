@@ -5145,7 +5145,8 @@ fn the_change_names_the_lessons_the_session_applied() {
     .unwrap();
     let text = description(&long);
     assert!(
-        text.chars().count() <= DESCRIPTION_CHARS && text.ends_with("Lessons applied: af1fd001")
+        // Studio keeps 1,000 and ends an updated text with its 46-character line.
+        text.chars().count() <= 1000 - 46 && text.ends_with("Lessons applied: af1fd001")
     );
 }
 
