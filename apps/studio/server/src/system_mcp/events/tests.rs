@@ -1724,7 +1724,7 @@ pub(crate) async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Gran
     let mut grants = Vec::new();
     for (user, client) in [(owner, "openai"), (editor, "other")] {
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Decisions',$6,now()+interval '1 hour')")
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Decisions',$6,now()+interval '30 days')")
             .bind(id).bind(user).bind(org).bind(project).bind(client).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
         grants.push(Grant {
             id,
