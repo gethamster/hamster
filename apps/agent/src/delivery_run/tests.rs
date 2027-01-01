@@ -18,6 +18,8 @@ fn frozen_contract_resolution_prefers_project_then_environment() {
 
 /// Stands in for Studio, the coding session and the validation runner. Each queue is
 /// what the next call of that kind answers; `calls` is what the sequence did, in order.
+const HEAD: &str = "149fbd3f1d61d3a722f6149fbd3f1d61d3a722f6";
+
 #[derive(Default)]
 struct Fake {
     state: Option<&'static str>,
@@ -96,6 +98,12 @@ struct Fake {
     write_refusal: Option<(reqwest::StatusCode, &'static str)>,
     /// The arguments of each comment, publication and submission, in order.
     writes: Mutex<Vec<(&'static str, Value)>>,
+    /// The commits the checkout is at, one for each reading; [`HEAD`] when empty.
+    heads: Mutex<VecDeque<anyhow::Result<String>>>,
+    /// The repository's base branch already has the checkout's work.
+    merged: bool,
+    /// Why Studio refuses `team.source.submit`.
+    submit_refusal: Option<&'static str>,
     /// Queued receipts returned by `submit`, when non-empty.
     submit_responses: Mutex<VecDeque<Value>>,
     /// Now, in Unix seconds.
@@ -275,6 +283,15 @@ impl Effects for Fake {
             "Source refused the checkout"
         );
         Ok(format!("/sandbox/repos/{repository_id}").into())
+    }
+
+    async fn head(&self, _checkout: &Path) -> anyhow::Result<String> {
+        let next = self.heads.lock().unwrap().pop_front();
+        next.unwrap_or_else(|| Ok(HEAD.into()))
+    }
+
+    async fn already_merged(&self, _checkout: &Path, _base: Option<&str>) -> bool {
+        self.merged
     }
 
     async fn has_commit(&self, checkout: &Path, commit: &str) -> bool {
@@ -542,6 +559,16 @@ impl Effects for Fake {
             anyhow::bail!("Studio team.source.submit 403 Forbidden");
         }
         let default = self.write("submit", arguments)?;
+        if let Some(message) = self.submit_refusal {
+            return Err(crate::client::CapabilityError {
+                capability: "team.source.submit".into(),
+                status: reqwest::StatusCode::CONFLICT,
+                message: message.into(),
+                code: None,
+                retryable: None,
+            }
+            .into());
+        }
         Ok(self
             .submit_responses
             .lock()
@@ -4556,7 +4583,7 @@ async fn unchecked_work_is_handed_on_and_the_thread_stays_out_of_done() {
     let change = &fake.writes("submit")[0];
     assert_eq!(change["title"], "Tabs keep their place");
     assert_eq!(change["repositoryId"], "oss-system");
-    assert_eq!(change["headSha"], "149fbd3f1d61d3a722f6");
+    assert_eq!(change["headSha"], HEAD);
     let description = change["description"].as_str().unwrap();
     assert!(
         description.starts_with(
@@ -4566,6 +4593,86 @@ async fn unchecked_work_is_handed_on_and_the_thread_stays_out_of_done() {
     );
     assert_eq!(result["changes"][0]["changeId"], "submission:1");
     assert_eq!(result["notChecked"].as_array().unwrap().len(), 1);
+}
+
+/// Local stack, 31 December 2026, thread e963833a: the session's report had the first 7
+/// characters of the commit right and made up the rest.
+#[tokio::test]
+async fn the_change_names_the_checkouts_commit_and_not_the_one_the_session_wrote() {
+    let head = "d3649c22ca94669b23ed189abf3d3100ec687476";
+    let made_up = "d3649c2b0ef36a02b0c9eb44e2534c84e3f67f89";
+    let fake = Fake {
+        offered: one_repository(),
+        heads: Mutex::new([Ok(head.into())].into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered_with(json!({"repositories":[{
+        "path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":made_up}]}))])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(fake.writes("submit")[0]["headSha"], head, "{result}");
+    assert!(result.get("changeProblem").is_none(), "{result}");
+    let completion = fake.completions.lock().unwrap()[0].clone();
+    assert_eq!(completion["repositories"][0]["commit"], head);
+}
+
+#[tokio::test]
+async fn code_that_was_not_sent_for_review_is_said_first_and_how_to_send_it() {
+    let unsent = |fake: Fake| async move {
+        let fake = fake
+            .with_sessions(&["idle"])
+            .with_reports(vec![delivered()])
+            .with_checks(&[true]);
+        let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        let summary = fake.summaries.lock().unwrap()[0].clone();
+        (result, summary, fake.writes("submit").len())
+    };
+    let (result, summary, _) = unsent(Fake {
+        offered: one_repository(),
+        submit_refusal: Some("Thread commit changed or has no changes."),
+        ..Fake::default()
+    })
+    .await;
+    assert!(
+        summary.starts_with(
+            "The code was not sent for review: gethamster/oss-system was not raised: Thread commit changed or has no changes. Its commits are pushed; to send them, choose Send for review beside this thread under Done in the Threads list.\n\nTab clicks"
+        ),
+        "{summary}"
+    );
+    let next = result["next"].as_str().unwrap();
+    assert!(next.contains("not sent for review"), "{next}");
+    assert!(!next.contains("complete and published"), "{next}");
+
+    // An unreadable commit is not guessed from the report. GitHub work is sent on GitHub.
+    let mut github = one_repository();
+    github[0].provider = Some("github".into());
+    let (_, summary, submitted) = unsent(Fake {
+        offered: github,
+        heads: Mutex::new([Err(anyhow::anyhow!("no checkout"))].into()),
+        ..Fake::default()
+    })
+    .await;
+    assert_eq!(submitted, 0);
+    assert!(
+        summary.contains("its commit could not be read. Its commits are pushed; to send them, open a pull request for threads/0c69d7a4 on GitHub."),
+        "{summary}"
+    );
+
+    // Work that is on the base branch already has nothing to send.
+    let (result, summary, _) = unsent(Fake {
+        offered: one_repository(),
+        submit_refusal: Some("This change is already merged."),
+        merged: true,
+        ..Fake::default()
+    })
+    .await;
+    assert!(summary.starts_with("Tab clicks"), "{summary}");
+    assert!(result.get("changeProblem").is_none(), "{result}");
 }
 
 #[test]
@@ -4922,6 +5029,7 @@ async fn a_held_conflicting_submission_asks_session_to_merge_and_completes_once_
     );
     let fake = Fake {
         offered: one_repository(),
+        heads: Mutex::new([Ok(HEAD.into()), Ok("2".repeat(40))].into()),
         ..Fake::default()
     }
     .with_sessions(&["idle", "idle"])
@@ -4955,8 +5063,8 @@ async fn a_held_conflicting_submission_asks_session_to_merge_and_completes_once_
         2,
         "submitted before and after merge"
     );
-    assert_eq!(fake.writes("submit")[0]["headSha"], "149fbd3f1d61d3a722f6");
-    assert_eq!(fake.writes("submit")[1]["headSha"], "249fbd3f1d61d3a722f6");
+    assert_eq!(fake.writes("submit")[0]["headSha"], HEAD);
+    assert_eq!(fake.writes("submit")[1]["headSha"], "2".repeat(40));
     let steers: Vec<String> = fake
         .calls()
         .into_iter()

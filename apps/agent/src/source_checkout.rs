@@ -194,11 +194,34 @@ pub(crate) async fn has_commit(directory: &Path, commit: &str) -> bool {
         .is_ok()
 }
 
+/// The commit the checkout is at.
+pub(crate) async fn head(directory: &Path) -> Result<String> {
+    git(local_git(directory).args(["rev-parse", "HEAD"])).await
+}
+
+/// Whether merging the checkout's commit into `base` (the remote's default branch when unnamed),
+/// as it is on the remote now, changes nothing. Studio has nothing to review then
+/// (`source/submissions.rs`, `adds_nothing`). False when Git cannot say.
+pub(crate) async fn already_merged(directory: &Path, base: Option<&str>) -> bool {
+    let base = base.filter(|base| valid_branch(base)).unwrap_or("HEAD");
+    let fetched = git(local_git(directory).args(["fetch", "--quiet", "origin", base])).await;
+    let tree = git(local_git(directory).args(["rev-parse", "FETCH_HEAD^{tree}"])).await;
+    let merged = git(local_git(directory).args([
+        "merge-tree",
+        "--write-tree",
+        "--no-messages",
+        "FETCH_HEAD",
+        "HEAD",
+    ]))
+    .await;
+    matches!((fetched, tree, merged), (Ok(_), Ok(tree), Ok(merged)) if tree == merged)
+}
+
 async fn ensure_repository_published(directory: &Path) -> Result<()> {
     let branch = git(local_git(directory).args(["symbolic-ref", "--quiet", "HEAD"]))
         .await
         .context("Completion requires a pushed branch, not a detached checkout")?;
-    let commit = git(local_git(directory).args(["rev-parse", "HEAD"])).await?;
+    let commit = head(directory).await?;
     let remote = git(local_git(directory).args(["ls-remote", "--refs", "origin", &branch]))
         .await
         .context("Cannot verify the delivered branch on Source; preserve the work and report the blocked push")?;
@@ -814,6 +837,26 @@ mod tests {
         );
         git(local_git(work.path()).args(["push", "origin", "HEAD"])).await?;
         ensure_repository_published(work.path()).await?;
+        // A change that is on no base branch is for review; once it is merged, nothing is left.
+        git(local_git(work.path()).args(["switch", "-qc", "thread"])).await?;
+        std::fs::write(work.path().join("new.txt"), "new")?;
+        git(local_git(work.path()).args(["add", "new.txt"])).await?;
+        git(local_git(work.path()).args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "New",
+        ]))
+        .await?;
+        assert_eq!(head(work.path()).await?.len(), 40);
+        assert!(!already_merged(work.path(), Some("main")).await);
+        assert!(!already_merged(work.path(), None).await);
+        git(local_git(work.path()).args(["push", "-q", "origin", "HEAD:main"])).await?;
+        assert!(already_merged(work.path(), Some("main")).await);
+        assert!(!already_merged(work.path(), Some("no-such-branch")).await);
         git(local_git(work.path()).args(["switch", "-c", "unpublished-branch"])).await?;
         assert!(ensure_repository_published(work.path()).await.is_err());
         git(local_git(work.path()).args(["checkout", "--detach"])).await?;
