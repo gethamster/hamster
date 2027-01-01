@@ -1264,7 +1264,8 @@ async fn postgres_an_early_message_is_not_tried_for_ever() -> anyhow::Result<()>
         stack
             .run("UPDATE chat_prompts SET attempts=5,updated_at=now()-interval '1 hour'")
             .await?;
-        assert!(stack.sweep().await?.is_empty());
+        // One sweep: of two at once, one can take the message before the other ends it.
+        assert!(!crate::chat::prompts::post_next(&stack.state).await?);
         let state: String = sqlx::query_scalar("SELECT state FROM chat_prompts")
             .fetch_one(&pool)
             .await?;
