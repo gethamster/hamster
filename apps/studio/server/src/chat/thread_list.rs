@@ -15724,6 +15724,75 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         }
                         assert_eq!(on(install_id).await?, 0);
                     }
+
+                    // 14. Several installs hold the same record: the rest still move, no record
+                    //     of a Slack file goes, and another workspace's records stay.
+                    sqlx::query("DELETE FROM slack_thread_list_media").execute(&pool).await?;
+                    let [older, elsewhere] = [Uuid::new_v4(), Uuid::new_v4()];
+                    for (id, workspace) in [(older, "T1"), (elsewhere, "T2")] {
+                        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,revoked_at) VALUES($1,$2,'slack',$3,'UBOT','gone',now())")
+                            .bind(id).bind(org).bind(workspace).execute(&pool).await?;
+                    }
+                    let [twice, left, both, foreign] = [
+                        Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
+                    ];
+                    for (install, media, actor) in [
+                        (older, twice, "old"),
+                        (install_id, twice, "old"),
+                        (fresh, twice, "active"),
+                        (older, left, "oldest"),
+                        (install_id, left, "newest"),
+                        (install_id, both, "old"),
+                        (fresh, both, "active"),
+                        (elsewhere, foreign, "other"),
+                    ] {
+                        record_mirrored_images(
+                            &pool, install, listed, "C_SYNC", &format!("1670.{media}"), true, None,
+                            Some(actor), &[image(media)],
+                        )
+                        .await?;
+                    }
+                    for (install, media, channel, file) in [
+                        (install_id, left, "C_SYNC", "F_LEFT"),
+                        (older, both, "C_BEFORE", "F_BOTH"),
+                        (install_id, both, "C_SYNC", "F_BOTH"),
+                        (install_id, both, "C_SYNC", "F_BOTH_2"),
+                        (elsewhere, foreign, "C_SYNC", "F_OTHER"),
+                    ] {
+                        record_mirrored_file(&pool, install, listed, media, channel, file).await?;
+                    }
+                    turn("private");
+                    pictures::adopt_records(&pool).await;
+                    let mut kept: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+                        "SELECT install_id, media_id, coalesce(slack_file_id, actor_name) \
+                         FROM slack_thread_list_media",
+                    )
+                    .fetch_all(&pool)
+                    .await?;
+                    let mut expected = vec![
+                        (fresh, twice, "active".to_owned()),
+                        (fresh, left, "newest".to_owned()),
+                        (fresh, left, "F_LEFT".to_owned()),
+                        (fresh, both, "active".to_owned()),
+                        (fresh, both, "F_BOTH".to_owned()),
+                        (fresh, both, "F_BOTH_2".to_owned()),
+                        (elsewhere, foreign, "other".to_owned()),
+                        (elsewhere, foreign, "F_OTHER".to_owned()),
+                    ];
+                    expected.sort();
+                    kept.sort();
+                    assert_eq!(kept, expected);
+                    for (media, files) in [(left, vec!["F_LEFT"]), (both, vec!["F_BOTH", "F_BOTH_2"])] {
+                        turn("private");
+                        cleanup_mirrored_media(&state, listed, media).await;
+                        let mut deleted: Vec<String> = calls.lock().unwrap().iter()
+                            .filter(|(method, _)| method == "files.delete")
+                            .filter_map(|(_, f)| f.get("file").cloned())
+                            .collect();
+                        deleted.sort();
+                        assert_eq!(deleted, files, "{calls:?}");
+                    }
+                    assert_eq!(on(elsewhere).await?, 2);
                     anyhow::Ok(())
                 })
                 .await?;

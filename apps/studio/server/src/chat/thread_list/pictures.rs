@@ -158,18 +158,41 @@ const ROUNDS: usize = 5;
 /// Moves records to the active install of the same workspace. An app update or a reconnect makes
 /// a new install; what stays on the old one can be neither repaired nor removed from Slack.
 pub(super) async fn adopt_records(pool: &PgPool) {
-    let moved = sqlx::query(
+    if let Err(error) = move_records(pool).await {
+        tracing::warn!(%error, "Slack picture records not moved to the new install");
+    }
+}
+
+async fn move_records(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // Several installs can hold the same record, and one copy too many stops the whole move. The
+    // active install's copy stays, or else the newest. What counts as the same follows the two
+    // unique indexes: records of different Slack files, or with and without one, all stay.
+    sqlx::query(
+        "WITH s AS ( \
+           SELECT m.id, row_number() OVER ( \
+             PARTITION BY fresh.id, m.resource_id, m.media_id, m.slack_file_id, \
+               CASE WHEN m.slack_file_id IS NULL THEN m.channel_id END, \
+               CASE WHEN m.slack_file_id IS NULL THEN m.message_ts END \
+             ORDER BY m.install_id=fresh.id DESC, m.updated_at DESC) n \
+           FROM slack_thread_list_media m \
+           JOIN chat_installs i ON i.id=m.install_id \
+           JOIN chat_installs fresh ON fresh.org_id=i.org_id AND fresh.provider=i.provider \
+            AND fresh.workspace_id=i.workspace_id AND fresh.revoked_at IS NULL) \
+         DELETE FROM slack_thread_list_media m USING s WHERE m.id=s.id AND s.n>1",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
         "UPDATE slack_thread_list_media m SET install_id=fresh.id \
          FROM chat_installs old JOIN chat_installs fresh \
            ON fresh.org_id=old.org_id AND fresh.provider=old.provider \
           AND fresh.workspace_id=old.workspace_id AND fresh.revoked_at IS NULL \
          WHERE old.id=m.install_id AND old.revoked_at IS NOT NULL",
     )
-    .execute(pool)
-    .await;
-    if let Err(error) = moved {
-        tracing::warn!(%error, "Slack picture records not moved to the new install");
-    }
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 /// One message that shows a picture without a Slack file.
