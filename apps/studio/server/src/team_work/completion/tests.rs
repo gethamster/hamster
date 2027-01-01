@@ -851,6 +851,17 @@ fn an_update_never_cuts_what_the_change_already_says() {
     let at_line = updated_description(&"é".repeat(600), &lines);
     assert!(at_line.ends_with(&format!("a…{more}")));
     assert_eq!(updated_description(&at_line, &lines), at_line);
+    // Several corrections: the room for the line stays free, so the one left out is not hidden.
+    let first = "é".repeat(450);
+    let text = ["a", "b", "c"].iter().fold(first.clone(), |text, letter| {
+        updated_description(&text, &letter.repeat(250))
+    });
+    assert_eq!(text.chars().count(), max);
+    assert!(text.starts_with(&format!("{first}\n\nUpdate: {}", "a".repeat(250))));
+    assert!(text.ends_with(more));
+    // One update that just fits stays whole, with no line.
+    let fits = "a".repeat(max - 450 - 56);
+    assert!(updated_description(&first, &fits).ends_with(&format!("Update: {fits}")));
     // A later update that fits goes before that line.
     assert_eq!(
         updated_description(&format!("{once}{more}"), "It says goodbye."),

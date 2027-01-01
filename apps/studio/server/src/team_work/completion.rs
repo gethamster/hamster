@@ -426,16 +426,17 @@ pub(crate) fn updated_description(description: &str, update: &str) -> String {
     if said.contains(update) || cut_before() {
         return description.to_owned();
     }
-    let used = said.chars().count() + LEAD.chars().count();
-    let room = crate::source::raise::DESCRIPTION_MAX.saturating_sub(used);
-    let whole = said.len() == description.len() && update.chars().count() <= room;
-    let more = MORE.chars().count();
-    if whole {
-        return format!("{said}{LEAD}{update}");
-    }
-    match room.saturating_sub(more) {
-        room if room < LEAST => moved_description(said),
-        room => moved_description(&format!("{said}{LEAD}{}", cut(update, room))),
+    // The room for the line stays free, so a later update that does not fit can still say so.
+    let used = [said, LEAD, MORE].map(|text| text.chars().count());
+    let room = crate::source::raise::DESCRIPTION_MAX.saturating_sub(used.iter().sum());
+    let whole = update.chars().count() <= room;
+    let text = match whole || room >= LEAST {
+        true => format!("{said}{LEAD}{}", cut(update, room)),
+        false => said.to_owned(),
+    };
+    match whole && said.len() == description.len() {
+        true => text,
+        false => moved_description(&text),
     }
 }
 
