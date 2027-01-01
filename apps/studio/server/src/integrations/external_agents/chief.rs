@@ -3390,7 +3390,7 @@ mod tests {
         }
         assert_eq!(read(&[&line, &answer], &stopped), wrote("Ship on Friday."));
         // Still running.
-        assert_eq!(status(&[line.clone()], &[]), ("working", None));
+        assert_eq!(status(std::slice::from_ref(&line), &[]), ("working", None));
         assert_eq!(status(&[line, completed], &[]), ("working", None));
     }
 
