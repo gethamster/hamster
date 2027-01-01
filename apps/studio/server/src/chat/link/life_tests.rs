@@ -626,7 +626,9 @@ async fn postgres_an_end_wins_over_an_extension() -> anyhow::Result<()> {
             let mut tx = pool.begin().await?;
             match reason {
                 Some(reason) => drop(super::end(&mut tx, &[stack.link], Some(reason)).await?),
-                None => drop(sqlx::query(revoke).execute(&mut *tx).await?),
+                None => {
+                    sqlx::query(revoke).execute(&mut *tx).await?;
+                }
             }
             let use_it = tokio::spawn({
                 let stack = stack.clone();
@@ -643,7 +645,9 @@ async fn postgres_an_end_wins_over_an_extension() -> anyhow::Result<()> {
             let mut tx = pool.begin().await?;
             match reason {
                 Some(reason) => drop(super::end(&mut tx, &[stack.link], Some(reason)).await?),
-                None => drop(sqlx::query(revoke).execute(&mut *tx).await?),
+                None => {
+                    sqlx::query(revoke).execute(&mut *tx).await?;
+                }
             }
             tx.commit().await?;
             assert!(!stack.live().await?.1, "{reason:?}");
