@@ -55,7 +55,7 @@ pub(crate) static DELIVERS: std::sync::LazyLock<String> = std::sync::LazyLock::n
 /// Makes the chat subscriptions match the links. A link whose connection ended is ended first
 /// (and gets one "link again" message), so it counts as gone here.
 pub(crate) async fn ensure(state: &AppState) -> AppResult<()> {
-    crate::chat::prompts::lapse(&state.pool).await?;
+    crate::chat::prompts::lapse(state).await?;
     sqlx::query(&format!(
         "DELETE FROM mcp_event_subscriptions WHERE origin='{ORIGIN}' AND grant_id NOT IN ({ELIGIBLE})"
     ))

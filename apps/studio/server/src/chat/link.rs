@@ -14,7 +14,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use studio_core::PRODUCT_NAME;
-use studio_identity::auth::CurrentUser;
+use studio_identity::auth::{CurrentUser, identity::Account};
+pub(super) use studio_identity::chat_links::{
+    APP_DISCONNECTED, DISCONNECTED_BY_MEMBER, Ended, LINK_MAX_AGE_DAYS, REPLACED, audience_changed,
+    end,
+};
 use uuid::Uuid;
 
 /// How long a link offer can be used.
@@ -248,11 +252,12 @@ async fn confirm(
         }
         use_offers(&mut tx, &token, install, &chat_user, event.as_deref()).await?;
         // A chat user links to one member at a time; the earlier link's connection ends with it.
-        sqlx::query("WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL RETURNING connection_id) UPDATE agent_connections SET revoked_at=now() WHERE id IN (SELECT connection_id FROM ended) AND revoked_at IS NULL")
+        let earlier: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL")
             .bind(install)
             .bind(&chat_user)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
+        end(&mut tx, &earlier, Some(REPLACED)).await?;
         sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
             .bind(Uuid::new_v4())
             .bind(install)
@@ -336,30 +341,252 @@ async fn resume(conn: &mut sqlx::PgConnection, install: Uuid, event: &str) -> Ap
         == 1)
 }
 
-/// Invalidate once per organization affected by this batch, in the writer's transaction.
-pub(super) async fn audience_changed(
-    tx: &mut sqlx::PgConnection,
-    installs: &[Uuid],
-) -> AppResult<()> {
-    if !installs.is_empty() {
-        sqlx::query("WITH changed AS (
-            UPDATE organizations SET auth_revision=auth_revision+1
-            WHERE id IN (SELECT org_id FROM chat_installs WHERE id=ANY($1))
-            RETURNING id,auth_revision
-        ) INSERT INTO authz_invalidation_outbox(org_id,revision) SELECT id,auth_revision FROM changed")
-            .bind(installs).execute(tx).await?;
-    }
-    Ok(())
-}
-
-pub(super) async fn revoke(pool: &sqlx::PgPool, link: Uuid) -> AppResult<()> {
+/// Ends a link the worker found it cannot use, for the reason its state gives.
+pub(super) async fn end_unusable(pool: &sqlx::PgPool, link: Uuid) -> AppResult<()> {
     let mut tx = pool.begin().await?;
-    let installs = sqlx::query_scalar("UPDATE chat_links SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL RETURNING install_id")
-        .bind(link).fetch_all(&mut *tx).await?;
-    audience_changed(&mut tx, &installs).await?;
+    end(&mut tx, &[link], None).await?;
     tx.commit().await?;
     Ok(())
 }
+
+/// The member behind a link just used the app: the link lives on. It runs beside the request,
+/// so it never delays or fails one. Call it only for an action the provider signed as
+/// `chat_user`'s own, in the install's workspace.
+pub(super) fn used(state: &AppState, install: Uuid, chat_user: &str) {
+    let (state, chat_user) = (state.clone(), chat_user.to_owned());
+    tokio::spawn(async move {
+        if let Err(error) = extend(&state, install, &chat_user).await {
+            tracing::warn!(%install, %error, "chat link not extended; the next use tries again");
+        }
+    });
+}
+
+/// Gives the link 30 days again once it has fewer than 15 left, up to [`LINK_MAX_AGE_DAYS`],
+/// when the person is still a member with access and can still sign in. Otherwise the link is
+/// left as it is: a refusal never ends it.
+async fn extend(state: &AppState, install: Uuid, chat_user: &str) -> AppResult<bool> {
+    // Almost always none: the date is far off, or can move no further.
+    let due: Option<(Uuid, Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT l.id,l.actor_id,i.org_id,c.id,c.project_id FROM chat_links l
+         JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL
+         JOIN agent_connections c ON c.id=l.connection_id AND c.revoked_at IS NULL
+         WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL
+           AND c.expires_at>now() AND c.expires_at<now()+interval '15 days'
+           AND c.expires_at<c.created_at+make_interval(days=>$3)",
+    )
+    .bind(install)
+    .bind(chat_user)
+    .bind(LINK_MAX_AGE_DAYS)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((link, actor_id, org_id, connection_id, home_project_id)) = due else {
+        return Ok(false);
+    };
+    // Before the update, which holds the link: reading the role can lock the organization.
+    let active = super::worker::ActiveLink {
+        link,
+        actor_id,
+        org_id,
+        connection_id,
+        home_project_id,
+    };
+    if !may_extend(state, &active).await? {
+        return Ok(false);
+    }
+    let extended = sqlx::query(
+        "UPDATE agent_connections c
+         SET expires_at=least(now()+interval '30 days',c.created_at+make_interval(days=>$2))
+         FROM (SELECT l.connection_id AS id,l.actor_id,i.org_id FROM chat_links l
+               JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL
+               JOIN agent_connections d ON d.id=l.connection_id
+               JOIN projects p ON p.id=d.project_id AND p.archived_at IS NULL
+               WHERE l.id=$1 AND l.revoked_at IS NULL AND authz_member_valid(i.org_id,l.actor_id)
+               FOR SHARE OF l) due
+         WHERE c.id=due.id AND c.actor_id=due.actor_id AND c.org_id=due.org_id
+           AND c.revoked_at IS NULL AND c.token_hash IS NOT NULL
+           AND c.expires_at>now() AND c.expires_at<now()+interval '15 days'
+           AND c.expires_at<c.created_at+make_interval(days=>$2)",
+    )
+    .bind(link)
+    .bind(LINK_MAX_AGE_DAYS)
+    .execute(&state.pool)
+    .await?
+    .rows_affected()
+        == 1;
+    if extended {
+        tracing::info!(%link, "chat link extended");
+    }
+    Ok(extended)
+}
+
+/// Whether the member still has access and can still sign in.
+async fn may_extend(state: &AppState, active: &super::worker::ActiveLink) -> AppResult<bool> {
+    let link = active.link;
+    if super::worker::member_base_grant(state, active)
+        .await?
+        .is_none()
+    {
+        tracing::info!(%link, reason = "no access", "chat link cannot be extended");
+        return Ok(false);
+    }
+    let account = studio_identity::auth::identity::account(state, active.actor_id).await?;
+    if account != Account::Active {
+        tracing::info!(%link, reason = ?account, "chat link cannot be extended");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// The option on the message that says everyone links again.
+const AGAIN: &str = "link";
+
+/// What a `relink` prompt says now, with its buttons, or `None` when it is no longer true. Its
+/// `detail.before` is `unused` or `max_age` for a link that is about to end on the date in its
+/// request id; without it, the link ended.
+///
+/// Nothing records a `before` yet. An earlier version would send it as "your link ended", so
+/// this version must be everywhere first.
+pub(super) async fn ending(
+    state: &AppState,
+    install: &super::Install,
+    prompt: &super::prompts::Prompt,
+) -> AppResult<Option<(String, Vec<Value>)>> {
+    let app = install.provider.label();
+    let Some(before) = prompt.detail["before"].as_str() else {
+        let linked_again = live(&state.pool, install.id, &prompt.user).await?.is_some();
+        return Ok((!linked_again).then(|| {
+            (
+                format!("Your {app} link to {PRODUCT_NAME} ended. Send me any message and I will give you a new link."),
+                Vec::new(),
+            )
+        }));
+    };
+    // The same link, still good, still ending on the day this message is for.
+    let due: Option<(Uuid, Uuid, Uuid, Uuid, chrono::DateTime<chrono::Utc>, bool)> =
+        sqlx::query_as(
+            "SELECT l.actor_id,i.org_id,c.id,c.project_id,c.expires_at,
+                c.expires_at>=c.created_at+make_interval(days=>$3)
+         FROM chat_links l JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL
+         JOIN agent_connections c ON c.id=l.connection_id AND c.revoked_at IS NULL
+         WHERE l.id=$1 AND l.revoked_at IS NULL AND c.expires_at>now()
+           AND (c.expires_at AT TIME ZONE 'UTC')::date::text=$2
+           AND authz_member_valid(i.org_id,l.actor_id)",
+        )
+        .bind(prompt.target)
+        .bind(&prompt.request)
+        .bind(LINK_MAX_AGE_DAYS)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((actor_id, org_id, connection_id, home_project_id, ends, last)) = due else {
+        return Ok(None);
+    };
+    if last != (before == "max_age") {
+        return Ok(None);
+    }
+    let day = ends.format("%-d %B");
+    if last {
+        return Ok(Some((
+            format!(
+                "Your {app} link to {PRODUCT_NAME} ends on {day}. For safety, everyone links again every {LINK_MAX_AGE_DAYS} days."
+            ),
+            vec![json!({"id": AGAIN, "label": "Link again"})],
+        )));
+    }
+    let active = super::worker::ActiveLink {
+        link: prompt.target,
+        actor_id,
+        org_id,
+        connection_id,
+        home_project_id,
+    };
+    // Opening Home would not keep the link of a person who cannot have it extended.
+    Ok(may_extend(state, &active).await?.then(|| {
+        (
+            format!("Your {app} link to {PRODUCT_NAME} ends on {day}, because you have not used {PRODUCT_NAME} here for a while. To keep it, open my Home tab."),
+            Vec::new(),
+        )
+    }))
+}
+
+/// The chat user's live link.
+async fn live(pool: &sqlx::PgPool, install: Uuid, chat_user: &str) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT l.id FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id
+         WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL
+           AND c.revoked_at IS NULL AND c.expires_at>now()",
+    )
+    .bind(install)
+    .bind(chat_user)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// "Link again" was pressed on the message about `link`: a fresh link, shown only to them. The
+/// message itself never holds one.
+pub(super) async fn again(
+    state: &AppState,
+    install: &super::Install,
+    message: &super::Message,
+    link: Uuid,
+) -> AppResult<()> {
+    let app = install.provider.label();
+    if live(&state.pool, install.id, &message.user)
+        .await?
+        .is_some_and(|now| now != link)
+    {
+        let text = format!("Your {app} account is already linked again. You need to do nothing.");
+        return super::worker::tell_private(install, message, &text).await;
+    }
+    let Some(url) = offer(state, install.id, &message.user, None).await? else {
+        let text = "I gave you a link a moment ago. Use that link, or press the button again in two minutes.";
+        return super::worker::tell_private(install, message, text).await;
+    };
+    let text = format!(
+        "Open this link while signed in to {PRODUCT_NAME} to link again. It works once, for {OFFER_MINUTES} minutes."
+    );
+    let button = super::Button::Link {
+        label: "Link my account",
+        url: &url,
+    };
+    super::worker::tell_button(install, message, &text, button).await
+}
+
+/// Whether the person behind an `expired` link used the app in its last three days and would
+/// still pass [`extend`]'s checks. Use should have kept such a link, so this is a fault. Home
+/// and commands are not stored, so a person who only uses those is not seen here.
+pub(super) async fn lost_in_use(state: &AppState, link: &Ended) -> AppResult<bool> {
+    let used: Vec<Value> = sqlx::query_scalar(
+        "SELECT e.envelope FROM chat_events e JOIN chat_installs i ON i.id=e.install_id
+         WHERE e.install_id=$1 AND e.received_at>now()-interval '3 days' AND (
+           (e.envelope->'event'->>'user'=$2 AND e.envelope->>'team_id'=i.workspace_id
+             AND e.envelope->'event'->>'type' IN ('message','app_mention'))
+           OR (e.envelope->>'user'=$2 AND e.envelope->>'team'=i.workspace_id))",
+    )
+    .bind(link.install_id)
+    .bind(&link.external_user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let in_use = used
+        .iter()
+        .any(|envelope| !super::slack::posted_by_app(&envelope["event"]));
+    if !in_use || link.reason != "expired" {
+        return Ok(false);
+    }
+    let readable =
+        super::project_routing::readable_candidates(state, link.actor_id, link.org_id, None)
+            .await?;
+    let account = studio_identity::auth::identity::account(state, link.actor_id).await?;
+    let lost = !readable.is_empty() && account == Account::Active;
+    if lost {
+        tracing::error!(link = %link.id, install = %link.install_id, "chat link expired while its member was using it");
+    } else {
+        tracing::info!(link = %link.id, ?account, "chat link of a recent user expired; it could not be extended");
+    }
+    Ok(lost)
+}
+
+#[cfg(test)]
+mod life_tests;
 
 #[cfg(test)]
 mod tests {
@@ -558,7 +785,9 @@ mod tests {
             let linked = policy().await?;
             assert!(linked > before);
             let link = sqlx::query_scalar("SELECT id FROM chat_links WHERE install_id=$1 AND revoked_at IS NULL").bind(install).fetch_one(&pool).await?;
-            super::revoke(&pool,link).await?;
+            let mut tx = pool.begin().await?;
+            super::end(&mut tx, &[link], Some(super::DISCONNECTED_BY_MEMBER)).await?;
+            tx.commit().await?;
             assert!(policy().await? > linked);
             Ok(())
         })

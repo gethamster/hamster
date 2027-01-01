@@ -19,6 +19,7 @@ import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import { AgentUpdates } from './AgentUpdates';
 import { ConnectAgentPanel } from './ConnectAgentPanel';
+import { SlackAccounts } from './SlackAccounts';
 import { SlackDirectMessages } from './SlackDirectMessages';
 import { loadSlackDirectMessages, type SlackDirectMessages as SlackDirectMessagesState } from './chat';
 import { isStudioHeldConnection, shownAgentConnections } from './agent-connection-list.mjs';
@@ -81,6 +82,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const formFeedback = formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>;
   const [label, setLabel] = useState('');
   const [renaming, setRenaming] = useState<{ id: string; label: string } | null>(null);
+  /** Counts disconnected Slack accounts, so the direct-message row is read again after one. */
+  const [slackChange, setSlackChange] = useState(0);
   const mounted = useRef(true);
   const currentScope = useRef({ orgId });
   if (currentScope.current.orgId !== orgId) currentScope.current = { orgId };
@@ -358,7 +361,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       {!access && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
       {!access && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
       {!access && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} hasConnectedAgent={visible.some(connection => connection.status === 'connected')} levels={data.levels} change={updatesChange?.scope === scope ? updatesChange : undefined} onChanged={() => void reload(false)} />}
-      {!access && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels} onChanged={updatesChanged} />}
+      {!access && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}:${slackChange}`} orgId={orgId} levels={data.levels} onChanged={updatesChanged} />}
+      {!access && data.mcpUrl && <SlackAccounts key={`slack-accounts:${orgId}`} orgId={orgId} userId={session.user.id} onChanged={() => { setSlackChange(current => current + 1); void slackQuery.refetch(); updatesChanged(); }} />}
       {!access && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={<>{[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${dateAndTime(connection.lastUsedAt)}`].filter(Boolean).join(' · ')}{connection.status !== 'revoked' && levelMeaning(data.levels, connection.profile ?? 'all') && <span className="block">{levelMeaning(data.levels, connection.profile ?? 'all')}</span>}</>} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
     </>}
   </section>;

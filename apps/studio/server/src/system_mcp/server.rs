@@ -652,7 +652,8 @@ impl SystemMcp {
         }
         match expires_at {
             Ok(Some(expires_at)) => {
-                tools::with_connection(&mut result, expires_at, chrono::Utc::now())
+                let client = &access.grant.client_id;
+                tools::with_connection(&mut result, client, expires_at, chrono::Utc::now())
             }
             Ok(None) => {}
             Err(error) => {
