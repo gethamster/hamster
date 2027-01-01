@@ -14,12 +14,16 @@
 //! ([`super::audience`]) still governs every other conversation. Each entry posts once per origin (`slack_thread_list_events`, keyed
 //! [`origin_key`]), and an entry that came from Slack never posts back. A Closed thread gets
 //! nothing. Slack Connect is excluded from proposal summaries.
+//!
+//! When the conversation is also the private sync channel, its pictures upload under that
+//! channel's rule, with the same records ([`super::thread_list::pictures`]).
 mod proposal;
 use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::thread_list as list;
+use super::media::Image;
+use super::thread_list::{self as list, pictures};
 use crate::AppState;
 use crate::error::AppResult;
 
@@ -189,7 +193,12 @@ async fn origins(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<Vec<Origin>> {
 /// Posts one `thread.activity` event into each Slack conversation its thread started from.
 /// A Slack failure that a retry cannot fix is logged and skipped; any other returns `Err` so the
 /// sweep retries the event, and the post-once key keeps the retry from posting twice.
-pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
+/// `uploads_failing` holds the installs whose pictures go out as links for the rest of the sweep.
+pub(crate) async fn project(
+    state: &AppState,
+    event: &Value,
+    uploads_failing: &mut std::collections::HashSet<Uuid>,
+) -> AppResult<()> {
     if event["name"] != "thread.activity" {
         return Ok(());
     }
@@ -329,6 +338,7 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
             data,
             &event_media,
             &already_mirrored,
+            uploads_failing,
         )
         .await;
         match posted {
@@ -406,6 +416,92 @@ pub(crate) fn media_text(data: &Value, images: usize, other: &str) -> String {
     list::reply_text(&text, other)
 }
 
+/// The words of a media post, with a plain version that links the pictures when Slack refuses
+/// the blocks. `blocks` is set for a comment with words of its own.
+struct MediaPost {
+    text: String,
+    fallback: String,
+    blocks: Option<Vec<Value>>,
+}
+
+impl MediaPost {
+    /// The words as Slack wants them beside uploaded files.
+    fn comment(&self) -> String {
+        if self.blocks.is_some() {
+            self.text.clone()
+        } else {
+            super::slack::markdown::gfm_to_slack_mrkdwn(&self.text)
+        }
+    }
+}
+
+/// `None` when nothing is left to show. `videos` go as links in `other`.
+#[allow(clippy::too_many_arguments)]
+fn media_post(
+    data: &Value,
+    public: &str,
+    thread: Uuid,
+    images: &[Image],
+    videos: usize,
+    other: &str,
+    all_mirrored: bool,
+) -> Option<MediaPost> {
+    if let Some(body) = data["body"]
+        .as_str()
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+    {
+        let name = actor_name(data);
+        let header = if images.is_empty() && all_mirrored {
+            format!("{name} commented on the thread")
+        } else if images.is_empty() {
+            format!("{name} shared media on the thread")
+        } else {
+            list::grouped_image_header(&name, images.len())
+        };
+        let rendered =
+            super::slack::markdown::format_comment_for_slack(Some(&header), body, images, other);
+        let links = list::fallback_reply_text(public, "", images, "");
+        let mut fallback = rendered.fallback_mrkdwn.clone();
+        if !links.is_empty() {
+            fallback.push_str(&super::slack::markdown::gfm_to_slack_mrkdwn(&links));
+        }
+        return Some(MediaPost {
+            text: rendered.fallback_mrkdwn,
+            fallback,
+            blocks: Some(rendered.blocks.unwrap_or_default()),
+        });
+    }
+    if images.is_empty() && videos == 0 && (other.is_empty() || all_mirrored) {
+        return None;
+    }
+    // A working screenshot is a standalone ready image. Keep the permanent
+    // link in this same post (and its text fallback), under the media replay key.
+    if let [image] = images
+        && data["change"] == "media"
+        && image.caption.starts_with("Work in progress · ")
+        && let Some(id) = image.media_id
+        && !public.is_empty()
+    {
+        let url = list::thread_url_for_origin(public, thread);
+        let link = list::studio_media_line(public, &id.to_string(), "See the evidence");
+        let text = format!("[Open thread]({url}) · {}", link.trim());
+        let fallback = format!("{}\n{text}", list::slack_safe(&image.caption));
+        return Some(MediaPost {
+            text,
+            fallback,
+            blocks: None,
+        });
+    }
+    let text = media_text(data, images.len(), other);
+    let fallback = list::fallback_reply_text(public, &text, images, "");
+    Some(MediaPost {
+        text,
+        fallback,
+        blocks: None,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn post_full(
     state: &AppState,
@@ -417,6 +513,7 @@ async fn post_full(
     data: &Value,
     event_media: &[Uuid],
     already_mirrored: &std::collections::HashSet<Uuid>,
+    uploads_failing: &mut std::collections::HashSet<Uuid>,
 ) -> AppResult<bool> {
     let public = super::public_origin(state);
     match item {
@@ -442,81 +539,105 @@ async fn post_full(
                 });
                 videos.retain(|video| !already_mirrored.contains(&video.id));
             }
-            for image in &mut images {
-                image.url = list::for_slack(&public, &image.url);
-            }
+            let sync_channel =
+                pictures::in_sync_channel(&state.pool, install, project, &origin.channel).await?;
+            pictures::set_links(install.id, &public, &mut images, sync_channel.flatten());
             let mut other = list::slack_member_urls(&public, &other);
             // Videos go as links to their thread page: they never upload into Slack.
             other.push_str(&list::video_fallback_links(&public, thread, &videos));
             let all_media_already_mirrored = !event_media.is_empty()
                 && event_media.iter().all(|id| already_mirrored.contains(id));
-            if let Some(body) = data["body"]
-                .as_str()
-                .map(str::trim)
-                .filter(|body| !body.is_empty())
-            {
-                let name = actor_name(data);
-                let header = if images.is_empty() && all_media_already_mirrored {
-                    format!("{name} commented on the thread")
-                } else if images.is_empty() {
-                    format!("{name} shared media on the thread")
-                } else {
-                    list::grouped_image_header(&name, images.len())
-                };
-                let rendered = super::slack::markdown::format_comment_for_slack(
-                    Some(&header),
-                    body,
-                    &images,
+            let words = |images: &[Image]| {
+                media_post(
+                    data,
+                    &public,
+                    thread,
+                    images,
+                    videos.len(),
                     &other,
-                );
-                let fallback_media = list::fallback_reply_text(&public, "", &images, "");
-                let mut fallback = rendered.fallback_mrkdwn.clone();
-                if !fallback_media.is_empty() {
-                    fallback.push_str(&super::slack::markdown::gfm_to_slack_mrkdwn(
-                        &fallback_media,
-                    ));
-                }
-                list::post_formatted_reply(
+                    all_media_already_mirrored,
+                )
+            };
+            let Some(mut post) = words(&images) else {
+                return Ok(false);
+            };
+            if sync_channel == Some(None) && !images.is_empty() {
+                let uploaded = list::upload_images_to_thread(
+                    state,
                     install,
                     &origin.channel,
-                    &origin.thread,
-                    &rendered.fallback_mrkdwn,
-                    &fallback,
-                    rendered.blocks.as_deref().unwrap_or(&[]),
+                    thread,
+                    None,
+                    &mut origin.thread.clone(),
+                    &post.comment(),
+                    &images,
+                    uploads_failing,
                 )
                 .await?;
-            } else {
-                if images.is_empty()
-                    && videos.is_empty()
-                    && (other.is_empty() || all_media_already_mirrored)
-                {
+                let list::ImageUploadOutcome::Done {
+                    uploaded_count,
+                    fallback_images,
+                } = uploaded
+                else {
+                    return Ok(false);
+                };
+                images = fallback_images;
+                if uploaded_count > 0 && images.is_empty() {
+                    return Ok(true);
+                }
+                if uploaded_count > 0 {
+                    // The words went with the files; what is left goes under a line of its own.
+                    let text = list::grouped_image_header(&actor_name(data), images.len());
+                    let fallback = list::fallback_reply_text(&public, &text, &images, "");
+                    post = MediaPost {
+                        text,
+                        fallback,
+                        blocks: None,
+                    };
+                } else if let Some(links) = words(&images) {
+                    post = links;
+                } else {
                     return Ok(false);
                 }
-                // A working screenshot is a standalone ready image. Keep the permanent
-                // link in this same post (and its text fallback), under the media replay key.
-                let (text, fallback) = if let [image] = images.as_slice()
-                    && data["change"] == "media"
-                    && image.caption.starts_with("Work in progress · ")
-                    && let Some(id) = image.media_id
-                    && !public.is_empty()
-                {
-                    let url = list::thread_url_for_origin(&public, thread);
-                    let link =
-                        list::studio_media_line(&public, &id.to_string(), "See the evidence");
-                    let text = format!("[Open thread]({url}) · {}", link.trim());
-                    let fallback = format!("{}\n{text}", list::slack_safe(&image.caption));
-                    (text, fallback)
-                } else {
-                    let text = media_text(data, images.len(), &other);
-                    let fallback = list::fallback_reply_text(&public, &text, &images, "");
-                    (text, fallback)
-                };
-                list::post_reply(
-                    install,
-                    &origin.channel,
-                    &origin.thread,
-                    &text,
-                    &fallback,
+            }
+            let (channel, parent) = (&origin.channel, &origin.thread);
+            let ts = match &post.blocks {
+                Some(blocks) => {
+                    list::post_formatted_reply(
+                        install,
+                        channel,
+                        parent,
+                        &post.text,
+                        &post.fallback,
+                        blocks,
+                    )
+                    .await?
+                }
+                None => {
+                    list::post_reply(
+                        install,
+                        channel,
+                        parent,
+                        &post.text,
+                        &post.fallback,
+                        &images,
+                    )
+                    .await?
+                }
+            };
+            if sync_channel.is_some() {
+                let name = actor_name(data);
+                let only_pictures = post.blocks.is_none()
+                    && post.text == list::grouped_image_header(&name, images.len());
+                list::record_mirrored_images(
+                    &state.pool,
+                    install.id,
+                    thread,
+                    channel,
+                    &ts,
+                    only_pictures,
+                    (!only_pictures).then_some(post.text.as_str()),
+                    Some(&name),
                     &images,
                 )
                 .await?;

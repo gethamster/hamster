@@ -152,6 +152,9 @@ pub(crate) struct Image {
     pub(crate) media_id: Option<Uuid>,
     pub(crate) url: String,
     pub(crate) caption: String,
+    /// The Slack file that shows this image, when it was uploaded without a message of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) slack_file: Option<String>,
 }
 
 /// The threads an answer names: the threads it started, then threads its text links to on
@@ -313,6 +316,7 @@ pub(super) fn render_created(
                 media_id: Some(item.id),
                 url: preview.clone(),
                 caption: item.caption.clone(),
+                slack_file: None,
             });
         }
     }
@@ -403,6 +407,7 @@ pub(crate) async fn section_excluding(
                     media_id: Some(item.id),
                     url: item.inline.clone()?,
                     caption: item.caption.clone(),
+                    slack_file: None,
                 })
             })
             .take(MAX_INLINE_IMAGES)

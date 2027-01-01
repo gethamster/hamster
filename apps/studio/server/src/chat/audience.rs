@@ -65,10 +65,9 @@ pub(crate) async fn may_inline(
     .await
 }
 
-/// Same 4-part private-channel check as [`may_inline`], for callers that already resolved the
-/// thread's `(org_id, project_id)` without a per-user [`Grant`] (such as Slack 2-way sync native
-/// image uploads). Videos never upload to Slack; they post as links to the thread page.
-pub(crate) async fn may_inline_in_project(
+/// [`may_inline`] for a caller with the thread's `(org_id, project_id)` and no [`Grant`]. The
+/// two-way sync channel does not use it: its pictures follow `thread_list::pictures`.
+async fn may_inline_in_project(
     state: &AppState,
     install: &Install,
     org_id: Uuid,

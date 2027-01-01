@@ -6,6 +6,7 @@
 mod streaming;
 pub(super) use streaming::prewarm;
 
+use super::thread_list::pictures;
 use super::{Install, Message, channels, install};
 use crate::chat::status::Status;
 use crate::{
@@ -428,6 +429,7 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut pruned = tokio::time::Instant::now() - PRUNE_EVERY;
         let mut next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_INITIAL_DELAY;
+        let mut next_picture_repair = tokio::time::Instant::now() + pictures::REPAIR_EVERY;
         loop {
             let step = state.clone();
             let busy = match studio_core::db_pool::spawn("link previews", async move {
@@ -445,6 +447,16 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                     false
                 }
             };
+            if tokio::time::Instant::now() >= next_picture_repair {
+                next_picture_repair = tokio::time::Instant::now() + pictures::REPAIR_EVERY;
+                let step = state.clone();
+                // Not awaited: a pass waits on Slack, and previews must not wait for it.
+                studio_core::db_pool::spawn("Slack picture repair", async move {
+                    if let Err(error) = pictures::repair(&step).await {
+                        tracing::warn!(%error, "Slack picture repair pending");
+                    }
+                });
+            }
             if tokio::time::Instant::now() >= next_update_notice {
                 next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_EVERY;
                 let step = state.clone();
