@@ -214,6 +214,7 @@ export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCar
       <Activity card={card} />
     </div>
     <div className="mcp-apps-footer">
+      {actions.length > 0 && document.linkWarning && <p className="mcp-apps-prose">{document.linkWarning}</p>}
       {notice}
       <Actions actions={actions} />
     </div>
@@ -240,6 +241,7 @@ function Compact({ card, landing }: { card: DecisionCard; landing: Landing }) {
         {document.typeLabel && <span className="mcp-apps-muted">{document.typeLabel}{document.rationale && " · "}</span>}{document.rationale}
       </span></p>}
     <ChipRow card={card} landing={landing} then={context} />
+    {actions.length > 0 && document.linkWarning && <p className="mcp-apps-prose">{document.linkWarning}</p>}
     {notice}
     <Actions actions={row} byline={person && <Byline person={person} />} />
   </CardFrame>;

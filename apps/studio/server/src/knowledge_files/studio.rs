@@ -400,6 +400,7 @@ async fn document(
             found["pending"] = json!({
                 "id":pending_id,"revision":read["revision"],"content":content,
                 "rationale":read["document"]["rationale"],
+                "linkWarning":read["document"]["linkWarning"],
                 "changes":crate::thread_conversation::what_changed(current, content),
                 "reason":pending_reason(current, content),
             });

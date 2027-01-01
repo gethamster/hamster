@@ -6409,6 +6409,11 @@ async fn handle_assistant_status_shortcut(
                     }
                 }
             };
+            let detail = if item["linkWarning"].is_string() {
+                format!("{detail} · some links do not open")
+            } else {
+                detail
+            };
             rows.push(StatusTableRow {
                 title: title.to_owned(),
                 url,
