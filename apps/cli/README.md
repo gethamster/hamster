@@ -159,7 +159,7 @@ A stack created before sandbox access placed its sandboxes in the old
   Studio serves them. Studio meters each call with the stack's finite
   local budget, and sandboxes reach the model only through the lifecycle owner's
   relay to the broker, never with the credential.
-Connect Claude, Codex, Cursor, or API credentials in **Settings → Inference → Connections**.
+Connect Claude, Codex, or API credentials in **Settings → Inference → Connections**.
 For an explicitly authorized local Codex import, start the stack with
 `SYSTEM_TEAM_IMPORT_CODEX=/absolute/path/to/auth.json cargo dev up --no-open`.
 The loopback team fixture imports that file for its founder through the provider

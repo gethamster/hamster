@@ -168,6 +168,11 @@ async fn authorize(state: &AppState, user: &CurrentUser, request: &Start) -> App
         active_session(state, user).await?;
     }
     mutations::authorize_scope(state, user, &request.scope).await?;
+    if !used_for_coding(&request.library_id) {
+        return Err(AppError::Invalid(format!(
+            "{CURSOR_UNUSED} Connect Claude or Codex instead."
+        )));
+    }
     let entry = system_provider_library::entry(&request.library_id).ok_or(AppError::NotFound)?;
     let method = entry
         .methods
@@ -226,9 +231,28 @@ async fn start(
     Ok(routes::response(open(state, user, request).await?))
 }
 
+/// Why Cursor is not offered for coding while delivery does not use it.
+pub(crate) const CURSOR_UNUSED: &str = concat!(
+    studio_core::product_name!(),
+    " does not use Cursor for coding now."
+);
+
+/// Whether delivery uses the coding subscription of this library, so it is offered. A
+/// connection a member already has stays either way.
+pub(crate) fn used_for_coding(library: &str) -> bool {
+    library != "cursor" || system_identity::CURSOR_CODING
+}
+
+/// The coding subscriptions a member can connect now.
+pub(crate) fn offered() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    SUBSCRIPTIONS
+        .into_iter()
+        .filter(|(_, library, _)| used_for_coding(library))
+}
+
 /// Each coding subscription: its name in `update providers/subscription`, its library and what
 /// people call it.
-pub(crate) const SUBSCRIPTIONS: [(&str, &str, &str); 3] = [
+const SUBSCRIPTIONS: [(&str, &str, &str); 3] = [
     ("claude", "claude-code", "Claude"),
     ("codex", "codex", "Codex"),
     ("cursor", "cursor", "Cursor"),
@@ -242,14 +266,14 @@ pub(crate) fn subscription(which: &str) -> Option<(&'static str, &'static str, &
         .find(|(name, library, _)| which == *name || which == *library)
 }
 
-/// Starts Claude, Codex or Cursor sign-in for the member an agent grant already authenticated.
+/// Starts a coding subscription sign-in for the member an agent grant already authenticated.
 pub(crate) async fn start_for_member(
     state: &AppState,
     actor: Uuid,
     which: &str,
 ) -> AppResult<Value> {
     let Some((_, library_id, name)) = subscription(which) else {
-        return Err(AppError::Invalid("Choose Claude, Codex, or Cursor.".into()));
+        return Err(AppError::Invalid("Choose Claude or Codex.".into()));
     };
     open(
         state.clone(),

@@ -224,6 +224,15 @@ pub(crate) async fn with_subscription(
     readiness["codingSubscription"] = json!(!providers.is_empty());
     // Which ones, so a card asked about one provider doesn't call another one connected.
     readiness["codingSubscriptions"] = json!(providers);
+    if !crate::providers::used_for_coding("cursor") {
+        let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE owner_user_id=$1 AND library_id='cursor' AND state='active')")
+            .bind(actor)
+            .fetch_one(pool)
+            .await?;
+        if connected {
+            readiness["codingSubscriptionNote"] = json!(crate::providers::CURSOR_UNUSED);
+        }
+    }
     // Why a missing subscription can be fine: this installation offers the hosted model.
     readiness["hostedCoding"] = json!(crate::provider_models::hosted_coding());
     Ok(())
@@ -351,7 +360,7 @@ fn subscription_fallback(origin: &str) -> String {
 }
 const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this chat, send the person the Settings link instead: they choose their coding subscription and sign in there, then reply";
 /// Studio posts `setup.updated` when the sign-in connects, here or in Settings.
-const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: reuse the provider they already named, or ask which one they use (claude, codex or cursor). Never infer their coding subscription from this chat app or recommend one without being asked. Connecting always needs the person to sign in on that provider's page.Call update providers/subscription with it, and send the authorizationUrl. If it returns a userCode, send that code in the same message and tell them to enter it on that page. If codeEntry is true, ask them to paste back the code the page shows, with an ordinary text input box in the same message, or in plain text if your client cannot show input boxes. Do not use a masked, password or secret input: you must read the code to give it to update providers/subscription/code. If codeEntry is false, do not ask for a code and do not call update providers/subscription/code: read the attempt after they sign in.";
+const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: reuse the provider they already named, or ask which one they use (claude or codex). Never infer their coding subscription from this chat app or recommend one without being asked. Connecting always needs the person to sign in on that provider's page.Call update providers/subscription with it, and send the authorizationUrl. If it returns a userCode, send that code in the same message and tell them to enter it on that page. If codeEntry is true, ask them to paste back the code the page shows, with an ordinary text input box in the same message, or in plain text if your client cannot show input boxes. Do not use a masked, password or secret input: you must read the code to give it to update providers/subscription/code. If codeEntry is false, do not ask for a code and do not call update providers/subscription/code: read the attempt after they sign in.";
 
 /// Guidance with the coding-subscription sign-in step removed, verbatim, for tests of GitHub
 /// advice: that step is a separate connection with its own `userCode`, not GitHub
@@ -681,7 +690,7 @@ const OWN_SUBSCRIPTION_ONLY: &str = concat!(
 const HOSTED_CODING_OPTIONAL: &str = concat!(
     "Coding sessions run on ",
     studio_core::product_name!(),
-    "'s hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps). During initial onboarding, wait until setup finishes before mentioning this so each setup turn asks only one question."
+    "'s hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude or Codex coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps). During initial onboarding, wait until setup finishes before mentioning this so each setup turn asks only one question."
 );
 const TEAM_AND_FIRST_TASK_HOSTED: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. During initial onboarding, ask one setup question per turn and wait for the person's answer before moving on; save the teammate invite and first-task offer for after setup finishes.";
 const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and decisions on it. During initial onboarding, ask one setup question per turn and wait for the person's answer before moving on; save the teammate invite and first-task offer for after setup finishes.";
@@ -796,6 +805,11 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool, car
         }
         next.push_str(&source_next(readiness, admin, manages, url, hosted, card));
     }
+    if let Some(note) = readiness["codingSubscriptionNote"].as_str() {
+        next.push_str(&format!(
+            " Tell the person once: {note} Their connection stays."
+        ));
+    }
     if optional_mention {
         next.push(' ');
         next.push_str(HOSTED_CODING_OPTIONAL);
@@ -824,7 +838,7 @@ const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the 
 /// path: its route takes no such query.
 pub(crate) const SIGN_IN_BY_CARD: &str = "signInByCard";
 /// The subscription step on a card host: which provider, without starting its sign-in.
-const SUBSCRIPTION_CHOICE: &str = "To run a coding session, the person connects their own coding subscription: reuse the provider they already named, or ask which one they use (claude, codex or cursor). Never infer their coding subscription from this chat app or recommend one without being asked.";
+const SUBSCRIPTION_CHOICE: &str = "To run a coding session, the person connects their own coding subscription: reuse the provider they already named, or ask which one they use (claude or codex). Never infer their coding subscription from this chat app or recommend one without being asked.";
 
 /// A card host's sign-in step for `service`, in place of the `update` call that starts it.
 pub(crate) fn card_sign_in(service: &str) -> String {
@@ -1445,7 +1459,7 @@ mod tests {
         let next = done["nextStep"].as_str().unwrap();
         assert!(next.starts_with(DONE_STEP), "{next}");
         assert!(next.ends_with(HOSTED_CODING_OPTIONAL), "{next}");
-        assert_eq!(next.matches("Claude, Codex or Cursor").count(), 1, "{next}");
+        assert_eq!(next.matches("Claude or Codex").count(), 1, "{next}");
         for forbidden in [
             SUBSCRIPTION_IN_CHAT,
             SUBSCRIPTION_FIRST,

@@ -77,7 +77,8 @@ pub(crate) async fn settings_for(
         })
         .collect::<AppResult<_>>()?;
     // Connected providers that cannot serve Studio's agent, so Models can say why they are missing.
-    let unusable:Vec<_>=other.iter().filter_map(|row|{let entry=system_provider_library::entry(&row.get::<String,_>("library_id"))?;Some(json!({"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"category":entry.category}))}).collect();
+    // The notice says a subscription runs as a coding tool, so one that does not is left out.
+    let unusable:Vec<_>=other.iter().filter(|row|crate::providers::used_for_coding(&row.get::<String,_>("library_id"))).filter_map(|row|{let entry=system_provider_library::entry(&row.get::<String,_>("library_id"))?;Some(json!({"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"category":entry.category}))}).collect();
     // A Delivery row saved before the job was removed is never read, so it is not shown.
     let rows=sqlx::query("SELECT role,scope,connection_id,model_id FROM provider_model_defaults WHERE tenant_id=$1 AND role<>'delivery' AND (scope='instance' OR owner_user_id=$2)")
         .bind(tenant()?).bind(user).fetch_all(&state.pool).await?;
@@ -103,8 +104,12 @@ pub(crate) async fn settings_for(
             .bind(user)
             .fetch_one(&state.pool)
             .await?;
+    let coding_agent_note = coding_agent
+        .as_deref()
+        .filter(|agent| !crate::providers::used_for_coding(agent))
+        .map(|_| crate::providers::CURSOR_UNUSED);
     let has_model = chief_has_model(&state.pool).await?;
-    let mut payload = json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":has_model,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?});
+    let mut payload = json!({"codingAgent":coding_agent,"codingAgentNote":coding_agent_note,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":has_model,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?});
     if !has_model && !can_manage_instance {
         payload["administrators"] = json!(model_administrators(&state.pool, user).await?);
     }
@@ -213,11 +218,10 @@ async fn save_coding_agent_route(
     Json(input): Json<SaveCodingAgent>,
 ) -> AppResult<Response> {
     if let Some(name) = &input.coding_agent
-        && !crate::team_work::CODING_AGENTS.contains(&name.as_str())
+        && !(crate::team_work::CODING_AGENTS.contains(&name.as_str())
+            && crate::providers::used_for_coding(name))
     {
-        return Err(invalid(
-            "Choose Claude Code, Codex or Cursor, or Automatic.",
-        ));
+        return Err(invalid("Choose Claude Code or Codex, or Automatic."));
     }
     sqlx::query("UPDATE users SET preferred_coding_agent=$2 WHERE id=$1")
         .bind(user.user_id)

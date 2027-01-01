@@ -568,7 +568,39 @@ impl Graph {
             summary["term"] = term_json(term);
             summary["term"]["relations"] = self.relations(term);
         }
+        if let Some(warning) = self.link_warning(id) {
+            summary["linkWarning"] = json!(warning);
+        }
         summary
+    }
+
+    /// The links of a proposal that open no document this reader can see, as one sentence to
+    /// show beside Accept. It never stops the decision.
+    pub fn link_warning(&self, id: Uuid) -> Option<String> {
+        if self.standing(id) != "proposed" {
+            return None;
+        }
+        let targets: BTreeSet<&str> = self
+            .dangling
+            .iter()
+            // Nobody looked at an address outside Hamster, so it is not called broken.
+            .filter(|d| d.0 == id && !d.2.contains("://"))
+            .map(|d| d.2.as_str())
+            .collect();
+        let count = targets.len();
+        let shown: Vec<&str> = targets.into_iter().take(3).collect();
+        let more = count - shown.len();
+        let says = match count {
+            0 => return None,
+            1 => "1 link in this document does not open".to_owned(),
+            _ => format!("{count} links in this document do not open"),
+        };
+        let more = if more == 0 {
+            String::new()
+        } else {
+            format!(" and {more} more")
+        };
+        Some(format!("{says}: {}{more}.", shown.join(", ")))
     }
 
     /// A term's relations as readers see them: each other term of this project by its

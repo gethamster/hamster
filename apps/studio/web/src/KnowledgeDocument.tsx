@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { FileCheck2, History, MessageSquareText, X } from "lucide-react";
+import { FileCheck2, History, MessageSquareText, TriangleAlert, X } from "lucide-react";
 import { KnowledgeVersions, VersionDiff, versionLabel } from "./KnowledgeVersions";
 import { knowledgeUrl } from "./navigation.mjs";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
@@ -71,6 +71,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
   }, [view, currentUserId]);
   const settled = settledLine(view, currentUserId);
   const settledHere = decidedElsewhere(opened.current, view, currentUserId);
+  const linkWarning = !settledHere && (decidable || (pending && view.canDecide)) && (pending ?? view.document).linkWarning;
   const messageId = useId();
   const missingField = draft.missing && (draft.title.trim() ? "content" : "title");
   const unsaved = draft.title !== (view.document.title || "") || draft.content !== splitFrontmatter(view.document.content).body;
@@ -160,6 +161,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       </ItemGroup></>}
     </div>
     {section === "document" && notice && !settled && <p role="status" className="mt-3 text-sm text-muted-foreground">{notice}</p>}
+    {section === "document" && linkWarning && <p role="status" className="mt-3 flex gap-2 text-sm wrap-anywhere"><TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />{linkWarning}</p>}
     {section === "document" && <DocumentReviewActions
       key={pending?.id ?? view.document.standing} accepted={accepted && !pending && !settledHere}
       canDecide={!settledHere && (decidable || accepted || (!!pending && view.canDecide))}

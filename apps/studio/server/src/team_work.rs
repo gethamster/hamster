@@ -182,7 +182,7 @@ pub(crate) fn coding_agent(args: &Value) -> AppResult<Option<&str>> {
         None => Ok(None),
         Some(Value::String(name)) if CODING_AGENTS.contains(&name.as_str()) => Ok(Some(name)),
         Some(_) => Err(AppError::Invalid(
-            "codingAgent must be claude, codex or cursor.".into(),
+            "codingAgent must be claude or codex.".into(),
         )),
     }
 }

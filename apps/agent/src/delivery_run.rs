@@ -654,11 +654,9 @@ fn also(harness: Harness) -> String {
     }
 }
 
-/// Whether delivery may start Cursor sessions. Off since Foundry, November 2026: every Cursor
-/// start in a thread sandbox failed with "Start coding provider: Permission denied", and a
-/// connected Cursor was chosen before the built-in session. Claude and Codex come first in
-/// [`Effects::connected`] in any case; turn this on again once a thread runs Cursor end to end.
-const CURSOR_ON: bool = false;
+/// Whether delivery may start Cursor sessions, the switch Studio's offer follows too. Claude and
+/// Codex come first in [`Effects::connected`] in any case.
+const CURSOR_ON: bool = system_identity::CURSOR_CODING;
 
 /// The harness of a new session: the connected one the request names, or the first the member has
 /// connected, the built-in coding session last (`connected` lists it last when Studio offers
@@ -678,12 +676,13 @@ fn no_harness() -> Value {
     )
 }
 
-/// A coding agent a status field names. Only the three subscriptions can be chosen, and a
-/// value this release does not know is ignored.
+/// A coding agent a status field names. Only the subscriptions in use can be chosen, so no
+/// round waits for Cursor while it is off; a value this release does not know is ignored.
 fn coding_agent(status: &Value, field: &str) -> Option<Harness> {
     serde_json::from_value(status[field].clone())
         .ok()
         .filter(|harness| *harness != Harness::Native)
+        .filter(|harness| CURSOR_ON || *harness != Harness::Cursor)
 }
 
 /// Puts the member's preferred coding agent first when it is connected. The others keep
