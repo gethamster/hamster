@@ -521,8 +521,11 @@ pub(crate) trait Effects: Send + Sync {
     async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf>;
     /// Whether the checkout has `commit` anywhere in its history.
     async fn has_commit(&self, checkout: &Path, commit: &str) -> bool;
-    /// The commit `checkout` is at.
-    async fn head(&self, checkout: &Path) -> anyhow::Result<String>;
+    /// The commit `checkout` is at, and its branch unless it is detached.
+    async fn head(&self, checkout: &Path) -> anyhow::Result<(String, Option<String>)>;
+    /// The thread's own pushed branch, when it has work the base does not and `checkout` is
+    /// somewhere else.
+    async fn left_branch(&self, checkout: &Path) -> anyhow::Result<Option<String>>;
     /// Whether `base` of `checkout`'s remote already has everything the checkout is at.
     async fn already_merged(&self, checkout: &Path, base: Option<&str>) -> bool;
     /// The local application, when the thread works on one and has no repository.
@@ -2321,8 +2324,14 @@ struct HeldConflict {
     conflicts: Vec<String>,
 }
 
+/// Code that is not in review: what the thread says, and what the delivery agent is told.
+struct Unsent {
+    thread: String,
+    agent: String,
+}
+
 struct RaiseOutcome {
-    changes: Result<Vec<Value>, String>,
+    changes: Result<Vec<Value>, Unsent>,
     conflicts: Vec<HeldConflict>,
     /// Studio's evidence check of each raised (or deferred) change that has fewer items than its
     /// files need (`evidenceCheck`; absent from an older Studio, which never asks).
@@ -2357,7 +2366,7 @@ fn fallback_pr_title(report: &Report) -> String {
 async fn raise<E: Effects>(
     effects: &E,
     report: &Report,
-    offered: Result<Vec<Repository>, String>,
+    offered: Result<Vec<Repository>, Unsent>,
     description: &str,
     progress: &Progress,
     defer_evidence: bool,
@@ -2400,17 +2409,16 @@ async fn raise<E: Effects>(
             repository.directory.as_deref() == Some(directory)
                 || repository.full_name.rsplit('/').next() == Some(directory)
         }) else {
-            problems.push(format!(
-                "{directory} is not a checkout of the project's repositories"
-            ));
+            let why = format!("{directory} is not a checkout of the project's repositories");
+            problems.push(Unsent {
+                thread: why.clone(),
+                agent: why,
+            });
             continue;
         };
         if delivered.commit.is_empty() {
-            problems.push(not_raised(
-                repository,
-                delivered,
-                "its commit could not be read",
-            ));
+            let why = "its commit could not be read";
+            problems.push(not_raised(repository, delivered, why, why));
             continue;
         }
         let is_github = repository.provider.as_deref() == Some("github");
@@ -2485,16 +2493,16 @@ async fn raise<E: Effects>(
                                         "state": adopted["state"],
                                     }));
                                 }
-                                Err(error) => problems.push(not_raised(
-                                    repository,
-                                    delivered,
-                                    &refused_because(&error, "changes"),
-                                )),
+                                Err(error) => {
+                                    problems.push(refused(repository, delivered, &error));
+                                }
                             }
                         }
-                        Err(error) => problems.push(format!(
-                            "{} pull request was not opened: {error:#}",
-                            repository.full_name
+                        Err(error) => problems.push(not_raised(
+                            repository,
+                            delivered,
+                            NO_PULL_REQUEST,
+                            &format!("{error:#}"),
                         )),
                     }
                     continue;
@@ -2535,32 +2543,35 @@ async fn raise<E: Effects>(
                 raised.push(json!({"repository": repository.full_name,
                     "changeId": change["changeId"], "state": change["state"]}));
             }
-            Err(error) if is_github && is_bad_request(&error) => {
-                // An older Studio rejects GitHub fields on `team.source.submit` with 400:
-                // fall back to `gh pr create` post-check/post-evidence when no PR URL is set yet.
-                if delivered
-                    .pull_request
-                    .as_deref()
-                    .map(str::trim)
-                    .is_none_or(str::is_empty)
-                {
-                    let base = repository
-                        .base_branch
+            // An older Studio rejects GitHub fields on `team.source.submit` with 400:
+            // fall back to `gh pr create` post-check/post-evidence when no PR URL is set yet.
+            Err(error)
+                if is_github
+                    && is_bad_request(&error)
+                    && delivered
+                        .pull_request
                         .as_deref()
                         .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("main");
-                    let pr_title = fallback_pr_title(report);
-                    match effects
-                        .open_github_pr(Path::new(&delivered.path), base, &pr_title, description)
-                        .await
-                    {
-                        Ok(pr_url) => pull_requests.push((repo_index, pr_url)),
-                        Err(gh_error) => problems.push(format!(
-                            "{} pull request was not opened: {gh_error:#}",
-                            repository.full_name
-                        )),
-                    }
+                        .is_none_or(str::is_empty) =>
+            {
+                let base = repository
+                    .base_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("main");
+                let pr_title = fallback_pr_title(report);
+                match effects
+                    .open_github_pr(Path::new(&delivered.path), base, &pr_title, description)
+                    .await
+                {
+                    Ok(pr_url) => pull_requests.push((repo_index, pr_url)),
+                    Err(gh_error) => problems.push(not_raised(
+                        repository,
+                        delivered,
+                        NO_PULL_REQUEST,
+                        &format!("{gh_error:#}"),
+                    )),
                 }
             }
             // A repository the work read, or one whose change is merged, has nothing to review.
@@ -2571,16 +2582,27 @@ async fn raise<E: Effects>(
                         repository.base_branch.as_deref(),
                     )
                     .await => {}
-            Err(error) => problems.push(not_raised(
-                repository,
-                delivered,
-                &refused_because(&error, "changes"),
-            )),
+            Err(error) => problems.push(refused(repository, delivered, &error)),
         }
     }
     let changes = match problems.is_empty() {
         true => Ok(raised),
-        false => Err(problems.join("; ")),
+        false => {
+            let what = match raised.is_empty() {
+                true => "The code",
+                false => "Part of the code",
+            };
+            let join = |text: fn(&Unsent) -> &str| {
+                format!(
+                    "{what} was not sent for review: {}",
+                    problems.iter().map(text).collect::<Vec<_>>().join("; ")
+                )
+            };
+            Err(Unsent {
+                thread: join(|problem| &problem.thread),
+                agent: join(|problem| &problem.agent),
+            })
+        }
     };
     RaiseOutcome {
         changes,
@@ -2593,21 +2615,36 @@ async fn raise<E: Effects>(
 /// What the delivery agent does once the work is complete; what else to tell the member follows.
 const COMPLETE: &str = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.";
 
-/// Why a repository's pushed work is not in review, and how a person puts it there. Finished
-/// work without a change in review takes no message, so a message is not the way.
-fn not_raised(repository: &Repository, delivered: &Delivered, why: &str) -> String {
-    let send = match repository.provider.as_deref() {
-        Some("github") => format!(
-            "open a pull request for {} on GitHub",
+/// What the thread says when GitHub did not take the pull request; the cause can be technical.
+const NO_PULL_REQUEST: &str = "the pull request could not be opened";
+
+/// Why a repository's pushed work is not in review: `why` for the thread, `detail` for the agent.
+fn not_raised(repository: &Repository, delivered: &Delivered, why: &str, detail: &str) -> Unsent {
+    let say = |why: &str| {
+        format!(
+            "{}: {}. The code is on branch {}",
+            repository.full_name,
+            why.trim().trim_end_matches('.'),
             delivered.branch.trim()
-        ),
-        _ => "choose Send for review beside this thread under Done in the Threads list".to_owned(),
+        )
     };
-    format!(
-        "{} was not raised: {}. Its commits are pushed; to send them, {send}",
-        repository.full_name,
-        cut(why.trim().trim_end_matches('.'), 400)
-    )
+    tracing::warn!(repository = %repository.full_name, reason = %detail, "delivered code was not sent for review");
+    Unsent {
+        thread: say(cut(why, 400)),
+        agent: say(detail),
+    }
+}
+
+/// [`not_raised`] for Studio's answer `error`. The thread gets Studio's own reason, and no
+/// error text when Studio gave none.
+fn refused(repository: &Repository, delivered: &Delivered, error: &anyhow::Error) -> Unsent {
+    match error.downcast_ref::<crate::client::CapabilityError>() {
+        Some(refused) => not_raised(repository, delivered, refused.reason(), &refused.message),
+        None => {
+            let why = "Studio did not answer";
+            not_raised(repository, delivered, why, &format!("{why}: {error:#}"))
+        }
+    }
 }
 
 /// Whether Studio's evidence check names fewer items than the change's files need. A stated
@@ -2714,14 +2751,21 @@ fn raisable(report: &Report) -> Vec<(usize, &Delivered)> {
 
 /// The project's repositories the raised change needs, listed while the work still runs:
 /// Studio lists them only to running work.
-async fn offered<E: Effects>(effects: &E, report: &Report) -> Result<Vec<Repository>, String> {
+async fn offered<E: Effects>(effects: &E, report: &Report) -> Result<Vec<Repository>, Unsent> {
     if raisable(report).is_empty() {
         return Ok(Vec::new());
     }
     effects
         .repositories()
         .await
-        .map_err(|error| format!("the project's repositories could not be listed: {error:#}"))
+        .map_err(|error| {
+            tracing::warn!(error = %format!("{error:#}"), "the repositories of a finished delivery were not listed");
+            let what = "The code was not sent for review: the project's repositories could not be listed";
+            Unsent {
+                thread: what.into(),
+                agent: format!("{what}: {error:#}"),
+            }
+        })
 }
 
 /// What follows a turn of the session that stopped in `state`.
@@ -2924,16 +2968,42 @@ async fn after<E: Effects>(
         let problem = format!("The work cannot be completed yet: {error:#}.");
         return Ok(fix(effects, progress, "The work is not published yet", problem).await);
     }
-    // The commit comes from the checkout, never from the report: a model writes that one.
+    for delivered in raisable(&report)
+        .into_iter()
+        .map(|(_, delivered)| delivered)
+    {
+        let (what, problem) = match effects.left_branch(Path::new(&delivered.path)).await {
+            Ok(None) => continue,
+            Ok(Some(branch)) => (
+                "The checkout is not on this thread's branch",
+                format!(
+                    "The checkout {} is not on this thread's branch {branch}, which has pushed work that \
+                 is not on the base branch. The checks ran without that work. Switch to {branch}. \
+                 If the base branch already has all of it, leave this repository out of the report.",
+                    delivered.path
+                ),
+            ),
+            Err(error) => (
+                "The work is not published yet",
+                format!("The work cannot be completed yet: {error:#}."),
+            ),
+        };
+        return Ok(fix(effects, progress, what, problem).await);
+    }
+    // The commit and branch come from the checkout, never from the report: a model writes those.
     // Local stack, 31 December 2026, thread e963833a: the report had the first 7 characters
     // right and made up the rest, so Studio refused the change and finished work stayed unsent.
     for delivered in &mut report.repositories {
         if Path::new(&delivered.path).starts_with(REPOSITORIES) {
-            delivered.commit = effects
+            let (commit, branch) = effects
                 .head(Path::new(&delivered.path))
                 .await
                 .inspect_err(|error| tracing::warn!(%error, "A delivered commit was not read"))
                 .unwrap_or_default();
+            delivered.commit = commit;
+            if let Some(branch) = branch {
+                delivered.branch = branch;
+            }
         }
     }
     // Staging, 16 November 2026, thread 7a970964: a member wrote "hold off, use SQLite" while
@@ -3029,14 +3099,11 @@ async fn after<E: Effects>(
     }
     // Build summary and status-card repositories AFTER raise() merges any newly opened PR URL
     // so summary, status["pullRequest"], and post-completion screenshot publishing all see it.
-    if let Err(problem) = &raised.changes {
+    if let Err(unsent) = &raised.changes {
         // First, so that no one reads finished work that waits for a review nobody was asked for.
-        report.summary = format!(
-            "The code was not sent for review: {problem}.\n\n{}",
-            report.summary.trim()
-        );
+        report.summary = format!("{}.\n\n{}", unsent.thread, report.summary.trim());
         next = format!(
-            "The checks passed, but the code was not sent for review: changeProblem says why and how to send it. Do not call the work complete. Suspend with knowledge_files action suspend, then tell the member this first.{}",
+            "The checks passed, but the code was not sent for review: changeProblem says why. Do not call the work complete. Suspend with knowledge_files action suspend, then tell the member this first.{}",
             next.strip_prefix(COMPLETE).unwrap_or_default()
         );
     }
@@ -3060,7 +3127,7 @@ async fn after<E: Effects>(
             match raised {
                 Ok(changes) if !changes.is_empty() => done["changes"] = json!(changes),
                 Ok(_) => {}
-                Err(problem) => done["changeProblem"] = json!(problem),
+                Err(unsent) => done["changeProblem"] = json!(unsent.agent),
             }
             if !unattached.is_empty() {
                 done["unattachedScreenshots"] = json!(unattached);
@@ -3458,8 +3525,18 @@ impl Effects for Sandbox {
         crate::source_checkout::has_commit(checkout, commit).await
     }
 
-    async fn head(&self, checkout: &Path) -> anyhow::Result<String> {
-        crate::source_checkout::head(checkout).await
+    async fn head(&self, checkout: &Path) -> anyhow::Result<(String, Option<String>)> {
+        Ok((
+            crate::source_checkout::head(checkout).await?,
+            crate::source_checkout::branch(checkout).await,
+        ))
+    }
+
+    async fn left_branch(&self, checkout: &Path) -> anyhow::Result<Option<String>> {
+        match crate::minion::binding()?.and_then(|binding| binding.thread_id) {
+            Some(thread) => crate::source_checkout::left_branch(checkout, thread).await,
+            None => Ok(None),
+        }
     }
 
     async fn already_merged(&self, checkout: &Path, base: Option<&str>) -> bool {

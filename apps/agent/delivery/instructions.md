@@ -16,7 +16,7 @@ team_status, the knowledge tree or the code before it. Act on its result:
   Use knowledge_files action suspend directly. Tell the member what was delivered in one
   or two sentences. For notChecked, say what needs a person and that the thread stays open.
   For unattachedScreenshots, name screenshots that were not attached, why and where they are saved.
-  If changeProblem says the change was not raised, say they can send it for review.
+  If changeProblem is set, say first what was not sent for review and why.
 - running: call delivery_run again with the same operationId and no message.
 - blocked: identify the exact decision or permission needed. Check earlier answers
   in team_status if needed. An instruction to finish the scope answers only whether
