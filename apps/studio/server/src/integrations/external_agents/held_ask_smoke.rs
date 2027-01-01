@@ -916,11 +916,14 @@ async fn postgres_an_ask_whose_turn_ended_without_an_answer_fails() -> anyhow::R
             .scripted
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let waiting = json!({"type":"session.waiting","data":{"wait":"next-user-message"}});
-        for (nth, end, code) in [
-            (1, "turn.completed", "model_reply_empty"),
-            (2, "turn.cancelled", "turn_stopped"),
+        let line = "I found two limits. Let me check the third.";
+        for (nth, wrote, end, code) in [
+            (1, None, "turn.completed", "model_reply_empty"),
+            (2, None, "turn.cancelled", "turn_stopped"),
+            (3, Some(line), "turn.completed", "model_reply_empty"),
+            (4, Some(line), "turn.cancelled", "turn_stopped"),
         ] {
-            let asked = accepted(setup.create(end).await);
+            let asked = accepted(setup.create(&format!("{end}-{nth}")).await);
             let id = &asked["invocationId"];
             let session =
                 tokio::time::timeout(Duration::from_secs(5), received(&setup.harness, nth)).await?;
@@ -929,6 +932,9 @@ async fn postgres_an_ask_whose_turn_ended_without_an_answer_fails() -> anyhow::R
                 .bind(format!("agent-send:{}", id.as_str().unwrap()))
                 .execute(&mut *cancelling)
                 .await?;
+            if let Some(text) = wrote {
+                setup.harness.emit(&session, json!({"type":"message.completed","data":{"message":text,"finishReason":"tool-calls"}}));
+            }
             setup.harness.emit(&session, json!({"type":end}));
             setup.harness.emit(&session, waiting.clone());
             assert_eq!(setup.read(id).await?["status"], "working");
@@ -937,7 +943,8 @@ async fn postgres_an_ask_whose_turn_ended_without_an_answer_fails() -> anyhow::R
             assert_eq!(failed["status"], "failed", "{failed}");
             assert_eq!(failed["error"]["failure"]["code"], code, "{failed}");
             assert!(failed["error"]["recovery"].is_string(), "{failed}");
-            assert!(failed.get("result").is_none(), "{failed}");
+            // What it wrote on the way is shown with the reason.
+            assert_eq!(failed["result"]["text"].as_str(), wrote, "{failed}");
         }
         setup.server.abort();
         Ok(())

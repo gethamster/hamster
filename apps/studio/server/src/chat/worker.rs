@@ -5230,6 +5230,14 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 result["modelFallback"]["text"].as_str(),
                 offer.as_ref(),
             );
+            // What it wrote before it ended without an answer.
+            let text = match result["result"]["text"].as_str() {
+                Some(wrote) => format!(
+                    "{}\n\n{text}",
+                    bounded_answer(wrote, state.config.origin(), invocation)
+                ),
+                None => text,
+            };
             let posted = ask
                 .post_once_with(
                     state,

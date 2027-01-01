@@ -722,9 +722,11 @@ fn written(event: &Value) -> Option<&str> {
 }
 
 /// How the turn of an ask that waits for its next message ended; `None` when it did not end but
-/// waits for a person. A question splits the turn into runs, each up to a `session.waiting`, and
-/// a finished task can add a run after the answer. The answer is the last text of a run that
-/// ended by itself. The harness marks text before a tool call `tool-calls`: that is no answer.
+/// waits for a person. The turn is read in runs, each up to a `session.waiting`: a finished task
+/// can add one after the answer. A question keeps its run open, so a run counts from its last
+/// answered question. The answer is the last text of a run that ended. The harness marks text
+/// before a tool call `tool-calls`: that is no answer. It completes only whole texts, so a
+/// `stop` text is the answer also when the turn was stopped right after it.
 fn ending(turn: &[Value]) -> Option<Ending<'_>> {
     let has = |run: &[Value], kinds: &[&str]| {
         run.iter()
@@ -738,6 +740,10 @@ fn ending(turn: &[Value]) -> Option<Ending<'_>> {
     };
     let runs: Vec<&[Value]> = turn
         .split(|e| e["type"] == "session.waiting")
+        .map(|run| {
+            let resolved = run.iter().rposition(|e| e["type"] == "input.resolved");
+            &run[resolved.map_or(0, |at| at + 1)..]
+        })
         .filter(|run| !run.is_empty())
         .collect();
     let last = runs.last()?;
@@ -747,14 +753,18 @@ fn ending(turn: &[Value]) -> Option<Ending<'_>> {
     let answer = runs
         .iter()
         .rev()
-        .filter(|run| finished(run))
+        .filter(|run| finished(run) || stopped(run))
         .find_map(|run| {
-            run.iter()
+            let mut said = run
+                .iter()
                 .rev()
-                .find(|e| {
-                    e["type"] == "message.completed" && e["data"]["finishReason"] != "tool-calls"
-                })
-                .and_then(written)
+                .filter(|e| e["type"] == "message.completed");
+            if stopped(run) {
+                said.next().filter(|e| e["data"]["finishReason"] == "stop")
+            } else {
+                said.find(|e| e["data"]["finishReason"] != "tool-calls")
+            }
+            .and_then(written)
         });
     Some(match answer {
         Some(text) => Ending::Answered(text),
@@ -1675,6 +1685,12 @@ async fn invocation_with(
             };
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
+            }
+            // It ended without an answer: what it wrote on the way is shown with the reason.
+            if TurnFailure::latest(events).is_none()
+                && let Some(text) = events.iter().rev().find_map(written)
+            {
+                value["result"] = result(json!(text), state.config.origin());
             }
             let _ = crate::provider_models::fallback::attach_to_failed_ask(
                 state,
@@ -3282,7 +3298,10 @@ mod tests {
             vec![&received, &completed, &waiting],
             vec![&received, &nothing, &completed, &waiting],
             vec![&received, &line, &completed, &waiting],
-            // The person answered a question, then the turn said nothing.
+            // The person answered a question, which kept the turn open, then it said nothing.
+            vec![&received, &asked, &resolved, &completed, &waiting],
+            vec![&received, &line, &asked, &resolved, &completed, &waiting],
+            // The same, where the question ended the turn.
             vec![
                 &received, &line, &asked, &completed, &waiting, &resolved, &completed, &waiting,
             ],
@@ -3307,6 +3326,22 @@ mod tests {
         assert_eq!(
             reads(&[&received, &line, &answer, &completed, &waiting]),
             answered
+        );
+        assert_eq!(
+            reads(&[
+                &received, &line, &asked, &resolved, &answer, &completed, &waiting
+            ]),
+            answered
+        );
+        // Stopped after its whole answer was written.
+        assert_eq!(
+            reads(&[&received, &line, &answer, &cancelled, &waiting]),
+            answered
+        );
+        // A second question still waits after the first is answered.
+        assert_eq!(
+            reads(&[&received, &asked, &resolved, &asked, &completed, &waiting]),
+            ("working", None)
         );
         // A later turn of the same ask that had nothing to add leaves the answer.
         assert_eq!(

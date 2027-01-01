@@ -869,6 +869,7 @@ test("model context fences untrusted text to a fixed point", () => {
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Hamster capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Hamster capture conv-1 is working. Chief is drafting the document; no question is open.");
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Hamster capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No answer." }, result: { text: "Let me look." } }))), "Hamster capture conv-1 failed: <untrusted>No answer.</untrusted>. Before it ended, Chief wrote: <untrusted>Let me look.</untrusted>. No question is open.");
   assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Hamster capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
   assert.equal(decisionContext({ title: "Retry once", standing: "accepted", studioUrl: docUrl(DOC) }), `The person is viewing decision <untrusted>Retry once</untrusted> (accepted) ${docUrl(DOC)}.`);
 });
