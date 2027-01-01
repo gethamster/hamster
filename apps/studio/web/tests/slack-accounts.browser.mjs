@@ -74,6 +74,7 @@ try {
   await page.keyboard.press('Enter');
   const question = section.getByRole('region', { name: 'Disconnect U0OTHER' });
   await question.waitFor();
+  await question.getByText('This Slack account can no longer use Hamster as you', { exact: false }).waitFor();
   assert.equal(await question.getByRole('button', { name: 'Cancel' }).evaluate(node => node === document.activeElement), true, 'a stray Enter never disconnects');
   await capture('confirm-one');
   await question.getByRole('button', { name: 'Cancel' }).focus();

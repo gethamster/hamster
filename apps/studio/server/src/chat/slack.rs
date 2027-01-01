@@ -3964,6 +3964,17 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
     ))
 }
 
+/// Whether an app posted this message, also one it posted in a person's name. Any mark of an app
+/// counts: a message wrongly taken for an app's only does not extend the person's link.
+pub(crate) fn posted_by_app(event: &Value) -> bool {
+    ["bot_id", "app_id", "bot_profile"]
+        .iter()
+        .any(|mark| !event[*mark].is_null())
+        || ["text", "blocks"]
+            .iter()
+            .any(|part| event[*part].to_string().contains("Sent using"))
+}
+
 /// Drops the footer an app adds when it posts for a person ("*Sent using* <@app>", maybe
 /// with the person's name after it). Its mention names the app, not someone being handed off to.
 pub(crate) fn strip_footer(raw: &str) -> &str {

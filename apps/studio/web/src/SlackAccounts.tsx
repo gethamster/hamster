@@ -49,18 +49,19 @@ export function SlackAccounts({ orgId, userId, onChanged }: { orgId: string; use
 
   if (error && !accounts) return <SettingsStatus label={userMessage(error)} />;
   if (!accounts?.length) return null;
-  const consequence = `${PRODUCT_NAME} stops answering as you in Slack, and work started from Slack stops. To use ${PRODUCT_NAME} in Slack again, you link it again.`;
+  const allConsequence = `${PRODUCT_NAME} stops answering as you in Slack, and work started from Slack stops. To use ${PRODUCT_NAME} in Slack again, you link it again.`;
+  const oneConsequence = `This Slack account can no longer use ${PRODUCT_NAME} as you, and work started from it stops. To use it again, you link it again.`;
   return <div ref={heading} tabIndex={-1} className="outline-none">
     <SettingsSection label="Linked Slack accounts" description={`Each of these can ask, comment and approve in Slack as you. If you don’t know one, disconnect it.`}
       actions={accounts.length > 1 && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={event => ask('all', event.currentTarget)}>Disconnect all</Button>}>
       {asking === 'all' && <div className="rounded-panel border border-destructive/40 bg-surface-control p-4">
-        <ConfirmInline label="Disconnect all Slack accounts" message={`Disconnect all ${accounts.length} Slack accounts? ${consequence}`}
+        <ConfirmInline label="Disconnect all Slack accounts" message={`Disconnect all ${accounts.length} Slack accounts? ${allConsequence}`}
           confirmLabel="Disconnect all" busy={busy} onCancel={close} onConfirm={() => void disconnect()} />
       </div>}
       <DividedList card>{accounts.map(account => <DetailRow key={account.id} title={nameOf(account)}
         meta={[account.name && `Slack user ${account.userId}`, `Linked ${shortDate(account.linkedAt)}`].filter(Boolean).join(' · ')}
         actions={<Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`Disconnect ${nameOf(account)}`} onClick={event => ask(account.id, event.currentTarget)}>Disconnect</Button>}
-        panel={asking === account.id && <ConfirmInline label={`Disconnect ${nameOf(account)}`} message={`Disconnect ${nameOf(account)}? ${consequence}`}
+        panel={asking === account.id && <ConfirmInline label={`Disconnect ${nameOf(account)}`} message={`Disconnect ${nameOf(account)}? ${oneConsequence}`}
           confirmLabel="Disconnect" busy={busy} onCancel={close} onConfirm={() => void disconnect(account.id)} />} />)}</DividedList>
     </SettingsSection>
   </div>;

@@ -163,15 +163,29 @@ impl Stack {
 
     /// Posts `body` as Slack does, signed `ago` seconds ago with `secret`.
     async fn send(&self, route: &str, body: String, secret: &str, ago: i64) -> StatusCode {
+        self.deliver(route, body, secret, ago, false).await
+    }
+
+    /// As [`Self::send`]; `again` marks it as Slack marks a request it repeats.
+    async fn deliver(
+        &self,
+        route: &str,
+        body: String,
+        secret: &str,
+        ago: i64,
+        again: bool,
+    ) -> StatusCode {
         let at = (chrono::Utc::now().timestamp() - ago).to_string();
         let signature =
             crate::chat::slack::verify::sign(secret.as_bytes(), &at, body.as_bytes()).unwrap();
-        let request =
+        let mut request =
             axum::http::Request::post(format!("/api/v1/chat/slack/{route}/{}", self.member.org_id))
                 .header("x-slack-request-timestamp", at)
-                .header("x-slack-signature", signature)
-                .body(axum::body::Body::from(body))
-                .unwrap();
+                .header("x-slack-signature", signature);
+        if again {
+            request = request.header("x-slack-retry-num", "1");
+        }
+        let request = request.body(axum::body::Body::from(body)).unwrap();
         crate::chat::ingress::router()
             .with_state(self.state.clone())
             .oneshot(request)
@@ -341,6 +355,27 @@ async fn postgres_only_what_a_person_does_extends_a_link() -> anyhow::Result<()>
         ] {
             stack.event("T1", event).await;
         }
+        // An app that writes in the person's name is answered, but it is not the person's use.
+        let stored = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_events").fetch_one(&pool);
+        for (mark, value) in [
+            ("app_id", json!("A1")),
+            ("bot_profile", json!({"id":"B1","app_id":"A1","name":"Claude"})),
+            ("text", json!("hello *Sent using* <@U0APP|Claude>")),
+            ("blocks", json!([{"type":"context","elements":[{"type":"mrkdwn","text":"*Sent using* <@U0APP>"}]}])),
+        ] {
+            let before = stored().await?;
+            for mut event in [
+                direct_message(),
+                json!({"type":"app_mention","channel":"C1","user":"U1","text":"<@UBOT> hi","ts":"1700000000.000500"}),
+            ] {
+                event[mark] = value.clone();
+                if mark == "text" && event["type"] == "app_mention" {
+                    event["text"] = json!("<@UBOT> hi *Sent using* <@U0APP|Claude>");
+                }
+                assert_eq!(stack.event("T1", event).await, StatusCode::OK, "{mark}");
+            }
+            assert_eq!(stored().await?, before + 2, "{mark}: still answered");
+        }
         // Another workspace, a wrong signature, an old timestamp.
         stack.event("T2", direct_message()).await;
         stack.event("T2", home("home")).await;
@@ -353,6 +388,126 @@ async fn postgres_only_what_a_person_does_extends_a_link() -> anyhow::Result<()>
         assert!(stack.kept_at(10.0).await?);
         assert_eq!(stack.asked.load(SeqCst), asked);
         assert_eq!(others_date().await?, before);
+        Ok(())
+    })
+    .await
+}
+
+/// Slack sends a request again when it got no answer in time. The person acted once.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_repeated_delivery_is_not_a_new_use() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_retry", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        let wrap = |event: Value| {
+            json!({"type":"event_callback","team_id":"T1","event_id":"EvOnce","event":event})
+                .to_string()
+        };
+        let message = wrap(direct_message());
+        let home = wrap(json!({"type":"app_home_opened","user":"U1","channel":"D1","tab":"home"}));
+        for (name, body) in [("message", message), ("home", home)] {
+            stack.age(20.0, 10.0).await?;
+            assert_eq!(
+                stack
+                    .deliver("events", body.clone(), SIGNING, 0, false)
+                    .await,
+                StatusCode::OK
+            );
+            assert!(stack.extended().await?, "{name}");
+            stack.age(20.0, 10.0).await?;
+            assert_eq!(
+                stack.deliver("events", body, SIGNING, 0, true).await,
+                StatusCode::OK
+            );
+            assert!(stack.kept_at(10.0).await?, "{name}");
+        }
+        // A repeat of a message that was never stored is its first delivery.
+        sqlx::query("DELETE FROM chat_events")
+            .execute(&pool)
+            .await?;
+        stack
+            .deliver("events", wrap(direct_message()), SIGNING, 0, true)
+            .await;
+        assert!(stack.extended().await?);
+        Ok(())
+    })
+    .await
+}
+
+/// Suspending a member ends their link at once: nothing has swept when they are restored.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_restored_member_links_again() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("link_suspend", |pool| async move {
+        let stack = Stack::start(pool.clone()).await?;
+        let (ana, org) = (stack.member.actor_id, stack.member.org_id);
+        let bob = events::roleplay_eval::teammate(&stack.state, &stack.member, "Bob").await?;
+        let admin = studio_identity::settings::Caller {
+            authority: studio_identity::settings::Authority::Agent(&stack.member),
+            target: studio_identity::settings::Target::Organization(org),
+        }
+        .person(&stack.state)
+        .await?;
+        // The link is Bob's, so Ana can suspend him.
+        sqlx::query("UPDATE agent_connections SET actor_id=$1 WHERE id=$2")
+            .bind(bob.actor_id)
+            .bind(stack.member.id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE chat_links SET actor_id=$1")
+            .bind(bob.actor_id)
+            .execute(&pool)
+            .await?;
+        let set = |active| {
+            crate::authz::change_membership_as(&stack.state, ana, org, bob.actor_id, active)
+        };
+
+        assert_eq!(stack.live().await?, (true, true));
+        set(false).await?;
+        set(true).await?;
+        assert_eq!(stack.live().await?, (false, false));
+        assert_eq!(stack.reasons().await?, ["suspended"]);
+
+        // The identity API suspends too.
+        stack.restore().await?;
+        for active in [false, true] {
+            let request = axum::http::Request::post(format!(
+                "/api/v1/identity/{org}/users/{}/active",
+                bob.actor_id
+            ))
+            .header("content-type", "application/json")
+            .extension(admin)
+            .body(axum::body::Body::from(
+                json!({"active": active}).to_string(),
+            ))?;
+            let router = crate::auth::identity_admin::router().with_state(stack.state.clone());
+            assert_eq!(router.oneshot(request).await?.status(), StatusCode::OK);
+        }
+        assert_eq!(stack.live().await?, (false, false), "identity API");
+        assert_eq!(stack.reasons().await?, ["suspended"]);
+
+        // Another end holds the link and needs the organization next: they take turns.
+        stack.restore().await?;
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM chat_links WHERE id=$1 FOR UPDATE")
+            .bind(stack.link)
+            .execute(&mut *tx)
+            .await?;
+        let state = stack.state.clone();
+        let suspend = tokio::spawn(async move {
+            crate::authz::change_membership_as(&state, ana, org, bob.actor_id, false).await
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!suspend.is_finished());
+        assert_eq!(
+            super::end(&mut tx, &[stack.link], Some(super::REPLACED))
+                .await?
+                .len(),
+            1
+        );
+        tx.commit().await?;
+        suspend.await??;
+        assert_eq!(stack.reasons().await?, [super::REPLACED], "ended once");
         Ok(())
     })
     .await
@@ -652,40 +807,48 @@ async fn postgres_an_end_wins_over_an_extension() -> anyhow::Result<()> {
             tx.commit().await?;
             assert!(!stack.live().await?.1, "{reason:?}");
         }
-        // `/hamster project` changes the same two rows; the two never lock each other out.
-        for _ in 0..15 {
+        // `/hamster project` changes the same two rows. It is held open after it took the
+        // connection, by the project it moves to, while an extension or an end arrives.
+        let member = stack.member.clone();
+        let second = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Second','second')")
+            .bind(second)
+            .bind(member.org_id)
+            .execute(&pool)
+            .await?;
+        for (to, ends) in [(second, false), (member.project_id, true)] {
             stack.restore().await?;
-            let m = &stack.member;
-            let (extended, moved) = tokio::join!(
-                stack.extend(),
-                crate::chat::command::set_default_project(
-                    &pool,
-                    m.id,
-                    m.org_id,
-                    m.actor_id,
-                    m.project_id
-                ),
-            );
-            assert!(extended? && moved?);
-            let (ended, moved) = tokio::join!(
-                async {
+            let mut hold = pool.begin().await?;
+            sqlx::query("SELECT 1 FROM projects WHERE id=$1 FOR UPDATE")
+                .bind(to)
+                .execute(&mut *hold)
+                .await?;
+            let moving = tokio::spawn({
+                let (pool, m) = (pool.clone(), member.clone());
+                async move {
+                    crate::chat::command::set_default_project(&pool, m.id, m.org_id, m.actor_id, to)
+                        .await
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let other = tokio::spawn({
+                let (pool, stack) = (pool.clone(), stack.clone());
+                async move {
+                    if !ends {
+                        return stack.extend().await;
+                    }
                     let mut tx = pool.begin().await?;
-                    let ended = super::end(&mut tx, &[stack.link], Some(super::REPLACED))
-                        .await?
-                        .len();
+                    let ended = super::end(&mut tx, &[stack.link], Some(super::REPLACED)).await?;
                     tx.commit().await?;
-                    crate::error::AppResult::Ok(ended)
-                },
-                crate::chat::command::set_default_project(
-                    &pool,
-                    m.id,
-                    m.org_id,
-                    m.actor_id,
-                    m.project_id
-                ),
-            );
-            moved?;
-            assert_eq!((ended?, stack.live().await?), (1, (false, false)));
+                    Ok(ended.len() == 1)
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!moving.is_finished() && !other.is_finished(), "both wait");
+            hold.commit().await?;
+            assert!(moving.await??, "project change, ends: {ends}");
+            assert!(other.await??, "ends: {ends}");
+            assert_eq!(stack.live().await?, (!ends, !ends));
         }
         Ok(())
     })
@@ -708,6 +871,13 @@ async fn postgres_a_link_lost_in_use_raises_the_alarm() -> anyhow::Result<()> {
         assert!(
             !super::lost_in_use(&stack.state, &ended("expired")).await?,
             "no use"
+        );
+        let mut by_app = direct_message();
+        by_app["app_id"] = json!("A1");
+        assert_eq!(stack.event("T1", by_app).await, StatusCode::OK);
+        assert!(
+            !super::lost_in_use(&stack.state, &ended("expired")).await?,
+            "an app wrote in the person's name"
         );
         assert_eq!(stack.event("T1", direct_message()).await, StatusCode::OK);
         assert!(super::lost_in_use(&stack.state, &ended("expired")).await?);

@@ -450,8 +450,10 @@ async fn handle(
             // Events are not refused for another workspace, but only the app's own counts as use.
             let own_workspace = envelope["team_id"] == workspace.as_str();
             if handle_inline {
+                // Nothing stored shows that Slack sends this one again, but the header does.
                 if own_workspace
                     && event["tab"] == "home"
+                    && !headers.contains_key("x-slack-retry-num")
                     && let Some(user) = prewarm_user
                 {
                     super::link::used(state, install, user);
@@ -465,16 +467,6 @@ async fn handle(
                     .await?;
                 return Ok(StatusCode::OK.into_response());
             }
-            // Of what the app acts on, only a person's own message is use: a shared link or a
-            // reaction does not show whether another app made it.
-            if own_workspace
-                && let Some(message) = provider.message(&envelope, &app_user).or_else(|| {
-                    let ambient = provider.ambient_message(&envelope, &app_user);
-                    ambient.map(|(message, _)| message)
-                })
-            {
-                super::link::used(state, install, &message.user);
-            }
             // Saved before the provider gets its answer; its retry of the same event changes nothing.
             let queued = sqlx::query(
                 "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
@@ -485,6 +477,17 @@ async fn handle(
             .execute(&state.pool)
             .await?;
             if queued.rows_affected() > 0 {
+                // Of what the app acts on, only a person's own message is use: a shared link or a
+                // reaction does not show whether another app made it.
+                if own_workspace
+                    && !super::slack::posted_by_app(event)
+                    && let Some(message) = provider.message(&envelope, &app_user).or_else(|| {
+                        let ambient = provider.ambient_message(&envelope, &app_user);
+                        ambient.map(|(message, _)| message)
+                    })
+                {
+                    super::link::used(state, install, &message.user);
+                }
                 if super::worker::is_fast_event(&envelope) {
                     super::worker::wake_actions();
                 } else {

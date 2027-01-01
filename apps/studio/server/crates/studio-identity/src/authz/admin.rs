@@ -897,6 +897,9 @@ pub async fn change_membership_as(
     active: bool,
 ) -> AppResult<()> {
     let mut tx = s.pool.begin().await?;
+    if !active {
+        crate::chat_links::lock_member(&mut tx, org, user).await?;
+    }
     lock_org(&mut tx, org).await?;
     s.authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
@@ -1007,6 +1010,9 @@ async fn set_membership_active(
         .execute(&mut *tx)
         .await?;
     ensure_admin_remains(&mut *tx, org, had_admin).await?;
+    if !active {
+        crate::chat_links::end_suspended(&mut *tx, org, user).await?;
+    }
     Authorization::bump_in_tx(
         &mut *tx,
         org,
