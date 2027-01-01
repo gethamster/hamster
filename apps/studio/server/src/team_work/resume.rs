@@ -38,9 +38,8 @@ pub(crate) struct SignIn<'a> {
 /// just this. A thread that waits only for someone else is left asleep: delivery reads the
 /// connected subscriptions each time it runs.
 pub(crate) async fn after_subscription(state: &AppState, sign_in: &SignIn<'_>) {
-    // Delivery starts no Cursor session (`CURSOR_ON`, apps/agent/src/delivery_run.rs), so
-    // Cursor settles nothing a thread waits for. Change both together.
-    if sign_in.library == "cursor" {
+    // A subscription that delivery does not use settles nothing a thread waits for.
+    if !crate::providers::used_for_coding(sign_in.library) {
         return;
     }
     if let Err(error) = resume(state, sign_in).await {
@@ -140,7 +139,7 @@ async fn tell_once(
     let asked: Vec<&(Uuid, String, bool)> = open.iter().filter(|(.., asked)| *asked).collect();
     let Some((first, question, _)) = asked.first() else {
         let message = format!(
-            "{name} connected {provider} as their coding subscription. The open question on this thread still needs an answer from {name}. Keep waiting for it and do not ask it again. Only if that question was just waiting for a coding subscription, retry the coding session now."
+            "{name} connected {provider} as their coding subscription. Any open question on this thread for {name} still needs an answer. Keep waiting for it and do not ask it again. Only if such a question was just waiting for a coding subscription, retry the coding session now."
         );
         let operation = format!("subscription-connected:{}", sign_in.operation);
         queue_follow_up(
