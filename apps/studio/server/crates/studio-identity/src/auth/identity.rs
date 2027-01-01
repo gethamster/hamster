@@ -2649,6 +2649,53 @@ pub(super) async fn provider_session_and_user_active(
     Ok(user["user"]["state"].as_str() == Some("USER_STATE_ACTIVE"))
 }
 
+/// What the sign-in service says about a member's own account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Account {
+    Active,
+    /// It answered, and the account is not one that can sign in.
+    Disabled,
+    /// It did not answer, or its answer could not be read.
+    NoAnswer,
+    /// Studio has no sign-in service, or the member has no account at it.
+    NotKnown,
+}
+
+/// Asks the sign-in service whether `user` can still sign in. For work that keeps going without
+/// a browser session: that session is what otherwise notices a disabled person.
+pub async fn account(s: &AppState, user: Uuid) -> AppResult<Account> {
+    /// Less than the client's own limit: no caller needs this answer badly enough to wait.
+    const WAIT: Duration = Duration::from_secs(5);
+    if env::var_os("STUDIO_OIDC_ISSUER").is_none() {
+        return Ok(Account::NotKnown);
+    }
+    let z = ZitadelClient::for_state(s)?;
+    let subject: Option<String> = sqlx::query_scalar(
+        "SELECT subject FROM external_identities WHERE user_id=$1 AND issuer=$2",
+    )
+    .bind(user)
+    .bind(&z.config.issuer)
+    .fetch_optional(&s.pool)
+    .await?;
+    let Some(subject) = subject else {
+        return Ok(Account::NotKnown);
+    };
+    let path = format!("/v2/users/{}", segment(&subject)?);
+    Ok(
+        match tokio::time::timeout(WAIT, z.request(HttpMethod::GET, &path, None)).await {
+            Ok(Ok(answer)) => match answer["user"]["state"].as_str() {
+                Some("USER_STATE_ACTIVE") if answer["user"]["userId"] == subject.as_str() => {
+                    Account::Active
+                }
+                Some(_) => Account::Disabled,
+                None => Account::NoAnswer,
+            },
+            Ok(Err(AppError::NotFound)) => Account::Disabled,
+            Ok(Err(_)) | Err(_) => Account::NoAnswer,
+        },
+    )
+}
+
 fn session_live_for(result: &Value, subject: &str) -> bool {
     result
         .pointer("/session/expirationDate")

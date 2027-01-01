@@ -100,6 +100,12 @@ async fn save_action(
             Ok(None) => return Ok(StatusCode::OK.into_response()),
             Ok(Some(click)) => click,
         };
+    // A button or a form, from the app's own workspace.
+    if envelope["team"] == workspace.as_str()
+        && let Some(user) = envelope["user"].as_str()
+    {
+        super::link::used(state, install, user);
+    }
     if envelope["kind"] == super::slack::views::INTERACTION {
         return super::slack::views::receive(state, install, &workspace, envelope).await;
     }
@@ -232,6 +238,9 @@ async fn run_command(
     };
     if call.workspace.as_deref().is_some_and(|w| w != workspace) {
         return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    if call.workspace.is_some() {
+        super::link::used(state, install, &call.user);
     }
     let run = {
         let state = state.clone();
@@ -398,18 +407,18 @@ async fn handle(
     body: &[u8],
 ) -> AppResult<Response> {
     // No active install looks the same as a failed proof to the caller.
-    let active = sqlx::query_as::<_, (Uuid, Option<String>, String, bool)>(
-        "SELECT id,verification_reference,app_user_id,verified_at IS NULL FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String, bool, String)>(
+        "SELECT id,verification_reference,app_user_id,verified_at IS NULL,workspace_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
     .fetch_optional(&state.pool)
     .await?;
-    let (install, app_user, needs_verify) = match active {
-        Some((install, reference, app_user, needs_verify))
+    let (install, app_user, needs_verify, workspace) = match active {
+        Some((install, reference, app_user, needs_verify, workspace))
             if proven(provider, install, reference.as_deref(), headers, body).await? =>
         {
-            (install, app_user, needs_verify)
+            (install, app_user, needs_verify, workspace)
         }
         // An app Studio made that waits to be allowed may already check its request URL. It
         // gets the handshake answer only; it has no install for events yet.
@@ -438,7 +447,15 @@ async fn handle(
             if let Some(user) = prewarm_user {
                 super::worker::prewarm(state, install, user);
             }
+            // Events are not refused for another workspace, but only the app's own counts as use.
+            let own_workspace = envelope["team_id"] == workspace.as_str();
             if handle_inline {
+                if own_workspace
+                    && event["tab"] == "home"
+                    && let Some(user) = prewarm_user
+                {
+                    super::link::used(state, install, user);
+                }
                 // Publish without queuing a copy of the previous private view.
                 super::slack::views::opened(state, install, &envelope);
                 return Ok(StatusCode::OK.into_response());
@@ -447,6 +464,16 @@ async fn handle(
                 super::ambient::buffer(state, provider, install, &app_user, &event_id, &envelope)
                     .await?;
                 return Ok(StatusCode::OK.into_response());
+            }
+            // Of what the app acts on, only a person's own message is use: a shared link or a
+            // reaction does not show whether another app made it.
+            if own_workspace
+                && let Some(message) = provider.message(&envelope, &app_user).or_else(|| {
+                    let ambient = provider.ambient_message(&envelope, &app_user);
+                    ambient.map(|(message, _)| message)
+                })
+            {
+                super::link::used(state, install, &message.user);
             }
             // Saved before the provider gets its answer; its retry of the same event changes nothing.
             let queued = sqlx::query(

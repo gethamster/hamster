@@ -3312,7 +3312,7 @@ fn stays_with_person(origin: &str, page: &Page, value: &Value) -> Option<String>
             "Connect or reconnect GitHub with update github/account. Done on the page: creating a Git token, which is shown once, and revoking one or disconnecting GitHub, which reaches the person's other organizations."
         }
         (Scope::Personal, "agents/connections") => {
-            "Done on the page: adding an agent, changing its projects, a new token, and a webhook's address or single test."
+            "Done on the page: adding an agent, changing its projects, a new token, a webhook's address or single test, and disconnecting a linked Slack account."
         }
         (Scope::Instance, "alerts") => {
             "Done on the page: adding, replacing or removing a destination, a first alert on an unused destination, and alerts that notify an agent."
