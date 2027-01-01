@@ -137,3 +137,11 @@ const mineSlackPath = (org: string) => `/api/v1/organizations/${encodeURICompone
 export const loadSlackDirectMessages = (org: string, signal?: AbortSignal) => request<SlackDirectMessages>(mineSlackPath(org), { signal });
 export const chooseSlackDirectMessages = (org: string, profile: 'all' | 'balanced' | 'none') =>
   request<SlackDirectMessages>(mineSlackPath(org), { method: 'PUT', body: JSON.stringify({ profile }) });
+
+/** One Slack account linked to the signed-in member. `name` is null when Slack did not give it. */
+export type SlackAccount = { id: string; userId: string; name: string | null; linkedAt: string };
+const slackAccountsPath = (org: string) => `/api/v1/organizations/${encodeURIComponent(org)}/chat/slack/accounts`;
+export const loadSlackAccounts = (org: string, signal?: AbortSignal) => request<SlackAccount[]>(slackAccountsPath(org), { signal });
+/** Ends one of the member's links, or all of them, and returns what is still linked. */
+export const disconnectSlackAccounts = (org: string, link?: string) =>
+  request<SlackAccount[]>(link ? `${slackAccountsPath(org)}/${encodeURIComponent(link)}` : slackAccountsPath(org), { method: 'DELETE' });

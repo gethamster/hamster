@@ -808,6 +808,9 @@ async fn set_active(
         ));
     }
     let mut tx = s.pool.begin().await?;
+    if !i.active {
+        crate::chat_links::lock_member(&mut tx, org, user).await?;
+    }
     s.authz
         .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
         .await?;
@@ -819,6 +822,9 @@ async fn set_active(
         .await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::NotFound);
+    }
+    if !i.active {
+        crate::chat_links::end_suspended(&mut tx, org, user).await?;
     }
     crate::authz::Authorization::bump_in_tx(
         &mut tx,

@@ -32,6 +32,7 @@
     "test:model-settings": "node tests/model-settings.browser.mjs",
     "test:settings-scopes": "node tests/settings-scopes.browser.mjs",
     "test:telemetry-permissions": "node tests/telemetry-permissions.browser.mjs",
+    "test:slack-accounts": "node tests/slack-accounts.browser.mjs",
     "test:settings-form-layout": "node tests/settings-form-layout.browser.mjs",
     "test:conversation-stream": "node tests/conversation-stream.browser.mjs",
     "test:chief-chat-ux": "node tests/chief-chat-ux.browser.mjs",
