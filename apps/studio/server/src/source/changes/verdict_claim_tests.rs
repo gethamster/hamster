@@ -186,6 +186,59 @@ async fn held_environment(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL and STUDIO_SANDBOX_ACCESS_TENANT=fixture; run alone"]
+async fn postgres_a_refused_sandbox_blames_nobody_who_can_read() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_refused", refused_sandbox).await
+}
+
+/// The repository refuses both checks. The first time the person who started the work can
+/// read it, and the second time not any more.
+async fn refused_sandbox(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (fixture, _, binding, context) = claimable(&pool).await?;
+    let call = |operation: &'static str, mut args: serde_json::Value| {
+        let (state, context) = (fixture.state.clone(), context.clone());
+        args["_minionBinding"] = json!(binding);
+        async move { crate::team_work::native(&state, &context, operation, args).await }
+    };
+    let refused = async || -> anyhow::Result<String> {
+        let job = call("team.verdict_refresh.claim", json!({})).await?["job"].clone();
+        call(
+            "team.verdict_refresh.complete",
+            json!({"submissionId":job["submissionId"],"attemptId":job["attemptId"],
+                "failure":"checkout","cause":"access"}),
+        )
+        .await?;
+        let id: Uuid = serde_json::from_value(job["submissionId"].clone())?;
+        let why: Option<String> =
+            sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        Ok(why.unwrap_or_default())
+    };
+
+    let why = refused().await?;
+    assert!(why.contains("had no sign-in for the repository"), "{why}");
+    assert!(why.contains("a fault in Hamster"), "{why}");
+    let starter = "The person who started this work can read the repository.";
+    assert!(why.contains(starter), "{why}");
+    assert!(!why.contains("Check that"), "{why}");
+
+    sqlx::query("UPDATE authz_grants SET effect='deny' WHERE role_id=(SELECT id FROM authz_roles WHERE name='Git fixture')")
+        .execute(&pool)
+        .await?;
+    let why = refused().await?;
+    assert!(
+        why.contains("was refused access to the repository"),
+        "{why}"
+    );
+    assert!(why.contains("Check that"), "{why}");
+    assert!(!why.contains("a fault in Hamster"), "{why}");
+    fixture.server.abort();
+    Ok(())
+}
+
 /// Until `sessions` of this database wait for a lock.
 async fn waiting(pool: &sqlx::PgPool, sessions: i64) -> anyhow::Result<()> {
     for _ in 0..500 {
