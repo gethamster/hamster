@@ -23,6 +23,7 @@ let started = false, reads = 0;
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 try {
+  await page.route('**/auth/session', route => json(route, { user: { id: 'recovery-user', name: 'Recovery test', email: null }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Org' }], projects: [] }));
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/outbound-connections')) return json(route, { requests: [] });
