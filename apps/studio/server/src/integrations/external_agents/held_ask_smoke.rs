@@ -920,8 +920,7 @@ async fn postgres_an_ask_whose_turn_ended_without_an_answer_fails() -> anyhow::R
         for (nth, wrote, end, code) in [
             (1, None, "turn.completed", "model_reply_empty"),
             (2, None, "turn.cancelled", "turn_stopped"),
-            (3, Some(line), "turn.completed", "model_reply_empty"),
-            (4, Some(line), "turn.cancelled", "turn_stopped"),
+            (3, Some(line), "turn.cancelled", "turn_stopped"),
         ] {
             let asked = accepted(setup.create(&format!("{end}-{nth}")).await);
             let id = &asked["invocationId"];
@@ -943,7 +942,7 @@ async fn postgres_an_ask_whose_turn_ended_without_an_answer_fails() -> anyhow::R
             assert_eq!(failed["status"], "failed", "{failed}");
             assert_eq!(failed["error"]["failure"]["code"], code, "{failed}");
             assert!(failed["error"]["recovery"].is_string(), "{failed}");
-            // What it wrote on the way is shown with the reason.
+            // What it wrote before the stop is shown with the reason.
             assert_eq!(failed["result"]["text"].as_str(), wrote, "{failed}");
         }
         setup.server.abort();

@@ -104,17 +104,17 @@ async fn exercise(reject_blocks: bool) -> anyhow::Result<()> {
         assert_eq!(respondent, actor);
         println!("same-thread ask_question: recorded and delivered for the original Slack member");
 
-        // The person answers, and the turn ends without an answer: the thread gets what it wrote
-        // on the way, with the reason.
+        // The person answers, and the turn is stopped from outside: the thread gets what it wrote
+        // before that, with the reason.
         harness.emit(&session, json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"confirm-note","outcome":"answered"}]}}));
         harness.emit(&session, json!({"type":"message.completed","data":{"message":"I am adding the note.","finishReason":"tool-calls"}}));
-        harness.emit(&session, json!({"type":"turn.completed"}));
+        harness.emit(&session, json!({"type":"turn.cancelled"}));
         harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
         sqlx::query("UPDATE chat_asks SET state='working',next_check_at=now() WHERE install_id=$1").bind(install_id).execute(&pool).await?;
-        assert!(super::next_answer(&state).await.context("post the ending without an answer")?);
+        assert!(super::next_answer(&state).await.context("post the stopped turn")?);
         let ended = posted.lock().unwrap().last().cloned().unwrap();
         assert!(ended.contains("I am adding the note."), "{ended}");
-        assert!(ended.contains("The model gave an empty reply."), "{ended}");
+        assert!(ended.contains("Hamster was stopped before it answered."), "{ended}");
 
         // A different member's valid connection must not gain the first member's ask.
         let (_, other_grant) = super::slack_fixture::other_member(&state, org, project).await?;

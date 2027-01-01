@@ -5005,7 +5005,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         && result["status"] == "cancelled"
         && super::telemetry_guess::question_ended(state, grant.org_id, invocation, last_event_id)
             .await?;
-    // The guide also answers a turn that ended without an answer: the model knows that its text is
+    // The guide also answers a turn that left no answer: the model knows that its text is
     // replaced, so it may write none.
     let unanswered = result["status"] == "failed"
         && matches!(
@@ -5194,7 +5194,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 result["modelFallback"]["text"].as_str(),
                 offer.as_ref(),
             );
-            // A card that it showed before it ended without an answer stays, as with an answer.
+            // A card that it showed before it was stopped stays, as with an answer.
             let card = CardPost::read(
                 state,
                 &install,
@@ -5205,7 +5205,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 project_cue.multi_project,
             )
             .await;
-            // What it wrote before it ended without an answer.
+            // What it wrote before it was stopped.
             let text = match result["result"]["text"].as_str() {
                 Some(wrote) => format!(
                     "{}\n\n{text}",
@@ -11943,8 +11943,8 @@ pub(in crate::chat) mod tests {
         question_behind_guide(BehindGuide::StudioStops)
     }
 
-    /// The model writes a line, runs a tool and ends without an answer: the guide is the answer,
-    /// and the line, which the live reply hid, stays hidden.
+    /// The model writes at most a line and ends without an answer, or is stopped: the guide is the
+    /// answer, and the line, which the live reply hid, stays hidden.
     #[test]
     #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
     fn postgres_a_telemetry_setup_that_ends_without_an_answer_gets_the_guide() -> anyhow::Result<()>
@@ -11956,20 +11956,22 @@ pub(in crate::chat) mod tests {
                 const LINE: &str = "Let me look at the setup.";
                 let super::slack_fixture::Member { state, pool, harness, project: system, install, grant, .. } = member;
                 let guide = format!("settings/projects/{system}/telemetry");
-                for (n, end) in ["turn.completed", "turn.cancelled"].into_iter().enumerate() {
+                for (n, (line, end)) in [(true, "turn.completed"), (false, "turn.completed"), (true, "turn.cancelled")].into_iter().enumerate() {
                     let (event, root) = (format!("setup{n}"), format!("190{n}.1"));
                     harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
                     sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
                         .bind(install).bind(&event).bind(dm_event(&event, "U_MEMBER", "D_TEST", &root, None, "Set up telemetry for System")).execute(&pool).await?;
                     assert!(super::next_event(&state).await?);
                     let (id, session): (Uuid, String) = sqlx::query_as("SELECT c.id,c.harness_session_id FROM chat_asks a JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.thread_id=$1").bind(&root).fetch_one(&pool).await?;
-                    harness.emit(&session, json!({"type":"message.completed","data":{"message":LINE,"finishReason":"tool-calls"}}));
+                    if line {
+                        harness.emit(&session, json!({"type":"message.completed","data":{"message":LINE,"finishReason":"tool-calls"}}));
+                    }
                     harness.emit(&session, json!({"type":"action.result","data":{"result":{"callId":"guide","toolName":"setup_help","output":{"topic":"telemetry","setUp":{"projectId":system,"repository":"acme/app"}}}}}));
                     harness.emit(&session, json!({"type":end}));
                     harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
                     harness.scripted.store(false, std::sync::atomic::Ordering::SeqCst);
                     let read = super::run(&state, &grant, "chief.get", json!({"invocationId":id})).await?;
-                    assert_eq!((&read["status"], &read["telemetrySetup"]["repository"]), (&json!("failed"), &json!("acme/app")), "{read}");
+                    assert_eq!(read["telemetrySetup"]["repository"], "acme/app", "{read}");
                     posts.lock().unwrap().clear();
                     sqlx::query("UPDATE chat_asks SET next_check_at=now() WHERE state='working'").execute(&pool).await?;
                     assert!(super::next_answer(&state).await?);
@@ -11983,11 +11985,11 @@ pub(in crate::chat) mod tests {
         })
     }
 
-    /// A turn that shows a card and writes no answer posts the card with its button. When the
-    /// person can act on the card, it is the answer; a stopped turn fails but keeps the card.
+    /// A turn that shows a card and writes no answer posts the card with its button. A stopped
+    /// turn fails but keeps the card, and a turn that leaves nothing fails.
     #[test]
     #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
-    fn postgres_a_turn_without_an_answer_keeps_its_card() -> anyhow::Result<()> {
+    fn postgres_a_turn_without_closing_words_keeps_its_card() -> anyhow::Result<()> {
         super::slack_fixture::on_large_stack(|| async {
             let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
             let api = coalesce_slack_api(posts.clone());
@@ -12002,11 +12004,13 @@ pub(in crate::chat) mod tests {
                 tx.commit().await?;
                 let connect = json!({"toolName":"source_readiness","output":{"provider":"github","projectId":system,"sourceReady":false,"githubConnected":false}});
                 let hidden = json!({"toolName":"knowledge_files","output":{"documents":[]}});
-                for (n, (text, tool, end, state_after, button, note)) in [
-                    ("Connect our code in System", &connect, "turn.completed", "answered", true, None),
-                    ("Connect our code in System", &connect, "turn.cancelled", "failed", true, Some("Hamster was stopped before it answered.")),
-                    ("Look for our code in System", &hidden, "turn.completed", "failed", false, Some("The model gave an empty reply.")),
-                    ("Set up telemetry so we see errors", &hidden, "turn.completed", "failed", false, Some("Wrong project? Reply with the right one.")),
+                const LINE: Option<&str> = Some("Let me look.");
+                for (n, (text, line, tool, end, state_after, button, note)) in [
+                    ("Connect our code in System", LINE, &connect, "turn.completed", "answered", true, "Let me look."),
+                    ("Connect our code in System", None, &connect, "turn.completed", "answered", true, "Hamster finished without a closing message."),
+                    ("Connect our code in System", LINE, &connect, "turn.cancelled", "failed", true, "Hamster was stopped before it answered."),
+                    ("Look for our code in System", None, &hidden, "turn.completed", "failed", false, "The model gave an empty reply."),
+                    ("Set up telemetry so we see errors", None, &hidden, "turn.completed", "failed", false, "Wrong project? Reply with the right one."),
                 ].into_iter().enumerate() {
                     let (event, root) = (format!("card{n}"), format!("190{n}.1"));
                     harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -12014,7 +12018,9 @@ pub(in crate::chat) mod tests {
                         .bind(install).bind(&event).bind(dm_event(&event, "U_MEMBER", "D_TEST", &root, None, text)).execute(&pool).await?;
                     assert!(super::next_event(&state).await?);
                     let (id, session): (Uuid, String) = sqlx::query_as("SELECT c.id,c.harness_session_id FROM chat_asks a JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.thread_id=$1").bind(&root).fetch_one(&pool).await?;
-                    harness.emit(&session, json!({"type":"message.completed","data":{"message":"Let me look.","finishReason":"tool-calls"}}));
+                    if let Some(line) = line {
+                        harness.emit(&session, json!({"type":"message.completed","data":{"message":line,"finishReason":"tool-calls"}}));
+                    }
                     harness.emit(&session, json!({"type":"action.result","data":{"result":tool}}));
                     harness.emit(&session, json!({"type":end}));
                     harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
@@ -12025,9 +12031,9 @@ pub(in crate::chat) mod tests {
                     sqlx::query("UPDATE chat_asks SET next_check_at=now() WHERE state='working'").execute(&pool).await?;
                     assert!(super::next_answer(&state).await?);
                     let shown = posts.lock().unwrap().join("\n");
-                    assert!(shown.contains("Let me look."), "{n}: {shown}");
+                    assert!(line.is_none_or(|line| shown.contains(line)), "{n}: {shown}");
                     assert_eq!(shown.contains("Connect GitHub in Hamster"), button, "{n}: {shown}");
-                    assert!(note.is_none_or(|note| shown.contains(note)), "{n}: {shown}");
+                    assert!(shown.contains(note) && !shown.contains("null"), "{n}: {shown}");
                     let asked: String = sqlx::query_scalar("SELECT state FROM chat_asks WHERE thread_id=$1").bind(&root).fetch_one(&pool).await?;
                     assert_eq!(asked, state_after, "{n}");
                 }
