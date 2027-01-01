@@ -3275,7 +3275,7 @@ mod tests {
             tool(
                 "read",
                 json!({"card":{"kind":kind,"title":"Ship on Friday","summary":"One item.",
-                    "link":{"url":"https://studio.example/1","label":"Open"},"data":{"items":[{"id":"1","title":"Ship on Friday"}]}}}),
+                    "link":{"url":"https://studio.example/1","label":"Open"},"data":{"items":[{"id":"1","title":"Ship on Friday"}],"decisions":[{"id":"1","title":"Ship on Friday"}]}}}),
             )
         };
         let id = Uuid::new_v4();
@@ -3340,6 +3340,9 @@ mod tests {
                 json!({"topic":"telemetry","setUp":{"projectId":id}}),
             ),
         ];
+        for kind in ["guidance", "threads", "decisions"] {
+            assert!(inline_card(&[card(kind)]).is_some(), "{kind} is a card");
+        }
         let looked_up = [
             card("guidance"),
             card("threads"),
