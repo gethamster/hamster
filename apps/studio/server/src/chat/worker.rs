@@ -5005,7 +5005,14 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         && result["status"] == "cancelled"
         && super::telemetry_guess::question_ended(state, grant.org_id, invocation, last_event_id)
             .await?;
-    let settled = if result["status"] == "completed" || asked.is_some() || resumed {
+    // The guide also answers a turn that left no answer: the model knows that its text is
+    // replaced, so it may write none.
+    let unanswered = result["status"] == "failed"
+        && matches!(
+            result["error"]["failure"]["code"].as_str(),
+            Some("model_reply_empty" | "turn_stopped")
+        );
+    let settled = if result["status"] == "completed" || asked.is_some() || resumed || unanswered {
         match super::telemetry_guess::settle(
             state,
             &install,
@@ -5023,6 +5030,10 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             // The model's answer, or its question, stays as it is.
             Err(error) => {
                 tracing::warn!(%error, %invocation, "telemetry answer for a guessed project not settled");
+                // The guide was to replace what the model wrote, so the failure does not show it.
+                if unanswered {
+                    result["result"] = Value::Null;
+                }
                 None
             }
         }
@@ -5098,52 +5109,22 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 turn_prompt.as_deref(),
             )
             .await;
-            let card_for_reply = reply_card(&result, project_cue.multi_project);
-            let action = github_source_action_for_card(
-                card_for_reply,
-                grant.project_id,
-                state.config.origin(),
-            );
-            let picker =
-                if buttons(&install) && install.provider.private_conversation(&ask.conversation) {
-                    source_picker_for_reply(state, &grant, &result, state.config.origin()).await
-                } else {
-                    None
-                };
-            let chief_card = if buttons(&install)
-                && picker.is_none()
-                && let Some(card) = card_for_reply
-            {
-                let status =
-                    verdict_reply(state, &install, &grant, &ask.conversation, &user, card).await;
-                status
-                    .map(|message| (message.text, message.blocks))
-                    .or_else(|| {
-                        let blocks = super::card_render::chief_reply_card_blocks(
-                            card,
-                            Some(grant.project_id),
-                        )?;
-                        let text = card["summary"]
-                            .as_str()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("Open in Hamster");
-                        Some((text.to_owned(), blocks))
-                    })
-            } else {
-                None
-            };
+            let card = CardPost::read(
+                state,
+                &install,
+                &grant,
+                &ask.conversation,
+                &user,
+                &result,
+                project_cue.multi_project,
+            )
+            .await;
             let raw_text = answer(&result);
             let text = if !media.text.is_empty() && !super::media::created_items(&result).is_empty()
             {
                 super::media::strip_echoed_prototype_section(&raw_text)
             } else {
                 raw_text
-            };
-            let reply_action = if picker.is_some() || chief_card.is_some() {
-                None
-            } else {
-                action.as_ref()
             };
             let posted_in = ask
                 .post_once_with(
@@ -5153,7 +5134,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     "answered",
                     &text,
                     Some(&media),
-                    reply_action,
+                    card.action.as_ref(),
                     project_cue.label.as_deref(),
                     Some(super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
                 )
@@ -5166,36 +5147,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             let Some(reply_thread) = posted_in else {
                 return Ok(true);
             };
-            if let Some(picker) = picker {
-                let blocks = super::card_render::source_picker_blocks(&picker);
-                let fallback_text = format!(
-                    "Select GitHub repositories for this project, or open Source settings: {}",
-                    picker.settings_url
-                );
-                if let Err(error) = super::slack::api::post_in_thread(
-                    &install.token,
-                    &ask.conversation,
-                    &reply_thread,
-                    &fallback_text,
-                    blocks,
-                )
-                .await
-                {
-                    tracing::warn!(%error, install = %install.id, "slack inline source picker not posted");
-                }
-            } else if let Some((fallback_text, blocks)) = chief_card {
-                if let Err(error) = super::slack::api::post_in_thread(
-                    &install.token,
-                    &ask.conversation,
-                    &reply_thread,
-                    &fallback_text,
-                    blocks,
-                )
-                .await
-                {
-                    tracing::warn!(%error, install = %install.id, "slack chief reply card not posted");
-                }
-            }
+            card.post(&install, &ask.conversation, &reply_thread).await;
             super::slack::views::telemetry_setup::post_card(
                 state,
                 &install,
@@ -5242,6 +5194,25 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 result["modelFallback"]["text"].as_str(),
                 offer.as_ref(),
             );
+            // A card that it showed before it was stopped stays, as with an answer.
+            let card = CardPost::read(
+                state,
+                &install,
+                &grant,
+                &ask.conversation,
+                &user,
+                &result,
+                project_cue.multi_project,
+            )
+            .await;
+            // What it wrote before it was stopped.
+            let text = match result["result"]["text"].as_str() {
+                Some(wrote) => format!(
+                    "{}\n\n{text}",
+                    bounded_answer(wrote, state.config.origin(), invocation)
+                ),
+                None => text,
+            };
             let posted = ask
                 .post_once_with(
                     state,
@@ -5250,7 +5221,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     "failed",
                     &text,
                     Some(&media),
-                    None,
+                    card.action.as_ref(),
                     project_cue.label.as_deref(),
                     None,
                 )
@@ -5258,6 +5229,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             let Some(thread) = posted else {
                 return Ok(true);
             };
+            card.post(&install, &ask.conversation, &thread).await;
             let failure = if offer.is_some() && buttons(&install) {
                 crate::provider_models::fallback::failure_to_retry(
                     state,
@@ -5974,6 +5946,82 @@ fn github_source_action_for_card(
     })
 }
 
+/// The card of a reply in Slack: an own message under the reply (the repository picker, or a
+/// native card), or a button on the reply when there is neither.
+#[derive(Default)]
+struct CardPost {
+    picker: Option<super::card_render::SourcePicker>,
+    native: Option<(String, Vec<Value>)>,
+    action: Option<super::slack::AskActionButton>,
+}
+
+impl CardPost {
+    async fn read(
+        state: &AppState,
+        install: &Install,
+        grant: &Grant,
+        conversation: &str,
+        user: &str,
+        result: &Value,
+        multi_project: bool,
+    ) -> Self {
+        let card = reply_card(result, multi_project);
+        let mut post = Self::default();
+        if buttons(install) {
+            if install.provider.private_conversation(conversation) {
+                post.picker =
+                    source_picker_for_reply(state, grant, result, state.config.origin()).await;
+            }
+            if post.picker.is_none()
+                && let Some(card) = card
+            {
+                let status = verdict_reply(state, install, grant, conversation, user, card).await;
+                post.native = status
+                    .map(|message| (message.text, message.blocks))
+                    .or_else(|| {
+                        let blocks = super::card_render::chief_reply_card_blocks(
+                            card,
+                            Some(grant.project_id),
+                        )?;
+                        let text = card["summary"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Open in Hamster");
+                        Some((text.to_owned(), blocks))
+                    });
+            }
+        }
+        if post.picker.is_none() && post.native.is_none() {
+            post.action =
+                github_source_action_for_card(card, grant.project_id, state.config.origin());
+        }
+        post
+    }
+
+    async fn post(self, install: &Install, conversation: &str, thread: &str) {
+        let (text, blocks) = if let Some(picker) = &self.picker {
+            (
+                format!(
+                    "Select GitHub repositories for this project, or open Source settings: {}",
+                    picker.settings_url
+                ),
+                super::card_render::source_picker_blocks(picker),
+            )
+        } else if let Some(native) = self.native {
+            native
+        } else {
+            return;
+        };
+        if let Err(error) =
+            super::slack::api::post_in_thread(&install.token, conversation, thread, &text, blocks)
+                .await
+        {
+            tracing::warn!(%error, install = %install.id, "slack card of a reply not posted");
+        }
+    }
+}
+
 /// Builds an inline Slack Block Kit [`super::card_render::SourcePicker`] when Chief returned a
 /// GitHub `source` card and the member has ≤10 reachable repositories on a single account.
 /// Returns `None` on any refusal, multi-account setup, >10 repos, or `our_git` project so Slack
@@ -6408,6 +6456,11 @@ async fn handle_assistant_status_shortcut(
                         "Waiting on you".to_owned()
                     }
                 }
+            };
+            let detail = if item["linkWarning"].is_string() {
+                format!("{detail} · some links do not open")
+            } else {
+                detail
             };
             rows.push(StatusTableRow {
                 title: title.to_owned(),
@@ -11893,6 +11946,105 @@ pub(in crate::chat) mod tests {
     fn postgres_a_guide_still_posts_when_studio_stops_after_its_question_ended()
     -> anyhow::Result<()> {
         question_behind_guide(BehindGuide::StudioStops)
+    }
+
+    /// The model writes at most a line and ends without an answer, or is stopped: the guide is the
+    /// answer, and the line, which the live reply hid, stays hidden.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_telemetry_setup_that_ends_without_an_answer_gets_the_guide() -> anyhow::Result<()>
+    {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("guide_unanswered", api, move |member| async move {
+                const LINE: &str = "Let me look at the setup.";
+                let super::slack_fixture::Member { state, pool, harness, project: system, install, grant, .. } = member;
+                let guide = format!("settings/projects/{system}/telemetry");
+                for (n, (line, end)) in [(true, "turn.completed"), (false, "turn.completed"), (true, "turn.cancelled")].into_iter().enumerate() {
+                    let (event, root) = (format!("setup{n}"), format!("190{n}.1"));
+                    harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(&event).bind(dm_event(&event, "U_MEMBER", "D_TEST", &root, None, "Set up telemetry for System")).execute(&pool).await?;
+                    assert!(super::next_event(&state).await?);
+                    let (id, session): (Uuid, String) = sqlx::query_as("SELECT c.id,c.harness_session_id FROM chat_asks a JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.thread_id=$1").bind(&root).fetch_one(&pool).await?;
+                    if line {
+                        harness.emit(&session, json!({"type":"message.completed","data":{"message":LINE,"finishReason":"tool-calls"}}));
+                    }
+                    harness.emit(&session, json!({"type":"action.result","data":{"result":{"callId":"guide","toolName":"setup_help","output":{"topic":"telemetry","setUp":{"projectId":system,"repository":"acme/app"}}}}}));
+                    harness.emit(&session, json!({"type":end}));
+                    harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                    harness.scripted.store(false, std::sync::atomic::Ordering::SeqCst);
+                    let read = super::run(&state, &grant, "chief.get", json!({"invocationId":id})).await?;
+                    assert_eq!(read["telemetrySetup"]["repository"], "acme/app", "{read}");
+                    posts.lock().unwrap().clear();
+                    sqlx::query("UPDATE chat_asks SET next_check_at=now() WHERE state='working'").execute(&pool).await?;
+                    assert!(super::next_answer(&state).await?);
+                    let shown = posts.lock().unwrap().join("\n");
+                    assert!(shown.contains(&guide) && !shown.contains(LINE), "{end}: {shown}");
+                    let asked: String = sqlx::query_scalar("SELECT state FROM chat_asks WHERE thread_id=$1").bind(&root).fetch_one(&pool).await?;
+                    assert_eq!(asked, "answered", "{end}");
+                }
+                Ok(())
+            }).await
+        })
+    }
+
+    /// A turn that shows a card and writes no answer posts the card with its button. A stopped
+    /// turn fails but keeps the card, and a turn that leaves nothing fails.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_turn_without_closing_words_keeps_its_card() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("silent_card", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, org, project: system, actor, install, grant, .. } = member;
+                // A second project makes an unnamed one a guess, which the reply names.
+                let zephyr = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Zephyr','zephyr')").bind(zephyr).bind(org).execute(&pool).await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(zephyr).bind(org).bind(actor).execute(&pool).await?;
+                let mut tx = pool.begin().await?;
+                state.authz.grant_owner_in_tx(&mut tx, org, zephyr, actor).await?;
+                tx.commit().await?;
+                let connect = json!({"toolName":"source_readiness","output":{"provider":"github","projectId":system,"sourceReady":false,"githubConnected":false}});
+                let hidden = json!({"toolName":"knowledge_files","output":{"documents":[]}});
+                const LINE: Option<&str> = Some("Let me look.");
+                for (n, (text, line, tool, end, state_after, button, note)) in [
+                    ("Connect our code in System", LINE, &connect, "turn.completed", "answered", true, "Let me look."),
+                    ("Connect our code in System", None, &connect, "turn.completed", "answered", true, "Hamster finished without a closing message."),
+                    ("Connect our code in System", LINE, &connect, "turn.cancelled", "failed", true, "Hamster was stopped before it answered."),
+                    ("Look for our code in System", None, &hidden, "turn.completed", "failed", false, "The model gave an empty reply."),
+                    ("Set up telemetry so we see errors", None, &hidden, "turn.completed", "failed", false, "Wrong project? Reply with the right one."),
+                ].into_iter().enumerate() {
+                    let (event, root) = (format!("card{n}"), format!("190{n}.1"));
+                    harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(&event).bind(dm_event(&event, "U_MEMBER", "D_TEST", &root, None, text)).execute(&pool).await?;
+                    assert!(super::next_event(&state).await?);
+                    let (id, session): (Uuid, String) = sqlx::query_as("SELECT c.id,c.harness_session_id FROM chat_asks a JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.thread_id=$1").bind(&root).fetch_one(&pool).await?;
+                    if let Some(line) = line {
+                        harness.emit(&session, json!({"type":"message.completed","data":{"message":line,"finishReason":"tool-calls"}}));
+                    }
+                    harness.emit(&session, json!({"type":"action.result","data":{"result":tool}}));
+                    harness.emit(&session, json!({"type":end}));
+                    harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                    harness.scripted.store(false, std::sync::atomic::Ordering::SeqCst);
+                    let read = super::run(&state, &grant, "chief.get", json!({"invocationId":id})).await?;
+                    assert_eq!(read["card"]["kind"] == "github", button, "a connected agent gets the card: {read}");
+                    posts.lock().unwrap().clear();
+                    sqlx::query("UPDATE chat_asks SET next_check_at=now() WHERE state='working'").execute(&pool).await?;
+                    assert!(super::next_answer(&state).await?);
+                    let shown = posts.lock().unwrap().join("\n");
+                    assert!(line.is_none_or(|line| shown.contains(line)), "{n}: {shown}");
+                    assert_eq!(shown.contains("Connect GitHub in Hamster"), button, "{n}: {shown}");
+                    assert!(shown.contains(note) && !shown.contains("null"), "{n}: {shown}");
+                    let asked: String = sqlx::query_scalar("SELECT state FROM chat_asks WHERE thread_id=$1").bind(&root).fetch_one(&pool).await?;
+                    assert_eq!(asked, state_after, "{n}");
+                }
+                Ok(())
+            }).await
+        })
     }
 
     fn question_behind_guide(case: BehindGuide) -> anyhow::Result<()> {

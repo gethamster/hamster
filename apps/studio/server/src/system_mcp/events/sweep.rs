@@ -1469,6 +1469,9 @@ async fn decision_details(
     chat_request: bool,
 ) -> AppResult<()> {
     let origin = state.config.origin();
+    if let Some(warning) = status["document"]["linkWarning"].as_str() {
+        data["linkWarning"] = json!(warning);
+    }
     if chat_request
         && let Some(text) = super::observe::proposal_text(&status["document"])
         && data["excerpt"] != text

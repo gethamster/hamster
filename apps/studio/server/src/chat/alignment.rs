@@ -1769,7 +1769,7 @@ async fn post_card_with_install(
         return Ok(());
     }
 
-    let (fallback, blocks) = render_open_card(card.id, &card.detail);
+    let (fallback, blocks) = open_card(state, card, &card.detail).await;
     let metadata = json!({
         "event_type": "hamster_alignment_card",
         "event_payload": {
@@ -1891,7 +1891,7 @@ async fn refresh_card_with_install(
     if !channel_reads_card(state, install, org, card).await? {
         return withdraw_card(pool, install, card, ts).await;
     }
-    let (fallback, blocks) = render_open_card(card.id, &card.detail);
+    let (fallback, blocks) = open_card(state, card, &card.detail).await;
     match slack::api::update_blocks(&install.token, &card.channel_id, ts, &fallback, blocks).await {
         Ok(true) => {
             let note = format_revision_reply(&card.detail);
@@ -2146,6 +2146,21 @@ pub(crate) fn is_permanent_slack_error(error: &str) -> bool {
         || error.contains("missing_scope")
         || error.contains("thread_not_found")
         || error.contains("edit_window_closed")
+}
+
+/// An open card as it is posted or updated now: its links are checked again each time, as the
+/// person who proposed it. It carries no warning when they cannot be checked.
+async fn open_card(state: &AppState, card: &CardRow, detail: &Value) -> (String, Vec<Value>) {
+    let mut detail = detail.clone();
+    if let Some(proposer) = detail["proposedById"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        && let Ok(graph) = knowledge_files::current_graph(state, proposer, card.project_id).await
+        && let Some(warning) = graph.link_warning(card.document_id)
+    {
+        detail["card"]["linkWarning"] = json!(warning);
+    }
+    render_open_card(card.id, &detail)
 }
 
 fn render_open_card(card_id: Uuid, detail: &Value) -> (String, Vec<Value>) {
@@ -2418,7 +2433,7 @@ pub(crate) async fn handle_click(
         .bind(&revised_detail)
         .execute(&state.pool)
         .await;
-        let (fallback, blocks) = render_open_card(card.id, &revised_detail);
+        let (fallback, blocks) = open_card(state, &card, &revised_detail).await;
         let _ = slack::api::update_blocks(
             &install.token,
             &card.channel_id,
@@ -2491,7 +2506,7 @@ pub(crate) async fn handle_click(
         }
         Err(AppError::Invalid(_)) => {
             clear_click_pending(&state.pool, card.id, event_id).await?;
-            let (fallback, blocks) = render_open_card(card.id, &card.detail);
+            let (fallback, blocks) = open_card(state, &card, &card.detail).await;
             let _ = slack::api::update_blocks(
                 &install.token,
                 &card.channel_id,
@@ -2511,7 +2526,7 @@ pub(crate) async fn handle_click(
         }
         Err(error) => {
             clear_click_pending(&state.pool, card.id, event_id).await?;
-            let (fallback, blocks) = render_open_card(card.id, &card.detail);
+            let (fallback, blocks) = open_card(state, &card, &card.detail).await;
             let _ = slack::api::update_blocks(
                 &install.token,
                 &card.channel_id,
@@ -3610,7 +3625,7 @@ g2
                 // ── 1. Direct hook publish (v1) + post + v1->v2 refresh ──────────────────────
                 let doc_id = Uuid::new_v4();
                 let doc_v1 = format!(
-                    "---\nid: {doc_id}\ntype: decision\ntitle: \"Adopt Alignment Channel\"\nsupabuild:\n  status: proposed\n  deciders: [\"{approver1}\", \"{approver2}\"]\n  rationale: \"Keep whole-team decisions in one place.\"\n---\nBody v1.\n"
+                    "---\nid: {doc_id}\ntype: decision\ntitle: \"Adopt Alignment Channel\"\nsupabuild:\n  status: proposed\n  deciders: [\"{approver1}\", \"{approver2}\"]\n  rationale: \"Keep whole-team decisions in one place.\"\n---\nBody v1. See [the plan](plan.md).\n"
                 );
                 let approver1_grant = crate::agent_access::Grant {
                     id: conn_ids["U_APPROVER"],
@@ -3667,11 +3682,16 @@ g2
                         post_call.1["metadata"]["event_payload"]["card_id"],
                         json!(card.id.to_string())
                     );
+                    assert!(
+                        post_call.1.to_string().contains("does not open: plan.md."),
+                        "{}",
+                        post_call.1
+                    );
                 }
 
                 // Revise v1 -> v2 while still proposed: updates asked_revision + sets needsRefresh.
                 let doc_v2 = format!(
-                    "---\nid: {doc_id}\ntype: decision\ntitle: \"Adopt Alignment Channel v2\"\nsupabuild:\n  status: proposed\n  deciders: [\"team\"]\n  rationale: \"Updated rationale.\"\n---\nBody v2.\n"
+                    "---\nid: {doc_id}\ntype: decision\ntitle: \"Adopt Alignment Channel v2\"\nsupabuild:\n  status: proposed\n  deciders: [\"team\"]\n  rationale: \"Updated rationale.\"\n---\nBody v2. See [the plan](plan.md).\n"
                 );
                 let pub_v2 = knowledge_files::execute(
                     &state,
@@ -3680,7 +3700,10 @@ g2
                     &json!({
                         "operationId": "align-pub-v2",
                         "expectedRevision": rev_v1,
-                        "changed": [{ "id": doc_id, "path": "decisions/align.md", "content": doc_v2 }]
+                        "changed": [
+                            { "id": doc_id, "path": "decisions/align.md", "content": doc_v2 },
+                            { "id": Uuid::new_v4(), "path": "decisions/plan.md", "content": "---\ntype: note\ntitle: The plan\n---\nPlan.\n" }
+                        ]
                     }),
                 )
                 .await?;
@@ -3697,7 +3720,14 @@ g2
                 );
                 assert_eq!(refreshed_row.asked_revision, rev_v2);
                 assert_eq!(refreshed_row.detail["needsRefresh"], json!(true));
+                calls.lock().unwrap().clear();
                 refresh_card_with_install(&state, &install, &refreshed_row).await?;
+                // The linked document is there now, so the updated card no longer warns.
+                {
+                    let log = calls.lock().unwrap();
+                    let (_, update) = log.iter().find(|(m, _)| m == "chat.update").expect("card updated");
+                    assert!(!update.to_string().contains("not open"), "{update}");
+                }
 
                 // ── 2. O(1) DM suppression in prompts::record ────────────────────────────────
                 let sub = crate::system_mcp::events::store::Subscription {

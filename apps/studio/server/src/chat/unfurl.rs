@@ -3934,6 +3934,10 @@ async fn flexpane_knowledge(
     } else {
         default_flexpane_actions(&canonical_url)
     };
+    if let Some(warning) = graph.link_warning(doc_id) {
+        custom_fields
+            .push(json!({"key": "links", "label": "Links", "value": warning, "type": "string"}));
+    }
     if let Some(note_value) = build_flexpane_knowledge_note(can_approve, is_truncated, note) {
         custom_fields.push(json!({
             "key": "note",

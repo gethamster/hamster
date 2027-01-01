@@ -443,6 +443,9 @@ fn build_decision(
     if let Some(text) = rationale {
         data["rationale"] = json!(truncate_text(text, MAX_SUMMARY_CHARS));
     }
+    if let Some(warning) = non_empty_str(&doc["linkWarning"]) {
+        data["linkWarning"] = json!(truncate_text(warning, MAX_SUMMARY_CHARS));
+    }
     if let Some(pid) = project_id {
         data["projectId"] = json!(pid.to_string());
     }

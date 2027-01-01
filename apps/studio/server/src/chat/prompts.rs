@@ -405,6 +405,7 @@ fn proposal_item(data: &Value, document: Uuid) -> Item {
         "title": title,
         "why": reason,
         "quote": data["proposalText"],
+        "linkWarning": data["linkWarning"],
         "source": source,
         "hint": "Or reply with a reason",
     });

@@ -805,6 +805,10 @@ pub fn decision_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> O
         body.push('\n');
         body.push_str(&mrkdwn_inline(rationale, 320));
     }
+    if let Some(warning) = data.and_then(|d| non_empty_str(&d["linkWarning"])) {
+        body.push('\n');
+        body.push_str(&mrkdwn_inline(warning, 320));
+    }
 
     let doc_id = data
         .and_then(|d| non_empty_str(&d["id"]))
@@ -2334,7 +2338,8 @@ mod tests {
                 "projectName": "System",
                 "path": "decisions/chief-ranked-search.md",
                 "standing": "proposed",
-                "rationale": "AND-matching forced 30 retries."
+                "rationale": "AND-matching forced 30 retries.",
+                "linkWarning": "1 link in this document does not open: notes/gone.md."
             },
             "actions": [
                 {"id": "accept", "label": "Accept", "allowed": true},
@@ -2346,6 +2351,7 @@ mod tests {
         let text = blocks[0]["text"]["text"].as_str().unwrap();
         assert!(text.contains("Chief answers records questions"), "{text}");
         assert!(text.contains("decisions/chief-ranked-search.md"), "{text}");
+        assert!(text.contains("does not open: notes/gone.md"), "{text}");
         let els = blocks[1]["elements"].as_array().unwrap();
         assert_eq!(els.len(), 4);
         assert_eq!(

@@ -1603,8 +1603,7 @@ fn personal_inference_models(read: &mut Value) {
         .as_object_mut()
         .and_then(|settings| settings.remove("providers"))
         .unwrap_or_default();
-    let connected: Vec<&str> = crate::providers::SUBSCRIPTIONS
-        .into_iter()
+    let connected: Vec<&str> = crate::providers::offered()
         .filter(|(_, library, _)| {
             providers["connections"]
                 .as_array()

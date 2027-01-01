@@ -1190,7 +1190,7 @@ struct IncidentInput {
 fn services() -> Vec<&'static str> {
     ["github", "github-account"]
         .into_iter()
-        .chain(crate::providers::SUBSCRIPTIONS.map(|(name, ..)| name))
+        .chain(crate::providers::offered().map(|(name, ..)| name))
         .collect()
 }
 
@@ -1318,7 +1318,7 @@ impl Card {
                 "Returns one message a teammate sent the person, or one the person sent: the sender's words, each recipient's state (waiting, replied or got it) and the replies. Use this when a teammate's message arrives or the person asks to see one. Its message_id comes from read messages or a message.updated event. Card hosts show it as a card, where the person can acknowledge or reply. Reading it acknowledges nothing; from text, send a reply as the body of update messages/<messageId>?key=<key>, or call with no body to acknowledge."
             }
             Card::ShowSource => {
-                "Returns what the project's threads build with: its GitHub connection and repositories, the person's own GitHub account and their coding subscription, and, with service, whether that one is connected. Use this when the person asks how the project's code is connected, agrees to connect GitHub (github, organization admins), their own GitHub account (github-account) or a Claude, Codex or Cursor subscription, or says they finished connecting one (show that service again). Card hosts show it as a card, whose Connect button starts the sign-in."
+                "Returns what the project's threads build with: its GitHub connection and repositories, the person's own GitHub account and their coding subscription, and, with service, whether that one is connected. Use this when the person asks how the project's code is connected, agrees to connect GitHub (github, organization admins), their own GitHub account (github-account) or a Claude or Codex subscription, or says they finished connecting one (show that service again). Card hosts show it as a card, whose Connect button starts the sign-in."
             }
             Card::ShowQuestion => {
                 "Returns an open thread question or delivery prompt with its thread context and any answer choices. Use this when a thread is waiting on the person for an answer or the person asks to see an open question. Card hosts show it as a card where the person can click an option or type a reply directly."

@@ -17,7 +17,9 @@ export type ModelSettings = { defaults: ModelDefault[]; decisions: DecisionOptio
   administrators?: string[];
   reasoning: ReasoningSetting[]; reasoningOptions: Record<ProviderScope, ReasoningOptions>;
   /** The member's preferred coding agent; null is automatic. */
-  codingAgent: CodingAgent | null };
+  codingAgent: CodingAgent | null;
+  /** Why threads do not use that preference now; null when they do. */
+  codingAgentNote?: string | null };
 /** The coding agents a thread's delivery can use, by the library id of the subscription that connects each. */
 export type CodingAgent = 'claude' | 'codex' | 'cursor';
 export const codingAgents: { id: CodingAgent; libraryId: string; name: string }[] = [
@@ -65,10 +67,10 @@ export function saveModelDefault(scope: ProviderScope, role: ModelRole, connecti
 export function saveReasoning(scope: ProviderScope, effort: ReasoningEffort | '') {
   return post('/api/v1/models/reasoning', {scope,role:'discovery',effort:effort||null});
 }
-/** The coding agents the member has connected: active coding subscriptions. */
+/** The coding agents threads can use: the member's active coding subscriptions that are in use. */
 export async function loadConnectedCodingAgents(signal?: AbortSignal) {
-  const { connections } = await request<{ connections: { libraryId: string; state: string }[] }>('/api/v1/providers', { signal });
-  return codingAgents.filter(agent => connections.some(item => item.libraryId === agent.libraryId && item.state === 'active'));
+  const { connections } = await request<{ connections: { libraryId: string; state: string; unused?: string | null }[] }>('/api/v1/providers', { signal });
+  return codingAgents.filter(agent => connections.some(item => item.libraryId === agent.libraryId && item.state === 'active' && !item.unused));
 }
 /** Sets the coding agent threads use unless a request names another; null is automatic. */
 export function saveCodingAgent(codingAgent: CodingAgent | null) {

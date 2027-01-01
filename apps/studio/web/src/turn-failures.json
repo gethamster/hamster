@@ -76,6 +76,10 @@
       "reason": "This installation’s model access was unavailable, so the work stopped.",
       "next": "Send a message to try again. If it fails again, ask the people who run this Hamster installation."
     },
+    "turn_stopped": {
+      "reason": "Hamster was stopped before it answered.",
+      "next": "The work before it stands. Send a message to continue."
+    },
     "tool_execution_failed": {
       "reason": "A tool that Hamster ran failed and stopped the turn.",
       "next": "Send a message to continue."
