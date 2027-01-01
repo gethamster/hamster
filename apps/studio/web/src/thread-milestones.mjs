@@ -522,7 +522,7 @@ export function isKeyTimelineEvent(event) {
   if (event.kind === 'result') return true;
   if (event.kind === 'knowledge') return !event.system && !event.quiet;
   if (event.kind === 'conversation') {
-    return ['decision', 'hold', 'outcome'].includes(event.entry);
+    return ['decision', 'hold', 'outcome', 'change'].includes(event.entry);
   }
   return false;
 }

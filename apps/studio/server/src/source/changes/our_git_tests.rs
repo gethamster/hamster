@@ -259,15 +259,33 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // 4. A correction pushed while the change waits for approval moves that same change to the
     // new head. The earlier code can no longer be approved, and nothing is approved for the new.
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(thread).bind(actor)
+        .bind(json!({"deliveryOperationId": Uuid::new_v4()})).execute(&pool).await?;
     let corrected_head = commit(&repo, "one more correction")?;
     let corrected = changes::submit_thread_head(
         &state,
         &context,
         generation,
         thread,
-        &json!({"headSha": corrected_head, "repositoryId": repository}),
+        &json!({"headSha": corrected_head, "repositoryId": repository, "title": "One more line",
+            "description": "The file has one more line."}),
     )
     .await?;
+    // It still says what the whole change is, and then what the correction did.
+    let words: (String, String) = sqlx::query_as(
+        "SELECT file_stats->>'subject',description FROM source_submissions WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        words,
+        (
+            "Resolve conflict in place".to_owned(),
+            "Resolved conflict\n\nUpdate: The file has one more line.".to_owned()
+        )
+    );
     let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
         "SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1",
     )
