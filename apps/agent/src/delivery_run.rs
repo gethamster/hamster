@@ -676,12 +676,13 @@ fn no_harness() -> Value {
     )
 }
 
-/// A coding agent a status field names. Only the three subscriptions can be chosen, and a
-/// value this release does not know is ignored.
+/// A coding agent a status field names. Only the subscriptions in use can be chosen, so no
+/// round waits for Cursor while it is off; a value this release does not know is ignored.
 fn coding_agent(status: &Value, field: &str) -> Option<Harness> {
     serde_json::from_value(status[field].clone())
         .ok()
         .filter(|harness| *harness != Harness::Native)
+        .filter(|harness| CURSOR_ON || *harness != Harness::Cursor)
 }
 
 /// Puts the member's preferred coding agent first when it is connected. The others keep

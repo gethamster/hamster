@@ -2364,6 +2364,31 @@ async fn a_named_or_preferred_subscription_gets_the_settle_wait_before_fallback(
     }
 }
 
+/// A saved Cursor choice is not waited for while Cursor is off: the subscription the member
+/// then connected starts at once.
+#[tokio::test(start_paused = true)]
+async fn a_saved_cursor_choice_does_not_delay_the_connected_subscription() {
+    for (thread_agent, preferred_agent) in [(Some("cursor"), None), (None, Some("cursor"))] {
+        let fake = Fake {
+            offered: one_repository(),
+            subscriptions: Some(vec![Harness::Claude, Harness::Native]),
+            thread_agent,
+            preferred_agent,
+            resumed_by_subscription: true,
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+        let started = tokio::time::Instant::now();
+        let request = input("round-1", Some("Fix the tabs."));
+        let result = run(&fake, &request, LONG).await.unwrap();
+        assert_eq!(result["state"], "completed", "{result}");
+        assert_eq!(fake.count("start:round-1:start:1:Claude:"), 1);
+        assert!(started.elapsed() < SUBSCRIPTION_POLL);
+    }
+}
+
 /// The subscription never reaches the sandbox: the built-in session starts after the wait.
 #[tokio::test(start_paused = true)]
 async fn a_subscription_that_never_arrives_falls_back_to_the_built_in_session() {

@@ -494,6 +494,21 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let continued = invoke(viewer, "chief.start", json!({"idempotencyKey":"viewer-continue","message":"Continue the launch.","continueInvocationId":invocation})).await?;
     assert_eq!(continued["invocationId"], first["invocationId"]);
     assert_eq!(coding().await?.as_deref(), Some("codex"));
+    // Cursor is refused for a new ask. A retry of one that was accepted with it returns it.
+    let refused = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-cursor","message":"Plan the launch.","codingAgent":"cursor"}),
+    )
+    .await;
+    assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
+    let retried = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-create","message":"Plan the launch.","codingAgent":"cursor"}),
+    )
+    .await?;
+    assert_eq!(retried["invocationId"], first["invocationId"]);
     let unknown = invoke(
         viewer,
         "chief.start",
