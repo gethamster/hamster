@@ -470,6 +470,14 @@ async fn suspended_member_invited_again(test: &str, case: &str) -> anyhow::Resul
             .fetch_one(&pool)
             .await?;
 
+        // Ada's own private conversation does not keep the inviter from restoring her.
+        let conversation = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'conversation',true,$3)")
+            .bind(conversation).bind(org).bind(user).execute(&mut *tx).await?;
+        state.authz.grant_owner_in_tx(&mut tx, org, conversation, user).await?;
+        tx.commit().await?;
+
         // An invitation pending when the member is suspended restores nothing.
         let before = invite().await?;
         crate::authz::change_membership_as(&state, owner.user_id, org, user, false).await?;

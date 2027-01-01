@@ -3945,6 +3945,9 @@ fn refusal(status: StatusCode, body: &Value) -> AppError {
         StatusCode::FORBIDDEN if body["code"] == "reauthentication_required" => {
             AppError::ReauthenticationRequired
         }
+        StatusCode::FORBIDDEN if message == crate::authz::RESTORE_REFUSED => {
+            AppError::ForbiddenBecause(message)
+        }
         StatusCode::FORBIDDEN => AppError::Forbidden,
         StatusCode::NOT_FOUND => AppError::NotFound,
         // A body the route can't parse is refused before its handler runs, with no sentence.
@@ -4241,6 +4244,12 @@ mod tests {
         assert!(matches!(
             refusal(StatusCode::FORBIDDEN, &message),
             AppError::Forbidden
+        ));
+        // A refused restore keeps its reason, which the person's agent passes on.
+        let restore = json!({"error": crate::authz::RESTORE_REFUSED});
+        assert!(matches!(
+            refusal(StatusCode::FORBIDDEN, &restore),
+            AppError::ForbiddenBecause(text) if text == crate::authz::RESTORE_REFUSED
         ));
         assert!(matches!(
             refusal(StatusCode::NOT_IMPLEMENTED, &message),

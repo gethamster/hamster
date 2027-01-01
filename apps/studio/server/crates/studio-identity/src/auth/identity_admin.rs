@@ -807,35 +807,7 @@ async fn set_active(
             "Use another administrator to suspend your membership.".into(),
         ));
     }
-    let mut tx = s.pool.begin().await?;
-    if !i.active {
-        crate::chat_links::lock_member(&mut tx, org, user).await?;
-    }
-    s.authz
-        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
-        .await?;
-    let changed = sqlx::query(crate::authz::SET_MEMBERSHIP_ACTIVE)
-        .bind(org)
-        .bind(user)
-        .bind(i.active)
-        .execute(&mut *tx)
-        .await?;
-    if changed.rows_affected() != 1 {
-        return Err(AppError::NotFound);
-    }
-    if !i.active {
-        crate::chat_links::end_suspended(&mut tx, org, user).await?;
-    }
-    crate::authz::Authorization::bump_in_tx(
-        &mut tx,
-        org,
-        u.user_id,
-        org,
-        "identity.membership.active",
-        json!({"userId":user,"active":i.active}),
-    )
-    .await?;
-    tx.commit().await?;
+    crate::authz::change_membership_as(&s, u.user_id, org, user, i.active).await?;
     Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
