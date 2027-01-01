@@ -2505,7 +2505,7 @@ pub(crate) async fn native(
         return Ok(preview);
     } else if operation == "team.verdict_refresh.complete" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        verdict_refresh::complete(&mut tx, binding, &args).await?;
+        verdict_refresh::complete(state, &mut tx, binding, &args).await?;
     } else if operation == "team.validation" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         validation::record(&mut tx, binding, &args).await?;
