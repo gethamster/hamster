@@ -171,6 +171,7 @@ async fn post_refusing_pictures(
         media_id: Some(Uuid::new_v4()),
         url: "http://localhost:31800/m/id/preview/1/sig".into(),
         caption: "Pricing".into(),
+        slack_file: None,
     }];
     let shares = [crate::chat::media::SharePrototypeButton {
         project_id: Uuid::new_v4(),

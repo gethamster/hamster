@@ -33,6 +33,32 @@ fn document(status: &Value, knowledge: &Path) -> anyhow::Result<PathBuf> {
     Ok(knowledge.join(path))
 }
 
+/// The contract names its repository as `owner/name` or `name`. A checkout
+/// whose folder is that name wins; without one, a lone checkout is used.
+fn checkout(project: &str, directories: &[PathBuf]) -> anyhow::Result<PathBuf> {
+    let name = project.rsplit('/').next().unwrap_or(project);
+    if let Some(found) = directories
+        .iter()
+        .find(|d| d.file_name().is_some_and(|folder| folder == name))
+    {
+        return Ok(found.clone());
+    }
+    match directories {
+        [only] => Ok(only.clone()),
+        _ => {
+            let present = directories
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
+                "The task contract names the repository {project}, and no checkout matches it. Checkouts present: {}",
+                if present.is_empty() { "none" } else { &present }
+            )
+        }
+    }
+}
+
 pub(crate) fn command(
     status: &Value,
     directories: &[PathBuf],
@@ -50,14 +76,7 @@ pub(crate) fn command(
                 .as_str()
                 .context("The freeze did not record a checkout")?,
         ),
-        Err(_) => match directories {
-            [only] => only.clone(),
-            _ => directories
-                .iter()
-                .find(|d| d.file_name().is_some_and(|name| name == project))
-                .context("The task contract must identify one checked-out repository")?
-                .clone(),
-        },
+        Err(_) => checkout(project, directories)?,
     };
     let action = if run_id.is_some() { "run" } else { "freeze" };
     Ok(Run {
@@ -903,6 +922,39 @@ mod tests {
         json!({"verdictMode":"report",
             "scopeBinding":{"scope":{"path":"task.md","contentSha256":"a".repeat(64)},
             "verdictContract":{"source":"chief_request","project":"shop"}}})
+    }
+
+    #[test]
+    fn contract_project_full_repository_name_binds_named_checkout_beside_others() {
+        let mut status = bound();
+        status["scopeBinding"]["verdictContract"]["project"] = json!("gethamster/shop");
+        let dirs = vec![PathBuf::from("/repos/store"), PathBuf::from("/repos/shop")];
+        let freeze = command(&status, &dirs, None).unwrap();
+        assert_eq!(freeze.directory.as_deref(), Some(dirs[1].as_path()));
+        status["scopeBinding"]["verdictContract"]["project"] = json!("shop");
+        let freeze = command(&status, &dirs, None).unwrap();
+        assert_eq!(freeze.directory.as_deref(), Some(dirs[1].as_path()));
+        status["scopeBinding"]["verdictContract"]["project"] = json!("gethamster/other");
+        let lone = command(&status, &dirs[..1], None).unwrap();
+        assert_eq!(lone.directory.as_deref(), Some(dirs[0].as_path()));
+    }
+
+    #[test]
+    fn scope_contract_failure_names_project_and_checkouts() {
+        let mut status = bound();
+        status["scopeBinding"]["verdictContract"]["project"] = json!("gethamster/absent");
+        let dirs = vec![PathBuf::from("/repos/store"), PathBuf::from("/repos/shop")];
+        let error = format!("{:#}", command(&status, &dirs, None).unwrap_err());
+        assert!(error.contains("gethamster/absent"), "{error}");
+        assert!(
+            error.contains("/repos/store") && error.contains("/repos/shop"),
+            "{error}"
+        );
+        let error = format!("{:#}", command(&status, &[], None).unwrap_err());
+        assert!(
+            error.contains("gethamster/absent") && error.contains("none"),
+            "{error}"
+        );
     }
 
     #[test]

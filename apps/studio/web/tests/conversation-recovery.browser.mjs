@@ -12,7 +12,10 @@ const origin = server.resolvedUrls.local[0];
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const draftKey = id => `studio:draft:${JSON.stringify(['recovery-user','org','chief',id,'composer'])}`;
 const operationKey = 'studio:recovery-user:operation:chief-message:old';
-const selectedKey = 'studio:recovery-user:org:project:chief';
+const session = { user: { id: 'recovery-user', name: 'Recovery test', email: null }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Org' }], projects: [] };
+const signIn = page => page.route('**/auth/session', route => route.fulfill({ json: session }));
+// The address names the open conversation; a new, empty chat has none.
+const conversationOpened = (page, id) => page.waitForFunction(hash => location.hash === hash, id ? `#system&conversation=${id}` : '#system');
 const replyEvents = text => text ? [
   { type: 'turn.started', meta: { id: 'test-turn' }, data: { turnId: 'turn-1' } },
   { type: 'message.received', meta: { id: 'test-user' }, data: { turnId: 'turn-1', message: text } },
@@ -26,12 +29,10 @@ async function fixture({ scope = 'personal', status = 410, code = 'agent_session
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
-  const old = { id: 'old', orgId: 'org', projectId: 'project', scope, title: 'Old conversation', agentSessionId: 'old-session', events: [{ type: 'message.completed', meta: { id: 'old-reply' }, data: { message: 'Existing conversation history' } }] };
+  const old = { id: 'old', orgId: 'org', projectId: 'project', scope, title: 'Old conversation', produced: [], waiting: 0, agentSessionId: 'old-session', events: [{ type: 'message.completed', meta: { id: 'old-reply' }, data: { message: 'Existing conversation history' } }] };
   const created = [];
   const sent = [];
-  await page.addInitScript(({ selectedKey }) => {
-    if (sessionStorage.getItem(selectedKey) === null) sessionStorage.setItem(selectedKey, 'old');
-  }, { selectedKey });
+  await signIn(page);
   await page.route('**/api/v1/**', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -55,7 +56,7 @@ async function fixture({ scope = 'personal', status = 410, code = 'agent_session
     if (path.endsWith('/stream')) return route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: replyEvents(sent.at(-1)?.body.text).map(event => JSON.stringify(event) + '\n').join('') });
     return json({ error: `Unexpected test request: ${path}` }, 404);
   });
-  await page.goto(`${origin}tests/conversation-recovery.html`);
+  await page.goto(`${origin}tests/conversation-recovery.html#system&conversation=old`);
   await page.getByText('Existing conversation history', { exact: true }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); throw error; });
   const composer = page.getByRole('textbox', { name: 'Message Chief', exact: true });
   await composer.fill('Keep my unsent thought');
@@ -69,6 +70,7 @@ try {
     const page = await context.newPage();
     const created = [];
     const sent = [];
+    await signIn(page);
     await page.route('**/api/v1/**', async route => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
@@ -88,12 +90,14 @@ try {
       if (path.endsWith('/stream')) return route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: replyEvents(sent.at(-1)?.text).map(event => JSON.stringify(event) + '\n').join('') });
       return json({ error: `Unexpected test request: ${path}` }, 404);
     });
-    await page.goto(`${origin}tests/conversation-recovery.html`);
+    await page.goto(`${origin}tests/conversation-recovery.html#system`);
     const composer = page.getByRole('textbox', { name: 'Message Chief', exact: true });
     await composer.waitFor();
-    await page.getByRole('button', { name: 'New conversation', exact: true }).click();
-    await page.getByRole('button', { name: 'Conversation history', exact: true }).click();
-    await page.getByRole('button', { name: 'Conversation history', exact: true }).click();
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await page.getByRole('dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
     await page.reload();
     await composer.waitFor();
     assert.equal(created.length, 0, 'An empty conversation is local, including after navigation and reload.');
@@ -107,7 +111,7 @@ try {
     await page.getByRole('button', { name: 'Send message', exact: true }).waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('#system-message')?.disabled);
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
-    await page.waitForFunction(key => sessionStorage.getItem(key) === 'personal', selectedKey);
+    await conversationOpened(page, 'personal');
     assert.deepEqual(created.map(item => item.scope), ['personal', 'personal', 'personal']);
     assert.deepEqual(created[1], created[2], 'Creation retries keep their operation identity.');
     assert.equal(sent.length, 1);
@@ -131,7 +135,7 @@ try {
       assert.equal(await f.page.evaluate(key => sessionStorage.getItem(key), operationKey), null, 'Terminal rejection clears the old send operation.');
       assert.equal(f.created.length, 0, 'A terminal error does not create a conversation automatically.');
       await recovery.click();
-      await f.page.waitForFunction(key => sessionStorage.getItem(key) === '', selectedKey);
+      await conversationOpened(f.page, null);
       assert.equal(f.created.length, 0, 'Opening recovery does not persist an empty conversation.');
       assert.equal(await f.composer.inputValue(), 'Keep my unsent thought');
       assert.equal(f.sent.length, 1);
@@ -139,7 +143,7 @@ try {
       await f.page.getByText('Creation temporarily unavailable', { exact: true }).waitFor();
       assert.equal(await f.composer.inputValue(), 'Keep my unsent thought');
       await f.page.getByRole('button', { name: 'Send message', exact: true }).click();
-      await f.page.waitForFunction(key => sessionStorage.getItem(key) === 'new', selectedKey);
+      await conversationOpened(f.page, 'new');
       assert.equal(await f.composer.inputValue(), '', 'The accepted first message clears the provisional draft.');
       assert.equal(f.sent.length, 2);
       assert.equal(f.created[0].scope, 'personal');
@@ -149,8 +153,8 @@ try {
       await f.page.reload();
       await f.composer.waitFor();
       assert.equal(await f.composer.inputValue(), '');
-      await f.page.getByRole('button', { name: 'Conversation history', exact: true }).click();
-      await f.page.getByText('Old conversation', { exact: true }).click();
+      await f.page.getByRole('button', { name: 'Search', exact: true }).click();
+      await f.page.getByRole('option', { name: /Old conversation/ }).click();
       await f.page.getByText('Existing conversation history', { exact: true }).waitFor();
       assert.equal(await f.composer.inputValue(), 'Keep my unsent thought');
       assert.equal(await f.page.getByRole('button', { name: 'Start new conversation', exact: true }).count(), 0, 'Selecting a conversation resets terminal error state.');
