@@ -81,6 +81,10 @@ pub struct NetworkEndpoint {
     pub allowed_ips: Vec<String>,
     #[prost(uint32, repeated, tag = "9")]
     pub ports: Vec<u32>,
+    /// Requests refused although `access` allows them. A refusal wins over every rule
+    /// that allows the request, a credential provider's too.
+    #[prost(message, repeated, tag = "10")]
+    pub deny_rules: Vec<DenyRule>,
     /// Keep `%2F` in request paths instead of rejecting it (npm scoped packages).
     #[prost(bool, tag = "11")]
     pub allow_encoded_slash: bool,
@@ -88,6 +92,13 @@ pub struct NetworkEndpoint {
     /// OpenShell's reserved reference syntax (a model conversation is free text).
     #[prost(bool, tag = "25")]
     pub allow_uninspected_credentials: bool,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct DenyRule {
+    #[prost(string, tag = "1")]
+    pub method: String,
+    #[prost(string, tag = "2")]
+    pub path: String,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct NetworkBinary {
@@ -166,6 +177,18 @@ struct FileEndpoint {
     allow_encoded_slash: bool,
     #[serde(default)]
     allow_uninspected_credentials: bool,
+    #[serde(default)]
+    deny_rules: Vec<FileDenyRule>,
+}
+/// The methods a refusal can name, as OpenShell knows them.
+const DENY_METHODS: [&str; 8] = [
+    "*", "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS",
+];
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileDenyRule {
+    method: String,
+    path: String,
 }
 
 fn named(value: Option<&str>, names: &[(&str, i32)], what: &str) -> Result<i32> {
@@ -194,6 +217,23 @@ impl SandboxPolicy {
                     !endpoint.host.is_empty() && (endpoint.port == 0) != endpoint.ports.is_empty(),
                     "rule {key} needs one host and exactly one of port or ports"
                 );
+                // OpenShell lets the request through when one of these is wrong.
+                ensure!(
+                    endpoint.deny_rules.is_empty()
+                        || endpoint.protocol == "rest"
+                            && endpoint.tls.is_none()
+                            && endpoint.access.is_some()
+                            && endpoint.enforcement.as_deref() == Some("enforce"),
+                    "rule {key}: deny_rules need protocol rest, inspected tls, an access and enforcement enforce"
+                );
+                for deny in &endpoint.deny_rules {
+                    ensure!(
+                        DENY_METHODS.contains(&&*deny.method) && deny.path.starts_with('/'),
+                        "rule {key}: unsupported deny rule {:?} {:?}",
+                        deny.method,
+                        deny.path
+                    );
+                }
                 endpoints.push(NetworkEndpoint {
                     host: endpoint.host,
                     port: endpoint.port,
@@ -213,6 +253,14 @@ impl SandboxPolicy {
                     ports: endpoint.ports,
                     allow_encoded_slash: endpoint.allow_encoded_slash,
                     allow_uninspected_credentials: endpoint.allow_uninspected_credentials,
+                    deny_rules: endpoint
+                        .deny_rules
+                        .into_iter()
+                        .map(|rule| DenyRule {
+                            method: rule.method,
+                            path: rule.path,
+                        })
+                        .collect(),
                 });
             }
             network_policies.insert(
@@ -398,6 +446,70 @@ network_policies:
                 .collect();
             unscanned.sort_unstable();
             assert_eq!(unscanned, hosts);
+        }
+    }
+
+    /// A release can bring this reader before any policy uses refusals: a policy without them
+    /// must reach OpenShell as the same bytes as before, or its hash would change.
+    #[test]
+    fn a_policy_without_refusals_encodes_as_before_and_one_with_them_is_read() {
+        let hex = |policy: &SandboxPolicy| {
+            let bytes = policy.canonical();
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        assert_eq!(
+            hex(&SandboxPolicy::parse(THREAD).unwrap()),
+            "0801120e080112042f7573721a042f746d701a120a10686172645f726571756972656d65\
+         6e742a570a0b636c617564655f636f646512480a0b636c617564655f636f646512200a11\
+         6170692e616e7468726f7069632e636f6d10bb031a0472657374280130021a170a152f75\
+         73722f6c6f63616c2f62696e2f636c617564652a3c0a05636f64657812330a05636f6465\
+         7812120a0b636861746770742e636f6d10bb0320011a160a142f7573722f6c6f63616c2f\
+         62696e2f636f646578"
+        );
+        let refusing = THREAD.replacen(
+            "        enforcement: enforce\n",
+            "        enforcement: enforce\n        deny_rules:\n          - method: \"*\"\n            path: /a\n",
+            1,
+        );
+        let policy = SandboxPolicy::parse(&refusing).unwrap();
+        let rules = &policy.network_policies["claude_code"].endpoints[0].deny_rules;
+        assert_eq!((&*rules[0].method, &*rules[0].path), ("*", "/a"));
+        // OpenShell's endpoint field 10, holding the method as field 1 and the path as field 2.
+        assert!(hex(&policy).contains("52070a012a12022f61"));
+    }
+
+    /// OpenShell only warns about most of these and lets the request through.
+    #[test]
+    fn a_policy_with_a_refusal_that_would_not_work_is_refused_as_a_whole() {
+        let policy = |endpoint: &str, rule: &str| {
+            format!(
+                "version: 1\nnetwork_policies:\n  a:\n    name: a\n    endpoints:\n      - {{host: a.example, port: 443, {endpoint}, deny_rules: [{rule}]}}\n"
+            )
+        };
+        let works = "protocol: rest, access: full, enforcement: enforce";
+        let rule = r#"{method: "*", path: /a}"#;
+        SandboxPolicy::parse(&policy(works, rule)).unwrap();
+        for (endpoint, rule) in [
+            ("access: full, enforcement: enforce", rule),
+            ("protocol: tcp, access: full, enforcement: enforce", rule),
+            ("protocol: rest, enforcement: enforce", rule),
+            ("protocol: rest, access: full", rule),
+            ("protocol: rest, access: full, enforcement: audit", rule),
+            (
+                "protocol: rest, access: full, enforcement: enforce, tls: skip",
+                rule,
+            ),
+            (works, "{method: GTE, path: /a}"),
+            (works, "{method: '', path: /a}"),
+            (works, "{method: GET, path: a}"),
+            (works, "{method: GET, path: ''}"),
+            (works, "{method: GET}"),
+            (works, "{path: /a}"),
+            (works, "{method: GET, path: /a, query: a}"),
+            (works, "GET /a"),
+        ] {
+            let text = policy(endpoint, rule);
+            assert!(SandboxPolicy::parse(&text).is_err(), "{text}");
         }
     }
 }
