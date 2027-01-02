@@ -322,6 +322,34 @@ fn failed_start(
         }
     }
 }
+/// The policies `system sandbox prepare` writes when the gateway starts, and the services
+/// that read them only when they start. Sandbox access refuses a sandbox whose policy is not
+/// the one it read, so both must run with the same files.
+const SANDBOX_POLICIES: [&str; 2] = [
+    "config/sandbox/policies/thread-minion.yaml",
+    "config/sandbox/policies/team-workspace.yaml",
+];
+const SANDBOX_POLICY_READERS: [&str; 2] = ["sandbox-access", "sandbox-owner"];
+/// What a service starts with. A recorded process with another digest runs with old inputs.
+fn launch_digest(catalog: &Catalog, state: &Path, name: &str) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let service = &catalog.profile.services[name];
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&(
+        service,
+        &catalog.profile.artifacts[&service.artifact],
+    ))?);
+    if SANDBOX_POLICY_READERS.contains(&name) {
+        for policy in SANDBOX_POLICIES {
+            match fs::read(paths::under(state, policy)?) {
+                Ok(bytes) => digest.update(Sha256::digest(bytes)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
 fn launch_selected(
     catalog: &Catalog,
     state: &Path,
@@ -336,11 +364,20 @@ fn launch_selected(
     );
     let mut processes = read(state)?;
     let off = super::telemetry::off_services(catalog, state)?;
-    for name in catalog
-        .order
-        .iter()
-        .filter(|name| selected.contains(name) && !off.contains(name))
-    {
+    for name in catalog.order.iter().filter(|name| !off.contains(name)) {
+        // Read here, after the gateway's turn: its initializer may have written new policies.
+        let launch_digest = launch_digest(catalog, state, name)?;
+        let chosen = selected.contains(name);
+        // The other policy reader restarts too, also when this start did not select it. One
+        // that did not come up in a failed update keeps its old record, so the rollback must
+        // also start a recorded reader that is not running.
+        let outdated = SANDBOX_POLICY_READERS.contains(&name.as_str())
+            && processes
+                .get(name)
+                .is_some_and(|process| process.launch_digest != launch_digest || !alive(process));
+        if !chosen && !outdated {
+            continue;
+        }
         // Revalidate immutable bytes even when a service is already running. This is the one
         // comparison of the service's package in a start, before anything reads from it.
         let compared = native_profile::launch::compare(&catalog.profile, name, state)?;
@@ -350,14 +387,6 @@ fn launch_selected(
         if name == "studio" && !super::telemetry::on(state)? {
             command.env("STUDIO_SIGNALS_TELEMETRY", "off");
         }
-        use sha2::{Digest, Sha256};
-        let launch_digest = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&(
-                &catalog.profile.services[name],
-                &catalog.profile.artifacts[&catalog.profile.services[name].artifact],
-            ))?)
-        );
         let replaced = if let Some(previous) = processes.get(name)
             && alive(previous)
             && previous.launch_digest != launch_digest
@@ -465,7 +494,11 @@ fn launch_selected(
                     launch_digest,
                 },
             );
-            launched.push(name.clone());
+            // A failed start stops what it launched, and the rollback starts only the selected
+            // services again. So a reader restarted here stays up.
+            if chosen {
+                launched.push(name.clone());
+            }
             write_json(&state.join("processes.json"), &processes)?;
         }
         let deadline = Instant::now() + READY_PATIENCE;
