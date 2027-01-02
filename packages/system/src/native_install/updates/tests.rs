@@ -20,6 +20,12 @@ fn archive(root: &Path) -> Result<Vec<u8>> {
     fs::write(
         root.join("service.rs"),
         r#"fn main() {
+            // A policy reader from before refusals: it does not start with the new policy.
+            if let Ok(policy) = std::env::var("TEST_OLD_POLICY_READER") {
+                if std::fs::read_to_string(policy).is_ok_and(|text| text.contains("deny_rules")) {
+                    std::process::exit(1);
+                }
+            }
             if let Ok(port) = std::env::var("TEST_HTTP_PORT") {
                 use std::io::{Read, Write};
                 let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
@@ -255,6 +261,86 @@ fn complete_seventeen_service_fixture_keeps_unselected_processes() -> Result<()>
             .join("native-install-input.json")
             .is_file()
     );
+    Ok(())
+}
+
+/// An installation that also runs the two services that read the sandbox policies.
+struct PolicyReaders {
+    installation: Installation,
+    candidate: std::path::PathBuf,
+}
+impl PolicyReaders {
+    fn start(policy: &str) -> Result<Self> {
+        let installation = installation()?;
+        let mut catalog = installation.catalog.clone();
+        for name in ["sandbox-access", "sandbox-owner"] {
+            catalog["profile"]["services"][name] = catalog["profile"]["services"]["two"].clone();
+            catalog["order"].as_array_mut().unwrap().push(json!(name));
+        }
+        catalog["profile"]["services"]["sandbox-access"]["environment"] =
+            json!({"TEST_OLD_POLICY_READER": "{state}/config/sandbox/policies/thread-minion.yaml"});
+        let candidate = installation
+            .root
+            .path()
+            .canonicalize()?
+            .join("release/candidate.json");
+        fs::write(&candidate, serde_json::to_vec(&catalog)?)?;
+        let readers = Self {
+            installation,
+            candidate,
+        };
+        readers.write_policy(policy)?;
+        readers.update(&["sandbox-access", "sandbox-owner"])?;
+        Ok(readers)
+    }
+    /// What `system sandbox prepare` does when the gateway starts.
+    fn write_policy(&self, policy: &str) -> Result<()> {
+        let policies = self.installation.state.join("config/sandbox/policies");
+        fs::create_dir_all(&policies)?;
+        Ok(fs::write(policies.join("thread-minion.yaml"), policy)?)
+    }
+    /// Updates only `services` and returns the recorded processes.
+    fn update(&self, services: &[&str]) -> Result<Value> {
+        let state = &self.installation.state;
+        let services: Vec<String> = services.iter().map(|name| (*name).to_owned()).collect();
+        let report = apply(state, "local", &self.candidate, &services, None)?;
+        ensure!(report["healthy"] == true, "unhealthy: {report}");
+        self.processes()
+    }
+    fn processes(&self) -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            self.installation.state.join("processes.json"),
+        )?)?)
+    }
+}
+
+/// An update of one service alone must not leave sandbox access and the sandbox owner with
+/// different policies: access would refuse every new sandbox.
+#[test]
+fn a_changed_sandbox_policy_restarts_both_services_that_read_it() -> Result<()> {
+    let readers = PolicyReaders::start("version: 1\n")?;
+    let before = readers.processes()?;
+    readers.write_policy("version: 1\nnetwork_policies: {}\n")?;
+    let after = readers.update(&["sandbox-owner"])?;
+    for name in ["sandbox-owner", "sandbox-access"] {
+        assert_ne!(before[name]["pid"], after[name]["pid"], "{name}");
+    }
+    assert_eq!(before["two"], after["two"]);
+    // With unchanged policies, an update restarts only what it selects.
+    let unchanged = readers.update(&["sandbox-owner"])?;
+    assert_eq!(after["sandbox-access"], unchanged["sandbox-access"]);
+    Ok(())
+}
+
+/// Sandbox access restarts for a policy it cannot read, and the update fails. The rollback
+/// writes the old policy and does not select sandbox access, but must start it again.
+#[test]
+fn a_rollback_starts_a_policy_reader_that_did_not_come_up() -> Result<()> {
+    let readers = PolicyReaders::start("version: 1\n")?;
+    readers.write_policy("version: 1\n# deny_rules\n")?;
+    assert!(readers.update(&["sandbox-owner"]).is_err());
+    readers.write_policy("version: 1\n")?;
+    readers.update(&["sandbox-owner"])?;
     Ok(())
 }
 
