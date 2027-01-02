@@ -194,11 +194,87 @@ pub(crate) async fn has_commit(directory: &Path, commit: &str) -> bool {
         .is_ok()
 }
 
+/// The commit the checkout is at.
+pub(crate) async fn head(directory: &Path) -> Result<String> {
+    git(local_git(directory).args(["rev-parse", "HEAD"])).await
+}
+
+/// The checkout's branch. `None` when it is detached.
+pub(crate) async fn branch(directory: &Path) -> Option<String> {
+    git(local_git(directory).args(["symbolic-ref", "--quiet", "--short", "HEAD"]))
+        .await
+        .ok()
+}
+
+/// The thread's own pushed branch, when it has work that the base does not and the checkout is
+/// at another commit: a session that went back to the base for a screenshot would otherwise
+/// have the base checked, and its work dropped. The remote is asked, and not the session's
+/// report. `None` too for a repository that the thread only read.
+pub(crate) async fn left_branch(directory: &Path, thread: Uuid) -> Result<Option<String>> {
+    // The branch names Studio takes as this thread's (`team_work.rs`).
+    let short = &thread.to_string()[..8];
+    let refs = git(local_git(directory).args([
+        "ls-remote",
+        "--refs",
+        "origin",
+        &format!("refs/heads/system/{short}-*"),
+        &format!("refs/heads/*{thread}*"),
+    ]))
+    .await
+    .context("Cannot read the thread's branches on Source")?;
+    let refs: Vec<_> = refs
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    let head = head(directory).await?;
+    if refs.iter().any(|(commit, _)| *commit == head) {
+        return Ok(None);
+    }
+    // The project's base branch (`configure_checkout`).
+    let base = git(local_git(directory).args(["symbolic-ref", "refs/remotes/origin/HEAD"])).await;
+    let base = base
+        .as_deref()
+        .ok()
+        .and_then(|base| base.strip_prefix("refs/remotes/origin/"));
+    for (commit, name) in refs {
+        git(local_git(directory).args(["fetch", "--quiet", "origin", name])).await?;
+        if !adds_nothing(directory, base, commit).await? {
+            return Ok(Some(name.trim_start_matches("refs/heads/").to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the base branch already has everything the checkout is at.
+pub(crate) async fn already_merged(directory: &Path, base: Option<&str>) -> bool {
+    adds_nothing(directory, base, "HEAD").await.unwrap_or(false)
+}
+
+/// Whether merging `commit` into `base` (the remote's default branch when unnamed),
+/// as it is on the remote now, changes nothing. Studio has nothing to review then
+/// (`source/submissions.rs`, `adds_nothing`). An error when the base cannot be read.
+async fn adds_nothing(directory: &Path, base: Option<&str>, commit: &str) -> Result<bool> {
+    let base = base.filter(|base| valid_branch(base)).unwrap_or("HEAD");
+    git(local_git(directory).args(["fetch", "--quiet", "origin", base]))
+        .await
+        .context("Cannot read the base branch on Source")?;
+    let tree = git(local_git(directory).args(["rev-parse", "FETCH_HEAD^{tree}"])).await?;
+    let merged = git(local_git(directory).args([
+        "merge-tree",
+        "--write-tree",
+        "--no-messages",
+        "FETCH_HEAD",
+        commit,
+    ]))
+    .await;
+    Ok(merged.is_ok_and(|merged| merged == tree))
+}
+
 async fn ensure_repository_published(directory: &Path) -> Result<()> {
     let branch = git(local_git(directory).args(["symbolic-ref", "--quiet", "HEAD"]))
         .await
         .context("Completion requires a pushed branch, not a detached checkout")?;
-    let commit = git(local_git(directory).args(["rev-parse", "HEAD"])).await?;
+    let commit = head(directory).await?;
     let remote = git(local_git(directory).args(["ls-remote", "--refs", "origin", &branch]))
         .await
         .context("Cannot verify the delivered branch on Source; preserve the work and report the blocked push")?;
@@ -814,6 +890,58 @@ mod tests {
         );
         git(local_git(work.path()).args(["push", "origin", "HEAD"])).await?;
         ensure_repository_published(work.path()).await?;
+        // A change that is on no base branch is for review; once it is merged, nothing is left.
+        git(local_git(work.path()).args(["switch", "-qc", "thread"])).await?;
+        std::fs::write(work.path().join("new.txt"), "new")?;
+        git(local_git(work.path()).args(["add", "new.txt"])).await?;
+        git(local_git(work.path()).args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "New",
+        ]))
+        .await?;
+        assert_eq!(head(work.path()).await?.len(), 40);
+        assert!(!already_merged(work.path(), Some("main")).await);
+        assert!(!already_merged(work.path(), None).await);
+        // The thread's work is pushed, and the checkout is back on the base: the work is named.
+        let thread = Uuid::new_v4();
+        let on_github = format!("system/{}-new", &thread.to_string()[..8]);
+        for name in [format!("threads/{thread}"), on_github] {
+            let pushed = format!("HEAD:refs/heads/{name}");
+            git(local_git(work.path()).args(["push", "-q", "origin", &pushed])).await?;
+            assert_eq!(left_branch(work.path(), thread).await?, None);
+            for elsewhere in [["switch", "-q", "main"], ["checkout", "-q", "origin/main"]] {
+                git(local_git(work.path()).args(elsewhere)).await?;
+                assert!(untouched(work.path()).await);
+                assert!(already_merged(work.path(), Some("main")).await);
+                assert_eq!(left_branch(work.path(), thread).await?, Some(name.clone()));
+                assert_eq!(left_branch(work.path(), Uuid::new_v4()).await?, None);
+            }
+            git(local_git(work.path()).args(["switch", "-q", "thread"])).await?;
+            let gone = format!(":refs/heads/{name}");
+            git(local_git(work.path()).args(["push", "-q", "origin", &gone])).await?;
+        }
+        let pushed = format!("HEAD:refs/heads/threads/{thread}");
+        git(local_git(work.path()).args(["push", "-q", "origin", &pushed])).await?;
+        git(local_git(work.path()).args(["push", "-q", "origin", "HEAD:main"])).await?;
+        git(local_git(work.path()).args(["checkout", "-q", "HEAD~1"])).await?;
+        assert_eq!(left_branch(work.path(), thread).await?, None, "merged");
+        // A base that cannot be read says nothing about the branch.
+        git(local_git(work.path()).args([
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/gone",
+        ]))
+        .await?;
+        let unread = left_branch(work.path(), thread).await.unwrap_err();
+        assert!(unread.to_string().contains("base branch"), "{unread:#}");
+        git(local_git(work.path()).args(["switch", "-q", "thread"])).await?;
+        assert!(already_merged(work.path(), Some("main")).await);
+        assert!(!already_merged(work.path(), Some("no-such-branch")).await);
         git(local_git(work.path()).args(["switch", "-c", "unpublished-branch"])).await?;
         assert!(ensure_repository_published(work.path()).await.is_err());
         git(local_git(work.path()).args(["checkout", "--detach"])).await?;

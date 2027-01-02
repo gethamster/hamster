@@ -43,7 +43,25 @@ const TOOL_REASONS: [&str; 4] = [
 /// alone (`ModelRefusal::ThreadHasNoModel`). The turn fails with Studio's sentence.
 pub(crate) const THREAD_HAS_NO_MODEL: &str = "thread_has_no_model";
 
+/// The message of an answer without words: a relay gives it when Studio's own is lost.
+const NO_WORDS: &str = "Capability was denied or unavailable";
+
+/// What a refusal with a next step tells the model. The text is for it alone.
+const NEXT_STEP: &str = " Tell the person this refusal as written and give this next step unchanged, keeping its link; give no other reason: ";
+
 impl CapabilityError {
+    /// Why Studio refused, without the words meant for the model.
+    pub(crate) fn reason(&self) -> &str {
+        self.message
+            .split_once(NEXT_STEP)
+            .map_or(self.message.as_str(), |(reason, _)| reason)
+    }
+
+    /// Whether the answer says nothing, so that Studio may have done what was asked.
+    pub(crate) fn says_nothing(&self) -> bool {
+        self.message == NO_WORDS
+    }
+
     /// `workspace.command` runs reads and writes under one name, so it counts as a write here.
     fn writes(&self) -> bool {
         self.capability == "workspace.command"
@@ -1168,7 +1186,7 @@ async fn capability_response(
 
 /// A refusal keeps its status even without a JSON body: the sandbox relay answers a
 /// callback it could not deliver in time with an empty 504.
-fn capability_result(
+pub(crate) fn capability_result(
     capability: &str,
     status: reqwest::StatusCode,
     bytes: &[u8],
@@ -1187,16 +1205,14 @@ fn capability_error(
 ) -> CapabilityError {
     let message = body
         .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_else(|| "Capability was denied or unavailable".to_owned());
+        .unwrap_or_else(|| NO_WORDS.to_owned());
     // Studio's `recovery` is the person's next step, often with a link to the page that fixes
     // it. Without it the model invents a reason and drops the link.
     let message = match body
         .and_then(|body| body.get("recovery")?.as_str())
         .filter(|recovery| !recovery.trim().is_empty())
     {
-        Some(recovery) => format!(
-            "{message} Tell the person this refusal as written and give this next step unchanged, keeping its link; give no other reason: {recovery}"
-        ),
+        Some(recovery) => format!("{message}{NEXT_STEP}{recovery}"),
         None => message,
     };
     let admission = matches!(capability, "budget.policy" | "budget.reserve");

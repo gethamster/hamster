@@ -18,6 +18,8 @@ fn frozen_contract_resolution_prefers_project_then_environment() {
 
 /// Stands in for Studio, the coding session and the validation runner. Each queue is
 /// what the next call of that kind answers; `calls` is what the sequence did, in order.
+const HEAD: &str = "149fbd3f1d61d3a722f6149fbd3f1d61d3a722f6";
+
 #[derive(Default)]
 struct Fake {
     state: Option<&'static str>,
@@ -51,6 +53,8 @@ struct Fake {
     summaries: Mutex<Vec<String>>,
     /// The full arguments of each `team.complete`, in order.
     completions: Mutex<Vec<Value>>,
+    /// The progress saved when `team.complete` came: what an agent that stops there finds.
+    at_completion: Mutex<Progress>,
     /// Where the session saves screenshots; `/sandbox/.coding/screenshots` when unset.
     screenshots: Option<PathBuf>,
     /// What Studio stored, in order: (operationId, index, data). Studio replays an
@@ -96,6 +100,18 @@ struct Fake {
     write_refusal: Option<(reqwest::StatusCode, &'static str)>,
     /// The arguments of each comment, publication and submission, in order.
     writes: Mutex<Vec<(&'static str, Value)>>,
+    /// The commits the checkout is at, one for each reading; [`HEAD`] when empty.
+    heads: Mutex<VecDeque<anyhow::Result<String>>>,
+    /// The checkout's branch, when it is not the one in the report.
+    head_branch: Option<&'static str>,
+    /// The repository's base branch already has the checkout's work.
+    merged: bool,
+    /// Studio's answer to `team.source.submit` when it refuses it: for every repository, or
+    /// for the one named.
+    submit_refusal: Option<(u16, Value)>,
+    refused_repository: Option<&'static str>,
+    /// The thread's own branch, for each look at a checkout that is somewhere else.
+    left: Mutex<VecDeque<&'static str>>,
     /// Queued receipts returned by `submit`, when non-empty.
     submit_responses: Mutex<VecDeque<Value>>,
     /// Now, in Unix seconds.
@@ -275,6 +291,20 @@ impl Effects for Fake {
             "Source refused the checkout"
         );
         Ok(format!("/sandbox/repos/{repository_id}").into())
+    }
+
+    async fn head(&self, _checkout: &Path) -> anyhow::Result<(String, Option<String>)> {
+        let next = self.heads.lock().unwrap().pop_front();
+        let branch = self.head_branch.map(str::to_owned);
+        Ok((next.unwrap_or_else(|| Ok(HEAD.into()))?, branch))
+    }
+
+    async fn left_branch(&self, _checkout: &Path) -> anyhow::Result<Option<String>> {
+        Ok(self.left.lock().unwrap().pop_front().map(str::to_owned))
+    }
+
+    async fn already_merged(&self, _checkout: &Path, _base: Option<&str>) -> bool {
+        self.merged
     }
 
     async fn has_commit(&self, checkout: &Path, commit: &str) -> bool {
@@ -485,6 +515,7 @@ impl Effects for Fake {
             .unwrap()
             .push(arguments["summary"].as_str().unwrap().to_owned());
         self.completions.lock().unwrap().push(arguments);
+        *self.at_completion.lock().unwrap() = self.load();
         match self.refusal {
             Some(refusal) => anyhow::bail!(refusal),
             None => Ok(json!({"published":true})),
@@ -541,7 +572,19 @@ impl Effects for Fake {
         if self.count("complete:") > 0 && self.refusal.is_none() {
             anyhow::bail!("Studio team.source.submit 403 Forbidden");
         }
+        let repository = arguments["repositoryId"].clone();
         let default = self.write("submit", arguments)?;
+        if let Some((status, body)) = &self.submit_refusal
+            && self
+                .refused_repository
+                .is_none_or(|refused| repository == refused)
+        {
+            return crate::client::capability_result(
+                "team.source.submit",
+                reqwest::StatusCode::from_u16(*status)?,
+                body.to_string().as_bytes(),
+            );
+        }
         Ok(self
             .submit_responses
             .lock()
@@ -4556,7 +4599,7 @@ async fn unchecked_work_is_handed_on_and_the_thread_stays_out_of_done() {
     let change = &fake.writes("submit")[0];
     assert_eq!(change["title"], "Tabs keep their place");
     assert_eq!(change["repositoryId"], "oss-system");
-    assert_eq!(change["headSha"], "149fbd3f1d61d3a722f6");
+    assert_eq!(change["headSha"], HEAD);
     let description = change["description"].as_str().unwrap();
     assert!(
         description.starts_with(
@@ -4566,6 +4609,381 @@ async fn unchecked_work_is_handed_on_and_the_thread_stays_out_of_done() {
     );
     assert_eq!(result["changes"][0]["changeId"], "submission:1");
     assert_eq!(result["notChecked"].as_array().unwrap().len(), 1);
+}
+
+/// Local stack, 31 December 2026, thread e963833a: the session's report had the first 7
+/// characters of the commit right and made up the rest.
+#[tokio::test]
+async fn the_change_names_the_checkouts_commit_and_not_the_one_the_session_wrote() {
+    let head = "d3649c22ca94669b23ed189abf3d3100ec687476";
+    let made_up = "d3649c2b0ef36a02b0c9eb44e2534c84e3f67f89";
+    let fake = Fake {
+        offered: one_repository(),
+        heads: Mutex::new([Ok(head.into())].into()),
+        head_branch: Some("threads/0c69d7a4-real"),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered_with(json!({"repositories":[{
+        "path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":made_up}]}))])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(fake.writes("submit")[0]["headSha"], head, "{result}");
+    assert!(result.get("changeProblem").is_none(), "{result}");
+    let completion = fake.completions.lock().unwrap()[0].clone();
+    assert_eq!(completion["repositories"][0]["commit"], head);
+    assert_eq!(
+        completion["repositories"][0]["branch"],
+        "threads/0c69d7a4-real"
+    );
+}
+
+#[tokio::test]
+async fn code_that_was_not_sent_for_review_is_said_first() {
+    let unsent = |fake: Fake| async move {
+        let fake = fake
+            .with_sessions(&["idle"])
+            .with_reports(vec![delivered()])
+            .with_checks(&[true]);
+        let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        let summary = fake.summaries.lock().unwrap()[0].clone();
+        // The page of the thread shows comments, and not the summary. A try before the
+        // completion can still send the code, so the comment comes after it.
+        let comments = fake.writes("comment");
+        match result.get("changeProblem") {
+            Some(_) => {
+                assert_eq!(comments.len(), 1, "{comments:?}");
+                let said = comments[0]["body"].as_str().unwrap();
+                assert!(summary.starts_with(&format!("{said}\n\n")), "{comments:?}");
+                let calls = fake.calls();
+                let at = |kind: &str| calls.iter().position(|call| call.starts_with(kind));
+                assert!(at("complete:") < at("comment:"), "{calls:?}");
+            }
+            None => assert!(comments.is_empty(), "{comments:?}"),
+        }
+        (result, summary, fake.writes("submit").len())
+    };
+    let (result, summary, _) = unsent(Fake {
+        offered: one_repository(),
+        submit_refusal: Some((
+            409,
+            json!({"error":"Thread commit changed or has no changes."}),
+        )),
+        ..Fake::default()
+    })
+    .await;
+    assert!(
+        summary.starts_with(
+            "The code was not sent for review: Hamster answered \"Thread commit changed or has no changes\". The code is on branch threads/0c69d7a4. A person needs to send it for review.\n\nTab clicks"
+        ),
+        "{summary}"
+    );
+    let next = result["next"].as_str().unwrap();
+    assert!(next.contains("not sent for review"), "{next}");
+    assert!(!next.contains("complete and published"), "{next}");
+
+    // An unreadable commit is not guessed from the report.
+    let mut github = one_repository();
+    github[0].provider = Some("github".into());
+    let (_, summary, submitted) = unsent(Fake {
+        offered: github,
+        heads: Mutex::new([Err(anyhow::anyhow!("no checkout"))].into()),
+        ..Fake::default()
+    })
+    .await;
+    assert_eq!(submitted, 0);
+    assert!(
+        summary.contains("its commit could not be read. The code is on branch threads/0c69d7a4."),
+        "{summary}"
+    );
+
+    // Work that is on the base branch already has nothing to send.
+    let (result, summary, _) = unsent(Fake {
+        offered: one_repository(),
+        submit_refusal: Some((409, json!({"error":"This change is already merged."}))),
+        merged: true,
+        ..Fake::default()
+    })
+    .await;
+    assert!(summary.starts_with("Tab clicks"), "{summary}");
+    assert!(result.get("changeProblem").is_none(), "{result}");
+
+    // The same on GitHub, where Studio answers 400 to the base branch's name.
+    let mut github = one_repository();
+    github[0].provider = Some("github".into());
+    let (result, summary, _) = unsent(Fake {
+        offered: github,
+        submit_refusal: Some((400, json!({"error":"Name this thread's branch."}))),
+        merged: true,
+        ..Fake::default()
+    })
+    .await;
+    assert!(summary.starts_with("Tab clicks"), "{summary}");
+    assert!(result.get("changeProblem").is_none(), "{result}");
+
+    // A lost answer: the code may be in review.
+    let (result, summary, _) = unsent(Fake {
+        offered: one_repository(),
+        submit_refusal: Some((504, Value::Null)),
+        ..Fake::default()
+    })
+    .await;
+    assert!(
+        summary.starts_with("It is not known whether the code was sent for review: Hamster did not confirm it. The code is on branch threads/0c69d7a4. Look for its review first, and send it only when there is none."),
+        "{summary}"
+    );
+    let next = result["next"].as_str().unwrap();
+    assert!(next.contains("it is not known whether"), "{next}");
+
+    // An error of Studio itself can come after it saved the change, whatever words it has.
+    let (result, summary, _) = unsent(Fake {
+        offered: one_repository(),
+        submit_refusal: Some((
+            500,
+            json!({"error":"Our Git operation timed out; retry the same submission"}),
+        )),
+        ..Fake::default()
+    })
+    .await;
+    assert!(
+        summary.starts_with("It is not known whether the code was sent for review: Hamster did not confirm it. The code is on branch threads/0c69d7a4. Look for its review first, and send it only when there is none."),
+        "{summary}"
+    );
+    let problem = result["changeProblem"].as_str().unwrap();
+    assert!(problem.contains("timed out"), "{problem}");
+}
+
+/// Studio takes 600 characters in a comment, and two long reasons fill them.
+#[tokio::test]
+async fn what_to_do_about_unsent_code_stays_when_the_reasons_are_long() {
+    let mut offered = one_repository();
+    offered.extend(one_repository());
+    offered[1].repository_id = "docs".into();
+    offered[1].full_name = "gethamster/docs".into();
+    let fake = Fake {
+        offered,
+        submit_refusal: Some((
+            409,
+            json!({"error":"This change has a conflict. ".repeat(20)}),
+        )),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered_with(json!({"repositories":[
+        {"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":HEAD},
+        {"path":"/sandbox/repos/docs","branch":"threads/0c69d7a4","commit":HEAD}]}))])
+    .with_checks(&[true]);
+    let task = input("round-1", Some("Fix the tabs."));
+    run(&fake, &task, LONG).await.unwrap();
+    let comments = fake.writes("comment");
+    let said = comments[0]["body"].as_str().unwrap();
+    assert!(said.chars().count() <= outbox::COMMENT_CHARS, "{said}");
+    assert!(
+        said.contains("oss-system: ") && said.contains("docs: "),
+        "{said}"
+    );
+    assert!(
+        said.ends_with("A person needs to send it for review."),
+        "{said}"
+    );
+}
+
+/// The thread gets Studio's reason. What the client adds for the model, and GitHub's own error
+/// text, stay with the delivery agent.
+#[tokio::test]
+async fn a_refusals_words_for_the_model_stay_off_the_thread() {
+    let refused = |status, pull_request: Value| async move {
+        let mut offered = one_repository();
+        offered[0].provider = Some("github".into());
+        let fake = Fake {
+            offered,
+            submit_refusal: Some((
+                status,
+                json!({"error":"system/0c69d7a4-tabs is now at 1111111, not at the commit you named.",
+                    "recovery":"Read its head again, and raise it at that commit."}),
+            )),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered_with(json!({"repositories":[{
+            "path":"/sandbox/repos/oss-system","branch":"system/0c69d7a4-tabs","commit":HEAD,
+            "pullRequest":pull_request}]}))])
+        .with_checks(&[true]);
+        let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        let summary = fake.summaries.lock().unwrap()[0].clone();
+        (
+            result["changeProblem"].as_str().unwrap().to_owned(),
+            summary,
+        )
+    };
+    let said = "The code was not sent for review: Hamster answered \"system/0c69d7a4-tabs is now at 1111111, not at the commit you named\". The code is on branch system/0c69d7a4-tabs. A person";
+    let (problem, summary) = refused(409, Value::Null).await;
+    assert!(summary.starts_with(said), "{summary}");
+    assert!(problem.contains("raise it at that commit"), "{problem}");
+    // A 400 with a pull request is a refusal too, and not an older Studio to work around.
+    let pull_request = json!("https://github.com/gethamster/oss-system/pull/7");
+    let (_, summary) = refused(400, pull_request).await;
+    assert!(summary.starts_with(said), "{summary}");
+    // Without one the delivery opens it itself, and here GitHub refuses that.
+    let (problem, summary) = refused(400, Value::Null).await;
+    assert!(
+        summary.starts_with("The code was not sent for review: the pull request could not be opened. The code is on branch system/0c69d7a4-tabs."),
+        "{summary}"
+    );
+    assert!(!problem.contains("could not be opened"), "{problem}");
+}
+
+#[tokio::test]
+async fn one_refused_repository_of_two_is_part_of_the_code() {
+    let mut offered = one_repository();
+    offered.extend(one_repository());
+    offered[1].repository_id = "docs".into();
+    offered[1].full_name = "gethamster/docs".into();
+    let fake = Fake {
+        offered,
+        submit_refusal: Some((409, json!({"error":"This change has a conflict."}))),
+        refused_repository: Some("docs"),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered_with(json!({"repositories":[
+        {"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":HEAD},
+        {"path":"/sandbox/repos/docs","branch":"threads/0c69d7a4","commit":HEAD}]}))])
+    .with_checks(&[true]);
+    run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    let summary = fake.summaries.lock().unwrap()[0].clone();
+    assert!(
+        summary.starts_with("Part of the code was not sent for review: docs: Hamster answered \"This change has a conflict\". The code is on branch"),
+        "{summary}"
+    );
+}
+
+/// One comment for each refused send: a completion that is refused and tried again says nothing
+/// until it is complete, also when the agent stops before the comment, and a try that sends the
+/// code after all leaves none.
+#[tokio::test]
+async fn the_comment_about_unsent_code_is_posted_once_and_only_when_it_is_true() {
+    let refusal = || Some((409, json!({"error":"This change has a conflict."})));
+    let round = |submit_refusal, progress: Progress, state| {
+        Fake {
+            offered: one_repository(),
+            submit_refusal,
+            state,
+            progress: Mutex::new(progress),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true])
+    };
+    let task = input("round-1", Some("Fix the tabs."));
+    let stopped = Fake {
+        refusal: Some("Studio did not take the completion"),
+        ..round(refusal(), Progress::default(), None)
+    };
+    let result = run(&stopped, &task, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(stopped.count("comment:"), 0, "{:?}", stopped.calls());
+
+    // The same round again, and the code is sent now.
+    let sent = round(None, stopped.load(), None);
+    let result = run(&sent, &task, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(sent.count("comment:"), 0, "{:?}", sent.calls());
+
+    // The completion was taken and the agent stopped there: the next call says it, once.
+    let there = stopped.at_completion.lock().unwrap().clone();
+    let restarted = round(refusal(), there, Some("completed"));
+    for _ in 0..2 {
+        run(&restarted, &task, LONG).await.unwrap();
+    }
+    let comments = restarted.writes("comment");
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert_eq!(comments[0]["operationId"], "round-1:unsent");
+}
+
+/// The thread's page shows nothing else about it, so a comment that Studio could not take is
+/// posted by the next call, and one that it refuses is given up.
+#[tokio::test]
+async fn a_comment_about_unsent_code_that_fails_is_posted_by_the_next_call() {
+    let task = input("round-1", Some("Fix the tabs."));
+    let first = |status, said| {
+        Fake {
+            offered: one_repository(),
+            submit_refusal: Some((409, json!({"error":"This change has a conflict."}))),
+            write_refusal: Some((status, said)),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true])
+    };
+    let again = |progress: Progress| Fake {
+        state: Some("completed"),
+        progress: Mutex::new(progress),
+        ..Fake::default()
+    };
+    let failed = first(reqwest::StatusCode::BAD_GATEWAY, "Bad gateway");
+    let result = run(&failed, &task, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let next = result["next"].as_str().unwrap();
+    assert!(next.contains("Call delivery_run once more"), "{next}");
+    assert_eq!(failed.count("comment:"), 1, "{:?}", failed.calls());
+    // Finished work takes no status line.
+    let calls = failed.calls();
+    let said = |call: &String| call.starts_with("say:") && call.contains("not sent for review");
+    assert!(!calls.iter().any(said), "{calls:?}");
+    let later = again(failed.load());
+    for _ in 0..2 {
+        run(&later, &task, LONG).await.unwrap();
+    }
+    assert_eq!(later.writes("comment").len(), 1, "{:?}", later.calls());
+
+    let closed = first(reqwest::StatusCode::CONFLICT, "This thread is closed.");
+    let result = run(&closed, &task, LONG).await.unwrap();
+    let next = result["next"].as_str().unwrap();
+    assert!(!next.contains("once more"), "{next}");
+    let later = again(closed.load());
+    run(&later, &task, LONG).await.unwrap();
+    assert_eq!(later.count("comment:"), 0, "{:?}", later.calls());
+}
+
+/// The base commit is in review nowhere and is merged everywhere, so the work would be dropped
+/// without a word.
+#[tokio::test]
+async fn a_checkout_that_left_the_threads_branch_goes_back_to_the_session() {
+    let fake = Fake {
+        offered: one_repository(),
+        left: Mutex::new(["threads/0c69d7a4"].into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![delivered(), delivered()])
+    .with_checks(&[true, true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    assert!(
+        calls.iter().any(|call| call.starts_with("steer:")
+            && call.contains("is not on this thread's branch threads/0c69d7a4")),
+        "{calls:?}"
+    );
+    assert_eq!(
+        fake.count("validate:"),
+        2,
+        "the checks ran again: {calls:?}"
+    );
+    assert_eq!(fake.writes("submit").len(), 1);
 }
 
 #[test]
@@ -4922,6 +5340,7 @@ async fn a_held_conflicting_submission_asks_session_to_merge_and_completes_once_
     );
     let fake = Fake {
         offered: one_repository(),
+        heads: Mutex::new([Ok(HEAD.into()), Ok("2".repeat(40))].into()),
         ..Fake::default()
     }
     .with_sessions(&["idle", "idle"])
@@ -4955,8 +5374,8 @@ async fn a_held_conflicting_submission_asks_session_to_merge_and_completes_once_
         2,
         "submitted before and after merge"
     );
-    assert_eq!(fake.writes("submit")[0]["headSha"], "149fbd3f1d61d3a722f6");
-    assert_eq!(fake.writes("submit")[1]["headSha"], "249fbd3f1d61d3a722f6");
+    assert_eq!(fake.writes("submit")[0]["headSha"], HEAD);
+    assert_eq!(fake.writes("submit")[1]["headSha"], "2".repeat(40));
     let steers: Vec<String> = fake
         .calls()
         .into_iter()
