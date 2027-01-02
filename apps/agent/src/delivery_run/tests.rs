@@ -281,7 +281,13 @@ impl Effects for Fake {
     }
 
     fn checkouts(&self) -> Vec<PathBuf> {
-        self.existing.clone()
+        let calls = self.calls();
+        let made = calls
+            .iter()
+            .filter_map(|call| call.strip_prefix("checkout:"))
+            .filter(|id| !self.refused.contains(id))
+            .map(|id| PathBuf::from(format!("/sandbox/repos/{id}")));
+        self.existing.iter().cloned().chain(made).collect()
     }
 
     async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf> {
@@ -1503,6 +1509,164 @@ async fn a_session_whose_process_stops_is_continued_once_then_reported() {
     );
     assert_eq!(twice.count("steer:"), 1);
     assert_eq!(twice.count("start:"), 1);
+}
+
+/// What a Cursor turn leaves whose process was killed (local stack, 1 January 2027).
+fn broken() -> Value {
+    json!({"attemptId":"att-1","state":"failed",
+        "lastError":"The session's process was ended by signal 9. It printed no error."})
+}
+
+fn idle() -> Value {
+    json!({"attemptId":"att-2","state":"idle"})
+}
+
+fn with_cursor(others: &[Harness], sessions: Vec<Value>) -> Fake {
+    Fake {
+        offered: one_repository(),
+        subscriptions: Some([&[Harness::Cursor], others].concat()),
+        sessions: Mutex::new(sessions.into()),
+        ..Fake::default()
+    }
+}
+
+/// The follow-up means nothing without the first message, and only the broken session had
+/// that one: the new session must get both, and learn that there is saved work.
+#[tokio::test]
+async fn a_cursor_turn_that_fails_is_followed_by_a_new_session_that_gets_everything_asked() {
+    let fake = with_cursor(&[], vec![idle(), broken(), idle()])
+        .with_reports(vec![
+            Report::parse(r#"{"status":"blocked","question":"Which colour?"}"#),
+            delivered(),
+        ])
+        .with_checks(&[true]);
+    let first = input("round-1", Some("Name the new tab Parrot."));
+    let result = run(&fake, &first, LONG).await.unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    let second = input("round-2", Some("Now use that name in the title too."));
+    let result = run(&fake, &second, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let broken = calls
+        .iter()
+        .position(|call| {
+            call.starts_with("say:")
+                && call.contains("It printed no error. Starting it again with the saved work.")
+        })
+        .unwrap();
+    assert!(
+        !calls[broken..]
+            .iter()
+            .any(|call| call.starts_with("steer:")),
+        "{calls:?}"
+    );
+    let started = calls[broken..]
+        .iter()
+        .find(|call| call.starts_with("start:"))
+        .unwrap();
+    let first = started.find("Name the new tab Parrot.").unwrap();
+    let second = started.find("Now use that name in the title too.").unwrap();
+    assert!(first < second, "{started}");
+    assert!(started.contains(EARLIER), "{started}");
+}
+
+/// The repository came during the round, after the first session's task was written.
+#[tokio::test]
+async fn a_new_cursor_session_is_told_of_a_repository_checked_out_in_its_round() {
+    let mut fake = five_repositories(["web", "api", "docs", "infra", "tools"])
+        .with_reports(vec![blocked_without_checkout("tessera/infra"), delivered()])
+        .with_checks(&[true]);
+    fake.subscriptions = Some(vec![Harness::Cursor]);
+    fake.sessions = Mutex::new(vec![idle(), broken(), idle()].into());
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let started: Vec<_> = calls.iter().filter(|c| c.starts_with("start:")).collect();
+    assert_eq!(started.len(), 2, "{calls:?}");
+    assert!(!started[0].contains("/sandbox/repos/infra"), "{calls:?}");
+    assert!(started[1].contains("/sandbox/repos/infra"), "{calls:?}");
+}
+
+#[tokio::test]
+async fn a_second_failure_of_cursor_goes_to_the_next_agent_and_asks_for_no_subscription() {
+    let fake = with_cursor(&[Harness::Codex], vec![broken(), broken(), idle()])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:"), 3, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:"), 0);
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|call| call.ends_with("It printed no error. Starting Codex instead.")),
+        "{:?}",
+        fake.calls()
+    );
+
+    // Alone, its connection works: the member hears why it stopped.
+    let alone = with_cursor(&[], vec![broken(), broken(), idle()])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+    let task = input("round-1", Some("Fix the tabs."));
+    let result = run(&alone, &task, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    let next = result["next"].as_str().unwrap();
+    assert!(next.contains("why Cursor stopped"), "{next}");
+    assert_eq!(alone.count("question:"), 0, "{:?}", alone.calls());
+    // No session is left, and the same words again are told of the saved work.
+    assert!(alone.load().attempt_id.is_none());
+    let again = input("round-2", Some("Fix the tabs."));
+    run(&alone, &again, LONG).await.unwrap();
+    let calls = alone.calls();
+    let started: Vec<_> = calls
+        .iter()
+        .filter(|c| c.starts_with("start:round-2"))
+        .collect();
+    assert!(started[0].contains(EARLIER), "{started:?}");
+}
+
+/// A round that ends before any session starts still leaves its message to the next one.
+#[tokio::test]
+async fn a_message_is_kept_when_its_round_starts_nothing() {
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(Vec::new()),
+        ..Fake::default()
+    };
+    let task = input("round-1", Some("Name the new tab Parrot."));
+    run(&fake, &task, LONG).await.unwrap();
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.load().asked, ["Name the new tab Parrot."]);
+}
+
+#[test]
+fn a_task_keeps_the_request_and_the_newest_messages() {
+    assert_eq!(asked(&[]), None);
+    assert_eq!(asked(&["Add tabs.".into()]).as_deref(), Some("Add tabs."));
+    assert_eq!(
+        asked(&["Add tabs.".into(), "Make them blue.".into()]).as_deref(),
+        Some("Add tabs.\n\nThen:\nMake them blue.")
+    );
+    let long = |name: &str| format!("{name}{}", "x".repeat(ASKED_BYTES / 2));
+    let text = asked(&["First".into(), long("old"), long("mid"), "New".into()]).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "First\n\n[Messages left out here: 1]\n\nThen:\n{}\n\nThen:\nNew",
+            long("mid")
+        )
+    );
+    // Two messages of the most Studio takes still make a task that can start.
+    let newest = "n".repeat(ASKED_BYTES - 5);
+    assert_eq!(
+        asked(&["f".repeat(ASKED_BYTES), newest.clone()]).unwrap(),
+        format!("fffff\n\n[The rest of this message is left out here.]\n\nThen:\n{newest}")
+    );
 }
 
 #[tokio::test]

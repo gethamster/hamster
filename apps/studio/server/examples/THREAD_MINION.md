@@ -43,9 +43,9 @@ completion and preview use or 60 minutes into a preview's hold. It also waits
 turn, whichever is later. A live coding
 process reports about once a minute through the existing supervisor watcher,
 independently of checkpoint capture. Each report gives the size of the session's
-output, except for Cursor, which prints only at the end of its turn; each Cursor
-report counts as progress. So a hung Cursor session still holds its thread's slot
-until it exits, a member stops the thread, or the thread is archived. A coding run's protection is a lease that only progress renews for 70
+output. A Cursor turn whose connection breaks ends by itself after about 8 minutes. The
+agent then starts one new session with the saved files and every message so far; it
+does not continue the old one. A coding run's protection is a lease that only progress renews for 70
 minutes: a new turn or state, output that grew, or a checkpoint of changed code.
 A report of a live process whose output did not grow, or a re-commit of unchanged
 code, says that the process is alive. It does not renew the lease. A live run that
@@ -57,9 +57,7 @@ System observes the finished turn from Adam history before allowing the stop;
 validation within that turn must finish too. A thread whose history cannot be
 read is not stopped. A thread whose turn is still running is not stopped while
 it shows signs of work; a working turn is never stopped.
-A hung turn does not hold a thread, except a hung Cursor session: each of its
-reports counts as progress, so neither the stall recovery below nor the idle
-backstop above can fire while it is alive. A thread is silent when it shows no sign of
+A hung turn does not hold a thread. A thread is silent when it shows no sign of
 work for 45 minutes: no copied history event, no change of saved code and no coding
 progress since the generation started. While a coding session of the generation
 runs, history events do not count: the minion only waits on the session, so

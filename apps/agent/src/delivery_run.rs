@@ -86,8 +86,8 @@ const DOCKER_MOVED: &str = "Your sandbox moved to one that can run Docker, becau
 const AUTO_CHECKOUT: usize = 3;
 /// What a session that replaces another is told about the one before it.
 const EARLIER: &str = "An earlier coding session worked on this thread and stopped. Any commits \
-                       and uncommitted changes it made are in the checkouts: keep what serves \
-                       the scope.";
+                       and uncommitted changes it made are in the checkouts: look at them first \
+                       with git status and git log, and keep what serves the scope.";
 /// The longest summary `team.complete` accepts, in bytes: Studio's `team_work/completion.rs`
 /// reads it with `text(args, "summary", 4000)`, and `text` (`team_work.rs`) measures `len()`.
 const SUMMARY_BYTES: usize = 4000;
@@ -425,6 +425,9 @@ pub(crate) struct Progress {
     attempt_id: Option<String>,
     /// The harness of `attempt_id`. Absent in a file an earlier release wrote.
     harness: Option<Harness>,
+    /// What the members asked of this thread, oldest first. Kept across rounds: a new session
+    /// knows nothing of the one it replaces. Only in this sandbox: a new one starts empty.
+    asked: Vec<String>,
     /// Turns this round gave the session.
     turns: u32,
     fix_rounds: u32,
@@ -502,6 +505,7 @@ impl Progress {
             operation_id: operation_id.to_owned(),
             attempt_id: self.attempt_id,
             harness: self.harness,
+            asked: self.asked,
             last_comment: self.last_comment,
             returned: self.returned,
             docker_move_since: self.docker_move_since,
@@ -916,6 +920,43 @@ fn lessons(entries: &Value) -> String {
         "Lessons to know (what earlier work learned that matches this scope, best match first; not decisions, but apply each where it fits; a lesson shown by one line is on disk at its path: read it when it fits; list the file id of each one you applied in the report's lessonsApplied):\n{}\n",
         lines.join("\n")
     )
+}
+
+/// The most the messages of a thread take in a task, in bytes. The session supervisor takes
+/// a task of 32,000 (`coding::TASK_MAX_BYTES`).
+const ASKED_BYTES: usize = 16_000;
+
+/// What a new session is told that the members asked, as written and oldest first. When not
+/// all fit, the newest message stays whole, then the first one, which is the request, then the
+/// ones before the newest.
+fn asked(messages: &[String]) -> Option<String> {
+    let (first, later) = messages.split_first()?;
+    let Some((newest, between)) = later.split_last() else {
+        return Some(first.clone());
+    };
+    let mut room = ASKED_BYTES.saturating_sub(newest.len());
+    let mut text = first[..first.floor_char_boundary(room)].to_owned();
+    room -= text.len();
+    if text.len() < first.len() {
+        text.push_str("\n\n[The rest of this message is left out here.]");
+    }
+    let kept = between
+        .iter()
+        .rev()
+        .take_while(|message| {
+            let fits = message.len() <= room;
+            room = room.saturating_sub(message.len());
+            fits
+        })
+        .count();
+    let left_out = between.len() - kept;
+    if left_out > 0 {
+        text.push_str(&format!("\n\n[Messages left out here: {left_out}]"));
+    }
+    for message in between[left_out..].iter().chain([newest]) {
+        text.push_str(&format!("\n\nThen:\n{message}"));
+    }
+    Some(text)
 }
 
 /// The session's task. Composed here, never by a model: it names files and does not
@@ -1857,7 +1898,8 @@ async fn unusable<E: Effects>(
         Some(next) if input.harness.is_none() => {
             effects
                 .say(&format!(
-                    "{stopped} could not run: {why}. Starting {} instead.",
+                    "{stopped} could not run: {}. Starting {} instead.",
+                    why.trim_end_matches('.'),
                     named(*next)
                 ))
                 .await;
@@ -1877,6 +1919,12 @@ async fn unusable<E: Effects>(
             );
             Step::Done(ask_for_subscription(effects, stopped).await)
         }
+        // Its own server ends a turn while the member's connection works: no reason to ask for
+        // a subscription.
+        None if progress.harness == Some(Harness::Cursor) => Step::Done(failed(
+            format!("{stopped} stopped again without finishing: {why}"),
+            "Record this with team_progress, tell the member with team_question why Cursor stopped, as the reason above says it, and offer another try. Name Settings → Personal → Inference only when that reason is about the sign-in or the subscription. Then end the turn. Do not take over the session's work.",
+        )),
         None => {
             let stopped = failed(
                 format!("{stopped} stopped again without finishing: {why}"),
@@ -2847,6 +2895,14 @@ async fn after<E: Effects>(
         return Ok(step);
     }
     let state = settled["state"].as_str().unwrap_or("unknown");
+    // A Cursor session whose turn failed is not continued, now or in a later round: what it waits
+    // for may be lost for good (local stack, 1 January 2027: 3 of 9 turns hung, and a new session
+    // finished each time). The next one is new and gets everything asked in this sandbox.
+    let replaced = matches!(state, "failed" | "interrupted" | "exited_unobserved")
+        && progress.harness == Some(Harness::Cursor);
+    if replaced {
+        progress.attempt_id = None;
+    }
     // A background process can die just as the session finishes. Its report
     // and checks still decide the outcome, even after an earlier process retry.
     if state == "failed"
@@ -2882,6 +2938,15 @@ async fn after<E: Effects>(
             return Ok(unusable(effects, input, progress, &why).await);
         }
         progress.process_retries += 1;
+        if replaced {
+            effects
+                .say(&format!(
+                    "Cursor stopped: {}. Starting it again with the saved work.",
+                    why.trim_end_matches('.')
+                ))
+                .await;
+            return Ok(Step::Turn(EARLIER.to_owned()));
+        }
         return Ok(Step::Turn(format!(
             "Your last turn stopped before it finished: {why}\nContinue the task, then write the report."
         )));
@@ -3304,6 +3369,13 @@ pub(crate) async fn run<E: Effects>(
         progress.seen_sequence = Some(newest_message(&status));
         effects.save(&progress)?;
     }
+    // Kept before anything can end the round, for the session that a later one starts.
+    if let Some(message) = &input.message
+        && progress.asked.last() != Some(message)
+    {
+        progress.asked.push(message.clone());
+        effects.save(&progress)?;
+    }
     if let Some(stop) = repair::scope_changed(&progress, &status) {
         return Ok(stop);
     }
@@ -3333,12 +3405,17 @@ pub(crate) async fn run<E: Effects>(
             ));
         }
     }
-    let task = task(
-        &status,
-        &places,
-        unpushable.as_deref(),
-        input.message.as_deref(),
-    );
+    let asked = asked(&progress.asked);
+    // A repository can be checked out while the round runs, and a later session needs its place.
+    let compose = || {
+        let mut places = places.clone();
+        for path in effects.checkouts() {
+            if !places.contains(&path) {
+                places.push(path);
+            }
+        }
+        task(&status, &places, unpushable.as_deref(), asked.as_deref())
+    };
     // A file an earlier release wrote names the session and not its harness.
     if let (Some(attempt_id), None, Some(_)) =
         (&progress.attempt_id, progress.harness, input.harness)
@@ -3398,12 +3475,15 @@ pub(crate) async fn run<E: Effects>(
         harness: explicit.filter(|asked| *asked == harness),
         ..input.clone()
     };
+    // The harness stays when its session is dropped.
+    let existed = progress.harness.is_some() || progress.attempt_id.is_some();
     if replaces {
         retire(effects, input, &mut progress).await;
     }
     // A round's first call gives the session its turn; a repeat of the call only waits.
     let mut latest = None;
-    if progress.turns == 0 && (progress.attempt_id.is_none() || input.message.is_some()) {
+    // Without a session there is nothing to wait on: the one it had was dropped.
+    if progress.attempt_id.is_none() || (progress.turns == 0 && input.message.is_some()) {
         // A member's message to the thread's session: the media it refers to may have
         // arrived since the boot placed /sandbox/media.
         let fresh = match (&progress.attempt_id, &input.message) {
@@ -3418,7 +3498,7 @@ pub(crate) async fn run<E: Effects>(
                 )
             })
         } else {
-            replaces.then(|| EARLIER.to_owned())
+            existed.then(|| EARLIER.to_owned())
         };
         let follow_up = match (follow_up, fresh) {
             (Some(follow_up), Some(fresh)) => Some(format!("{follow_up}\n\n{fresh}")),
@@ -3455,7 +3535,7 @@ pub(crate) async fn run<E: Effects>(
                 input,
                 harness,
                 &mut progress,
-                &task,
+                &compose(),
                 follow_up.as_deref(),
             )
             .await?,
@@ -3490,7 +3570,7 @@ pub(crate) async fn run<E: Effects>(
                         input,
                         harness,
                         &mut progress,
-                        &task,
+                        &compose(),
                         Some(&message),
                     )
                     .await?,
@@ -3507,8 +3587,17 @@ pub(crate) async fn run<E: Effects>(
             Step::Replace(next) => {
                 retire(effects, input, &mut progress).await;
                 harness = next;
-                latest =
-                    Some(turn(effects, input, harness, &mut progress, &task, Some(EARLIER)).await?);
+                latest = Some(
+                    turn(
+                        effects,
+                        input,
+                        harness,
+                        &mut progress,
+                        &compose(),
+                        Some(EARLIER),
+                    )
+                    .await?,
+                );
             }
         }
     }

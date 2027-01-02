@@ -650,7 +650,7 @@ impl Supervisor {
                     "cursor",
                     "--print",
                     "--output-format",
-                    "json",
+                    "stream-json",
                     "--force",
                     "--trust",
                     "--workspace",
@@ -1123,11 +1123,8 @@ impl Supervisor {
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
-        // Growth of this size is the session's progress; liveness alone is not. Cursor
-        // (`--output-format json`) prints only when its turn ends, so it gives no size
-        // and System counts each of its reports as progress.
-        let output_bytes =
-            (attempt.harness != Harness::Cursor).then(|| metadata.map_or(0, |m| m.len()));
+        // Growth of this size is the session's progress; liveness alone is not.
+        let output_bytes = metadata.map_or(0, |m| m.len());
         if summary.session.is_some() && attempt.native_session_id.is_some() {
             ensure!(
                 summary.session == attempt.native_session_id,
@@ -1808,8 +1805,7 @@ async fn record(
 }
 
 /// The `team.coding` body for an inspected attempt. System counts a report as progress
-/// when its turn, state, generation or `outputBytes` changed, and always when it has no
-/// `outputBytes`, as every Cursor report does (`team_work/minion.rs`).
+/// when its turn, state, generation or `outputBytes` changed (`team_work/minion.rs`).
 fn coding_report(generation: u64, operation: Option<String>, result: &Value) -> Value {
     json!({"operationId":operation,"attemptId":result["attemptId"],
         "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
@@ -2849,17 +2845,6 @@ mod tests {
             })
             .await
             .unwrap();
-        // Cursor prints only when its turn ends, so its report carries no size.
-        let cursor = Attempt {
-            attempt_id: "att-quiet".into(),
-            harness: Harness::Cursor,
-            native_session_id: Some("session-att-quiet".into()),
-            turns: 1,
-        };
-        s.write(&s.attempt_dir("att-quiet").join("attempt.json"), &cursor)
-            .unwrap();
-        let inspected = s.inspect("att-quiet").unwrap();
-        assert!(coding_report(3, None, &inspected)["outputBytes"].is_null());
     }
 
     #[test]

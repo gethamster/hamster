@@ -159,8 +159,8 @@ minutes into a preview's hold, and in either case only 70 minutes after its
 generation's last change of checkpointed code or end of a coding turn, whichever is
 later. A running coding session takes a checkpoint about once a
 minute, but a re-commit of unchanged code is not a change. Coding progress holds it
-too, and each Cursor report counts as progress, so a live Cursor session keeps its
-thread's slot until it exits, a member stops the thread, or the thread is archived.
+too: a new turn or state, or output that grew. A live session that only reports that
+it is alive, of any coding agent, does not hold it.
 A runtime
 that saved no draft names no draft checkpoint,
 and Studio records the one this generation observed, else the one the thread last
